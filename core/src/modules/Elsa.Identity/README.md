@@ -100,7 +100,7 @@ Code-first hosts do not bind a `DefaultAdminUser` configuration section automati
 - If a user with `AdminUserName` already exists, it is left unchanged. Changing `AdminPassword` later does not change the stored password, so rotate the password with `PUT /identity/users/{id}`.
 - If `AdminUserName` or `AdminPassword` is empty, the role is still created or updated, but user creation is skipped with a warning.
 - Do not keep development defaults in production, and prefer environment variables or a secret manager for admin credentials.
-- If no users exist and neither a default admin (`AdminUserName` and `AdminPassword`) nor an admin API key is configured, startup logs an error naming both options. Until one of them is configured, unauthenticated requests to permission-protected management endpoints get 401, and authenticated callers without the required permission get 403.
+- Startup logs an error when nobody can sign in. That is an empty user store, no named configuration-backed user (`UsersOptions`, the `Identity:Users` section the elsa-server template binds), no admin user provider user name and password (`AdminUserProviderOptions`, the `Identity:AdminUser` section the server host binds), and neither a seeded administrator (`AdminUserName` and `AdminPassword`) nor an admin API key. The error names the seeded-admin and API-key options. Until one of these is in place, unauthenticated requests to permission-protected management endpoints get 401, and authenticated callers without the required permission get 403.
 
 ## Admin API Key Bootstrap
 

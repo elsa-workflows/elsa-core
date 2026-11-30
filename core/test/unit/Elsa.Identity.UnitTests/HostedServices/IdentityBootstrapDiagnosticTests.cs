@@ -5,6 +5,7 @@ using Elsa.Identity.Models;
 using Elsa.Identity.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using OptionsFactory = Microsoft.Extensions.Options.Options;
 
 namespace Elsa.Identity.UnitTests.HostedServices;
@@ -59,15 +60,92 @@ public class IdentityBootstrapDiagnosticTests
         Assert.Single(logger.Entries, x => x.Level == LogLevel.Debug);
     }
 
+    [Fact]
+    public async Task StaysQuietWhenConfigurationDefinesAUser()
+    {
+        // The elsa-server template binds Identity:Users and never writes those users to the store.
+        var logger = await StartAsync(
+            configuredUsers: [new() { Id = "1", Name = "admin" }],
+            storeFailure: new InvalidDataException("the store is not the source of these users"));
+
+        Assert.Empty(logger.Entries);
+    }
+
+    [Fact]
+    public async Task StaysQuietWhenAnAdminUserProviderIsConfigured()
+    {
+        // The server host binds Identity:AdminUser (user name and password) and signs in through that
+        // provider while the store stays empty.
+        var logger = await StartAsync(
+            adminProviderUserName: "admin",
+            adminProviderPassword: "password",
+            storeFailure: new InvalidDataException("the store is not the source of this user"));
+
+        Assert.Empty(logger.Entries);
+    }
+
+    [Fact]
+    public async Task ReportsWhenRegisteredIdentityOptionsAreEmpty()
+    {
+        // Identity registers both options even when nothing is configured. An empty registration is not a user.
+        var logger = await StartAsync(registerEmptyIdentityOptions: true);
+
+        var error = Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
+        Assert.Contains("UseDefaultAdmin", error.Message);
+        Assert.Contains("UseAdminApiKey", error.Message);
+    }
+
+    [Fact]
+    public async Task ReportsWhenConfigurationUsersHaveNoName()
+    {
+        var logger = await StartAsync(configuredUsers: [new() { Id = "1", Name = "  " }]);
+
+        Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
+    }
+
+    [Theory]
+    [InlineData("", "password")]
+    [InlineData("admin", "")]
+    [InlineData("  ", "password")]
+    [InlineData("admin", "  ")]
+    public async Task ReportsWhenTheAdminUserProviderCannotSignIn(string userName, string password)
+    {
+        var logger = await StartAsync(adminProviderUserName: userName, adminProviderPassword: password);
+
+        Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
+    }
+
     private static async Task<CapturingLogger<IdentityBootstrapDiagnostic>> StartAsync(
         string adminUserName = "",
         string adminPassword = "",
         string apiKey = "",
         User? existingUser = null,
-        Exception? storeFailure = null)
+        Exception? storeFailure = null,
+        ICollection<User>? configuredUsers = null,
+        string? adminProviderUserName = null,
+        string? adminProviderPassword = null,
+        bool registerEmptyIdentityOptions = false)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IUserStore>(new StubUserStore(existingUser, storeFailure));
+
+        if (registerEmptyIdentityOptions || configuredUsers != null)
+        {
+            services.AddSingleton<IOptions<UsersOptions>>(OptionsFactory.Create(new UsersOptions
+            {
+                Users = configuredUsers ?? []
+            }));
+        }
+
+        if (registerEmptyIdentityOptions || adminProviderUserName != null || adminProviderPassword != null)
+        {
+            services.AddSingleton<IOptions<AdminUserProviderOptions>>(OptionsFactory.Create(new AdminUserProviderOptions
+            {
+                UserName = adminProviderUserName ?? "",
+                Password = adminProviderPassword ?? ""
+            }));
+        }
+
         var logger = new CapturingLogger<IdentityBootstrapDiagnostic>();
 
         await using var serviceProvider = services.BuildServiceProvider();
