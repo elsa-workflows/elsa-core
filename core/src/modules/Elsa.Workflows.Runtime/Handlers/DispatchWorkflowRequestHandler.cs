@@ -70,7 +70,7 @@ internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IW
             !string.IsNullOrWhiteSpace(command.ParentWorkflowInstanceId) &&
             !string.IsNullOrWhiteSpace(command.InstanceId))
         {
-            await notificationSender.SendAsync(new DispatchWorkflowActivationDenied(command.ParentWorkflowInstanceId, command.InstanceId, route.ActivityTypeName, route.StimulusHash), cancellationToken);
+            await notificationSender.SendAsync(new DispatchWorkflowActivationDenied(command.ParentWorkflowInstanceId, command.InstanceId, route.ActivityTypeName, route.StimulusHash, route.ActivityInstanceId), cancellationToken);
         }
 
         return Unit.Instance;
