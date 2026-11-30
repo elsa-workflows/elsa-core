@@ -17,10 +17,15 @@ public class SqliteDbConnectionProvider : IDbConnectionProvider
 {
     private readonly string _connectionString = "Data Source=:memory:;Cache=Shared";
 
-    static SqliteDbConnectionProvider()
+    static SqliteDbConnectionProvider() => RegisterTypeHandlers();
+
+    /// <summary>
+    /// Registers Dapper handlers required to read SQLite values.
+    /// See https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/dapper-limitations#data-types.
+    /// </summary>
+    internal static void RegisterTypeHandlers()
     {
-        // See: https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/dapper-limitations#data-types
-        SqlMapper.AddTypeHandler(new DateTimeOffsetHandler());
+        DateTimeOffsetHandler.Register();
         SqlMapper.AddTypeHandler(new TimeSpanHandler());
     }
 

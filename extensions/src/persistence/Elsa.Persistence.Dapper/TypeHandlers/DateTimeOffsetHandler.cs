@@ -9,6 +9,12 @@ namespace Elsa.Persistence.Dapper.TypeHandlers;
 /// </summary>
 internal sealed class DateTimeOffsetHandler : SqlMapper.TypeHandler<DateTimeOffset>
 {
+    /// <summary>
+    /// Installs this handler for <see cref="DateTimeOffset"/>.
+    /// Dapper keeps a single handler per CLR type, so both providers must register this one.
+    /// </summary>
+    internal static void Register() => SqlMapper.AddTypeHandler(new DateTimeOffsetHandler());
+
     public override void SetValue(IDbDataParameter parameter, DateTimeOffset value) => parameter.Value = value;
 
     public override DateTimeOffset Parse(object value) => value switch
