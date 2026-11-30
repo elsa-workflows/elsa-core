@@ -25,7 +25,8 @@ public class WorkflowDefinitionPublisher(
     IActivitySerializer activitySerializer,
     IMediator mediator,
     ISystemClock systemClock,
-    IOptions<ManagementOptions> options)
+    IOptions<ManagementOptions> options,
+    ITenantAccessor? tenantAccessor = null)
     : IWorkflowDefinitionPublisher
 {
     /// <inheritdoc />
@@ -71,10 +72,13 @@ public class WorkflowDefinitionPublisher(
     public async Task<PublishWorkflowDefinitionResult> PublishAsync(WorkflowDefinition definition,
         IReadOnlyCollection<WorkflowDefinition> expectedVersions, CancellationToken cancellationToken)
     {
-        if (expectedVersions.Count == 0 || string.IsNullOrWhiteSpace(definition.Id) || string.IsNullOrWhiteSpace(definition.DefinitionId) || definition.Version <= 0)
+        // The caller's set is the ambient view, which includes shared versions. Compare and retract only the
+        // tenant this publish owns, so a tenant override does not unpublish the "*" definition.
+        var publicationVersions = expectedVersions.Where(IsPublicationTenant).ToArray();
+        if (publicationVersions.Length == 0 || string.IsNullOrWhiteSpace(definition.Id) || string.IsNullOrWhiteSpace(definition.DefinitionId) || definition.Version <= 0)
             throw new WorkflowDefinitionEditConflictException();
 
-        var expected = expectedVersions.ToDictionary(version => version.Id, version => activitySerializer.Serialize(version), StringComparer.Ordinal);
+        var expected = publicationVersions.ToDictionary(version => version.Id, version => activitySerializer.Serialize(version), StringComparer.Ordinal);
         var validationErrors = await ValidateForPublicationAsync(definition, cancellationToken);
         if (options.Value.FailOnValidationErrors && validationErrors.Any(error => !error.IsWarning))
             return new(false, validationErrors, new([]));
@@ -87,7 +91,7 @@ public class WorkflowDefinitionPublisher(
         if (!await workflowDefinitionStore.TryPublishAsync(proposed, MatchesExpected, cancellationToken))
             throw new WorkflowDefinitionEditConflictException();
 
-        foreach (var previous in expectedVersions.Where(version => version.IsPublished && version.Id != proposed.Id))
+        foreach (var previous in publicationVersions.Where(version => version.IsPublished && version.Id != proposed.Id))
         {
             var retracted = previous.ShallowClone();
             retracted.IsPublished = false;
@@ -177,12 +181,14 @@ public class WorkflowDefinitionPublisher(
         await mediator.SendAsync(new WorkflowDefinitionPublishing(definition), cancellationToken);
         var definitionId = definition.DefinitionId;
 
-        // Reset current latest and published definitions.
-        var publishedWorkflows = await workflowDefinitionStore.FindManyAsync(new()
+        // The ambient view includes shared versions of this definition id. Reset flags only on the tenant
+        // being published. Saving a "*" version during a tenant override throws on EF ("Writing a shared
+        // record requires trusted host authority") and, in memory, unpublishes it for every tenant.
+        var publishedWorkflows = (await workflowDefinitionStore.FindManyAsync(new()
         {
             DefinitionId = definitionId,
             VersionOptions = VersionOptions.LatestOrPublished
-        }, cancellationToken);
+        }, cancellationToken)).Where(IsPublicationTenant);
 
         foreach (var publishedAndOrLatestWorkflow in publishedWorkflows)
         {
@@ -395,6 +401,11 @@ public class WorkflowDefinitionPublisher(
                 !version.IsReadonly && !version.IsSystem && expected.TryGetValue(version.Id, out var value) &&
                 string.Equals(value, activitySerializer.Serialize(version), StringComparison.Ordinal));
     }
+
+    private bool IsPublicationTenant(WorkflowDefinition version) =>
+        TenantVisibility.IsPublicationTenant(version.TenantId, AmbientTenantId, SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition)));
+
+    private string AmbientTenantId => (tenantAccessor?.TenantId).NormalizeTenantId();
 
     private async Task<List<WorkflowValidationError>> ValidateForPublicationAsync(WorkflowDefinition definition, CancellationToken cancellationToken)
     {

@@ -200,7 +200,10 @@ internal class DapperWorkflowDefinitionStore(Store<WorkflowDefinitionRecord> sto
         var visibleQuery = connectionProvider.CreateQuery().From(store.TableName);
         ApplyFilter(visibleQuery, targets);
         store.ApplyTenantVisibility(visibleQuery);
-        var current = (await connection.QueryAsync<WorkflowDefinitionRecord>(Command(visibleQuery))).ToList();
+        var sharedWrite = SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition));
+        var current = (await connection.QueryAsync<WorkflowDefinitionRecord>(Command(visibleQuery)))
+            .Where(version => TenantVisibility.IsPublicationTenant(version.TenantId, store.AmbientTenantId, sharedWrite))
+            .ToList();
         if (promoteDraft)
         {
             var draftQuery = connectionProvider.CreateQuery().From(store.TableName);

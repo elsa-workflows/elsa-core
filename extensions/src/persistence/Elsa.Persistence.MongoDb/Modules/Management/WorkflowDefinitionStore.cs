@@ -256,14 +256,15 @@ public class MongoWorkflowDefinitionStore(MongoDbStore<WorkflowDefinition> mongo
     private async Task<bool> TryWriteLatestAsync(WorkflowDefinition definition, Func<IReadOnlyCollection<WorkflowDefinition>, bool> matchesExpected,
         bool promoteDraft, CancellationToken cancellationToken)
     {
-        if (promoteDraft && definition.TenantId == Tenant.AgnosticTenantId &&
-            !SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition)))
+        var sharedWrite = SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition));
+        if (promoteDraft && definition.TenantId == Tenant.AgnosticTenantId && !sharedWrite)
         {
             return false;
         }
 
+        var ambientTenantId = mongoDbStore.AmbientTenantId;
         var targets = new WorkflowDefinitionFilter { DefinitionId = definition.DefinitionId };
-        var observed = (await mongoDbStore.FindManyAsync(SelectTargets, cancellationToken)).ToList();
+        var observed = PublicationRows(await mongoDbStore.FindManyAsync(SelectTargets, cancellationToken));
         if (observed.Count == 0)
             return false;
 
@@ -293,7 +294,7 @@ public class MongoWorkflowDefinitionStore(MongoDbStore<WorkflowDefinition> mongo
         var readyToCommit = false;
         try
         {
-            var current = await mongoDbStore.FindManyAsync(session, SelectTargets, cancellationToken);
+            var current = PublicationRows(await mongoDbStore.FindManyAsync(session, SelectTargets, cancellationToken));
             if (current.Count == 0 || !matchesExpected(current))
                 return false;
 
@@ -351,6 +352,9 @@ public class MongoWorkflowDefinitionStore(MongoDbStore<WorkflowDefinition> mongo
         IQueryable<WorkflowDefinition> SelectTargets(IQueryable<WorkflowDefinition> query) =>
             Filter(query, targets).Where(version =>
                 version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished));
+
+        List<WorkflowDefinition> PublicationRows(IEnumerable<WorkflowDefinition> versions) =>
+            versions.Where(version => TenantVisibility.IsPublicationTenant(version.TenantId, ambientTenantId, sharedWrite)).ToList();
 
         FilterDefinition<WorkflowDefinition> ForWrite(string id) =>
             mongoDbStore.ApplyTenantScope(Builders<WorkflowDefinition>.Filter.Eq(version => version.Id, id));

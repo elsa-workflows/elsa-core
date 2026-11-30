@@ -69,6 +69,23 @@ public class TenantVisibilityTests
     }
 
     [Theory]
+    [InlineData("tenant-a", "tenant-a", false, true)]
+    [InlineData(Tenant.AgnosticTenantId, "tenant-a", false, false)]
+    [InlineData("tenant-b", "tenant-a", false, false)]
+    [InlineData(null, Tenant.DefaultTenantId, false, true)]
+    [InlineData(null, "tenant-a", false, false)]
+    [InlineData(Tenant.DefaultTenantId, Tenant.DefaultTenantId, false, true)]
+    [InlineData(Tenant.AgnosticTenantId, Tenant.AgnosticTenantId, false, false)]
+    [InlineData(Tenant.AgnosticTenantId, "tenant-a", true, true)]
+    [InlineData("tenant-a", "tenant-a", true, false)]
+    [InlineData(Tenant.AgnosticTenantId, Tenant.AgnosticTenantId, true, true)]
+    [InlineData("tenant-a", Tenant.AgnosticTenantId, true, false)]
+    public void IsPublicationTenant_ResetsOnlyTheTenantBeingPublished(string? versionTenantId, string ambientTenantId, bool sharedWriteGranted, bool expected)
+    {
+        Assert.Equal(expected, TenantVisibility.IsPublicationTenant(versionTenantId, ambientTenantId, sharedWriteGranted));
+    }
+
+    [Theory]
     [InlineData("tenant-a", "tenant-a", "tenant-a", true)]
     [InlineData("tenant-a", "tenant-b", "tenant-b", false)]
     [InlineData("tenant-a", "tenant-a", "tenant-b", false)]

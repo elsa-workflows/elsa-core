@@ -31,6 +31,11 @@ public class Store<T>(IDbConnectionProvider dbConnectionProvider, ITenantAccesso
     public string PrimaryKey { get; } = primaryKey;
 
     /// <summary>
+    /// The ambient tenant, normalized the same way as <see cref="TenantVisibility.IsPublicationTenant"/>.
+    /// </summary>
+    internal string AmbientTenantId => (tenantAccessor.Tenant?.Id).NormalizeTenantId();
+
+    /// <summary>
     /// Finds a single record.
     /// </summary>
     /// <param name="filter">The conditions to apply to the query.</param>

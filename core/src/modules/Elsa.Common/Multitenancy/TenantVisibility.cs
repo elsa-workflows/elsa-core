@@ -27,6 +27,19 @@ public static class TenantVisibility
         || existingTenantId is null && writerTenantId == Tenant.DefaultTenantId;
 
     /// <summary>
+    /// A publish resets latest and published flags on rows of one tenant.
+    /// Under a shared-write grant that tenant is <see cref="Tenant.AgnosticTenantId"/>.
+    /// Otherwise it is <paramref name="ambientTenantId"/>, and shared rows stay as they are.
+    /// </summary>
+    public static bool IsPublicationTenant(string? versionTenantId, string ambientTenantId, bool sharedWriteGranted)
+    {
+        if (sharedWriteGranted)
+            return versionTenantId == Tenant.AgnosticTenantId;
+
+        return versionTenantId != Tenant.AgnosticTenantId && CanReplace(versionTenantId, ambientTenantId);
+    }
+
+    /// <summary>
     /// CAS match for an upsert. Named rows are owned by the <paramref name="ambientTenantId"/>
     /// (Memory <see cref="CanReplace"/>), not by a forged source <c>TenantId</c>. A <c>*</c> row
     /// is replaceable only when both the incoming entity and the ambient writer are <c>*</c>.
