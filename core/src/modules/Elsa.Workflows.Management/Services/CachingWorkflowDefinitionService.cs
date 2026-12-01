@@ -30,19 +30,21 @@ public class CachingWorkflowDefinitionService(
     {
         var cacheKey = cacheManager.CreateWorkflowDefinitionVersionCacheKey(definitionId, versionOptions);
 
-        return await FindFromCacheAsync(cacheKey,
+        var (definition, _) = await FindFromCacheAsync(cacheKey,
             () => decoratedService.FindWorkflowDefinitionAsync(definitionId, versionOptions, cancellationToken),
             x => x.DefinitionId,
             definitionId);
+        return definition;
     }
 
     /// <inheritdoc />
     public async Task<WorkflowDefinition?> FindWorkflowDefinitionAsync(string definitionVersionId, CancellationToken cancellationToken = default)
     {
         var cacheKey = cacheManager.CreateWorkflowDefinitionVersionCacheKey(definitionVersionId);
-        return await FindFromCacheAsync(cacheKey,
+        var (definition, _) = await FindFromCacheAsync(cacheKey,
             () => decoratedService.FindWorkflowDefinitionAsync(definitionVersionId, cancellationToken),
             x => x.DefinitionId);
+        return definition;
     }
 
     /// <inheritdoc />
@@ -56,28 +58,31 @@ public class CachingWorkflowDefinitionService(
     public async Task<WorkflowDefinition?> FindWorkflowDefinitionAsync(WorkflowDefinitionFilter filter, CancellationToken cancellationToken = default)
     {
         var cacheKey = cacheManager.CreateWorkflowDefinitionFilterCacheKey(filter);
-        return await FindFromCacheAsync(cacheKey,
+        var (definition, _) = await FindFromCacheAsync(cacheKey,
             () => decoratedService.FindWorkflowDefinitionAsync(filter, cancellationToken),
             x => x.DefinitionId);
+        return definition;
     }
 
     /// <inheritdoc />
     public async Task<WorkflowGraph?> FindWorkflowGraphAsync(string definitionId, VersionOptions versionOptions, CancellationToken cancellationToken = default)
     {
         var cacheKey = cacheManager.CreateWorkflowVersionCacheKey(definitionId, versionOptions);
-        return await FindFromCacheAsync(cacheKey,
+        var (graph, _) = await FindFromCacheAsync(cacheKey,
             () => decoratedService.FindWorkflowGraphAsync(definitionId, versionOptions, cancellationToken),
             x => x.Workflow.Identity.DefinitionId,
             definitionId);
+        return graph;
     }
 
     /// <inheritdoc />
     public async Task<WorkflowGraph?> FindWorkflowGraphAsync(string definitionVersionId, CancellationToken cancellationToken = default)
     {
         var cacheKey = cacheManager.CreateWorkflowVersionCacheKey(definitionVersionId);
-        return await FindFromCacheAsync(cacheKey,
+        var (graph, _) = await FindFromCacheAsync(cacheKey,
             () => decoratedService.FindWorkflowGraphAsync(definitionVersionId, cancellationToken),
             x => x.Workflow.Identity.DefinitionId);
+        return graph;
     }
 
     /// <inheritdoc />
@@ -93,8 +98,8 @@ public class CachingWorkflowDefinitionService(
         // Resolve the definition first (already cached by FindWorkflowDefinitionAsync) so the
         // WorkflowGraph ends up under the stable per-version-ID key rather than a filter-hash key
         // that can never be shared with the other FindWorkflowGraphAsync overloads.
-        var definition = await FindWorkflowDefinitionAsync(filter, cancellationToken);
-        return await FindWorkflowGraphForDefinitionAsync(definition, cancellationToken);
+        var (definition, changeToken) = await FindCachedDefinitionAsync(filter, cancellationToken);
+        return await FindWorkflowGraphForDefinitionAsync(definition, changeToken, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -104,7 +109,7 @@ public class CachingWorkflowDefinitionService(
         var workflowGraphs = new List<WorkflowGraph>();
         foreach (var workflowDefinition in workflowDefinitions)
         {
-            var workflowGraph = await FindWorkflowGraphForDefinitionAsync(workflowDefinition, cancellationToken);
+            var workflowGraph = await FindWorkflowGraphForDefinitionAsync(workflowDefinition, resolutionToken: null, cancellationToken);
             if (workflowGraph != null)
                 workflowGraphs.Add(workflowGraph);
         }
@@ -115,16 +120,16 @@ public class CachingWorkflowDefinitionService(
     /// <inheritdoc />
     public async Task<WorkflowGraphFindResult> TryFindWorkflowGraphAsync(string definitionId, VersionOptions versionOptions, CancellationToken cancellationToken = default)
     {
-        var definition = await FindWorkflowDefinitionAsync(definitionId, versionOptions, cancellationToken);
-        var workflowGraph = await FindWorkflowGraphForDefinitionAsync(definition, cancellationToken);
+        var (definition, changeToken) = await FindCachedDefinitionAsync(definitionId, versionOptions, cancellationToken);
+        var workflowGraph = await FindWorkflowGraphForDefinitionAsync(definition, changeToken, cancellationToken);
         return new(definition, workflowGraph);
     }
 
     /// <inheritdoc />
     public async Task<WorkflowGraphFindResult> TryFindWorkflowGraphAsync(string definitionVersionId, CancellationToken cancellationToken = default)
     {
-        var definition = await FindWorkflowDefinitionAsync(definitionVersionId, cancellationToken);
-        var workflowGraph = await FindWorkflowGraphForDefinitionAsync(definition, cancellationToken);
+        var (definition, changeToken) = await FindCachedDefinitionAsync(definitionVersionId, cancellationToken);
+        var workflowGraph = await FindWorkflowGraphForDefinitionAsync(definition, changeToken, cancellationToken);
         return new(definition, workflowGraph);
     }
 
@@ -138,8 +143,8 @@ public class CachingWorkflowDefinitionService(
     /// <inheritdoc />
     public async Task<WorkflowGraphFindResult> TryFindWorkflowGraphAsync(WorkflowDefinitionFilter filter, CancellationToken cancellationToken = default)
     {
-        var definition = await FindWorkflowDefinitionAsync(filter, cancellationToken);
-        var workflowGraph = await FindWorkflowGraphForDefinitionAsync(definition, cancellationToken);
+        var (definition, changeToken) = await FindCachedDefinitionAsync(filter, cancellationToken);
+        var workflowGraph = await FindWorkflowGraphForDefinitionAsync(definition, changeToken, cancellationToken);
         return new(definition, workflowGraph);
     }
 
@@ -150,17 +155,43 @@ public class CachingWorkflowDefinitionService(
         var results = new List<WorkflowGraphFindResult>();
         foreach (var workflowDefinition in workflowDefinitions)
         {
-            var workflowGraph = await FindWorkflowGraphForDefinitionAsync(workflowDefinition, cancellationToken);
+            var workflowGraph = await FindWorkflowGraphForDefinitionAsync(workflowDefinition, resolutionToken: null, cancellationToken);
             results.Add(new WorkflowGraphFindResult(workflowDefinition, workflowGraph));
         }
 
         return results;
     }
 
-    private async Task<T?> FindFromCacheAsync<T>(string cacheKey, Func<Task<T?>> getObjectFunc, Func<T, string> getChangeTokenKeyFunc, string? knownDefinitionId = null) where T : class
+    private Task<(WorkflowDefinition? Value, IChangeToken? ChangeToken)> FindCachedDefinitionAsync(string definitionId, VersionOptions versionOptions, CancellationToken cancellationToken)
+    {
+        var cacheKey = cacheManager.CreateWorkflowDefinitionVersionCacheKey(definitionId, versionOptions);
+        return FindFromCacheAsync(cacheKey,
+            () => decoratedService.FindWorkflowDefinitionAsync(definitionId, versionOptions, cancellationToken),
+            static x => x.DefinitionId,
+            definitionId);
+    }
+
+    private Task<(WorkflowDefinition? Value, IChangeToken? ChangeToken)> FindCachedDefinitionAsync(string definitionVersionId, CancellationToken cancellationToken)
+    {
+        var cacheKey = cacheManager.CreateWorkflowDefinitionVersionCacheKey(definitionVersionId);
+        return FindFromCacheAsync(cacheKey,
+            () => decoratedService.FindWorkflowDefinitionAsync(definitionVersionId, cancellationToken),
+            static x => x.DefinitionId);
+    }
+
+    private Task<(WorkflowDefinition? Value, IChangeToken? ChangeToken)> FindCachedDefinitionAsync(WorkflowDefinitionFilter filter, CancellationToken cancellationToken)
+    {
+        var cacheKey = cacheManager.CreateWorkflowDefinitionFilterCacheKey(filter);
+        return FindFromCacheAsync(cacheKey,
+            () => decoratedService.FindWorkflowDefinitionAsync(filter, cancellationToken),
+            static x => x.DefinitionId);
+    }
+
+    private async Task<(T? Value, IChangeToken? ChangeToken)> FindFromCacheAsync<T>(string cacheKey, Func<Task<T?>> getObjectFunc, Func<T, string> getChangeTokenKeyFunc, string? knownDefinitionId = null) where T : class
     {
         var cache = cacheManager.Cache;
-        return await cache.FindOrCreateAsync(cacheKey, async entry =>
+        IChangeToken? boundToken = null;
+        var value = await cache.FindOrCreateAsync(cacheKey, async entry =>
         {
             entry.SetAbsoluteExpiration(cache.CachingOptions.Value.CacheDuration);
 
@@ -179,12 +210,14 @@ public class CachingWorkflowDefinitionService(
             {
                 // Don't cache "not found": no change token can be bound to it, so it would outlive a later publish.
                 DoNotCache(entry);
+                boundToken = preReadToken;
                 return obj;
             }
 
             if (preReadToken != null)
             {
                 entry.AddExpirationToken(preReadToken);
+                boundToken = preReadToken;
                 return obj;
             }
 
@@ -197,12 +230,18 @@ public class CachingWorkflowDefinitionService(
             if (confirmed == null || changeToken.HasChanged || getChangeTokenKeyFunc(confirmed) != getChangeTokenKeyFunc(obj))
             {
                 DoNotCache(entry);
+                boundToken = changeToken.HasChanged
+                    ? changeToken
+                    : new CancellationChangeToken(new CancellationToken(canceled: true));
                 return confirmed;
             }
 
             entry.AddExpirationToken(changeToken);
+            boundToken = changeToken;
             return confirmed;
         });
+
+        return (value, boundToken);
     }
 
     /// <summary>
@@ -217,8 +256,10 @@ public class CachingWorkflowDefinitionService(
     /// Returns the <see cref="WorkflowGraph"/> for the given definition, using the per-version-ID cache entry
     /// that is shared with <see cref="FindWorkflowGraphAsync(string,CancellationToken)"/>.
     /// Returns <c>null</c> when the definition is <c>null</c> or its materializer is unavailable.
+    /// <paramref name="resolutionToken"/> is the token that covered the definition read. A signal during that
+    /// read has already cancelled it; binding a fresh token would cache a stale graph.
     /// </summary>
-    private async Task<WorkflowGraph?> FindWorkflowGraphForDefinitionAsync(WorkflowDefinition? definition, CancellationToken cancellationToken)
+    private async Task<WorkflowGraph?> FindWorkflowGraphForDefinitionAsync(WorkflowDefinition? definition, IChangeToken? resolutionToken, CancellationToken cancellationToken)
     {
         if (definition == null)
             return null;
@@ -231,9 +272,12 @@ public class CachingWorkflowDefinitionService(
         return await cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.SetAbsoluteExpiration(cache.CachingOptions.Value.CacheDuration);
+
+            // Carry the definition read's token. Store reads (FindMany) have none, so take one
+            // before materializing; a signal during materialization then drops the entry.
+            var changeToken = resolutionToken ?? cache.GetToken(cacheManager.CreateWorkflowDefinitionChangeTokenKey(definition.DefinitionId));
             var graph = await MaterializeWorkflowAsync(definition, cancellationToken);
-            var changeTokenKey = cacheManager.CreateWorkflowDefinitionChangeTokenKey(graph.Workflow.Identity.DefinitionId);
-            entry.AddExpirationToken(cache.GetToken(changeTokenKey));
+            entry.AddExpirationToken(changeToken);
             return graph;
         });
     }
