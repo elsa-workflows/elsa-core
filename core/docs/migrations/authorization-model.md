@@ -222,10 +222,11 @@ container, or across a port-forward — and it granted *unauthenticated* access,
 identity to audit. It was also already unable to do the thing it existed for: it granted
 `identity/users:create`, but `POST /identity/users` did not carry the policy that injected it.
 
-If neither is configured and no users exist — in the store, in configuration (`Identity:Users`), or through
-an explicitly configured admin user provider (`Identity:AdminUser`) — startup logs an error naming both
-options, rather than leaving permission-protected management endpoints to refuse every caller without
-explanation: anonymous requests get 401, and authenticated callers without the required permission get 403.
+If neither is configured and no users exist — in the store, or served by the active provider from
+configuration (`Identity:Users` with a name and password hash) or an admin user provider
+(`Identity:AdminUser`) — startup logs an error naming both options, rather than leaving
+permission-protected management endpoints to refuse every caller without explanation: anonymous
+requests get 401, and authenticated callers without the required permission get 403.
 
 ## Installed features are readable by any signed-in user
 

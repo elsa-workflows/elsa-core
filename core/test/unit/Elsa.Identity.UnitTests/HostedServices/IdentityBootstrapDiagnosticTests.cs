@@ -3,6 +3,8 @@ using Elsa.Identity.Entities;
 using Elsa.Identity.HostedServices;
 using Elsa.Identity.Models;
 using Elsa.Identity.Options;
+using Elsa.Identity.Providers;
+using Elsa.Identity.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -61,14 +63,47 @@ public class IdentityBootstrapDiagnosticTests
     }
 
     [Fact]
-    public async Task StaysQuietWhenConfigurationDefinesAUser()
+    public async Task StaysQuietWhenTheConfigurationProviderCanSignInAUser()
     {
-        // The elsa-server template binds Identity:Users and never writes those users to the store.
+        // The elsa-server template binds Identity:Users onto the configuration-based provider. Those users
+        // are never written to the store, and local sign-in needs a name plus a password hash and salt.
         var logger = await StartAsync(
-            configuredUsers: [new() { Id = "1", Name = "admin" }],
+            configuredUsers: [SignInUser()],
             storeFailure: new InvalidDataException("the store is not the source of these users"));
 
         Assert.Empty(logger.Entries);
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("hash", null)]
+    [InlineData(null, "salt")]
+    [InlineData("  ", "salt")]
+    [InlineData("hash", "  ")]
+    public async Task ReportsWhenAConfigurationUserHasNoLocalCredentials(string? hashedPassword, string? hashedPasswordSalt)
+    {
+        // A name alone is not enough: the credentials validator rejects a missing password hash or salt.
+        var logger = await StartAsync(configuredUsers:
+        [
+            new()
+            {
+                Id = "1",
+                Name = "admin",
+                HashedPassword = hashedPassword,
+                HashedPasswordSalt = hashedPasswordSalt
+            }
+        ]);
+
+        Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task ReportsWhenConfigurationUsersAreNotTheActiveProvider()
+    {
+        // UseStoreBasedUserProvider() leaves UsersOptions populated but signs in from the store only.
+        var logger = await StartAsync(configuredUsers: [SignInUser()], storeBasedUserProvider: true);
+
+        Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
     }
 
     [Fact]
@@ -85,6 +120,18 @@ public class IdentityBootstrapDiagnosticTests
     }
 
     [Fact]
+    public async Task ReportsWhenTheAdminUserProviderIsNotTheActiveProvider()
+    {
+        // Configuring the admin user and then selecting the store provider leaves the options set.
+        var logger = await StartAsync(
+            adminProviderUserName: "admin",
+            adminProviderPassword: "password",
+            storeBasedUserProvider: true);
+
+        Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
+    }
+
+    [Fact]
     public async Task ReportsWhenRegisteredIdentityOptionsAreEmpty()
     {
         // Identity registers both options even when nothing is configured. An empty registration is not a user.
@@ -98,7 +145,9 @@ public class IdentityBootstrapDiagnosticTests
     [Fact]
     public async Task ReportsWhenConfigurationUsersHaveNoName()
     {
-        var logger = await StartAsync(configuredUsers: [new() { Id = "1", Name = "  " }]);
+        var user = SignInUser();
+        user.Name = "  ";
+        var logger = await StartAsync(configuredUsers: [user]);
 
         Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
     }
@@ -124,27 +173,37 @@ public class IdentityBootstrapDiagnosticTests
         ICollection<User>? configuredUsers = null,
         string? adminProviderUserName = null,
         string? adminProviderPassword = null,
-        bool registerEmptyIdentityOptions = false)
+        bool registerEmptyIdentityOptions = false,
+        bool storeBasedUserProvider = false)
     {
         var services = new ServiceCollection();
-        services.AddSingleton<IUserStore>(new StubUserStore(existingUser, storeFailure));
+        var userStore = new StubUserStore(existingUser, storeFailure);
+        services.AddSingleton<IUserStore>(userStore);
 
+        IOptions<UsersOptions>? usersOptions = null;
         if (registerEmptyIdentityOptions || configuredUsers != null)
         {
-            services.AddSingleton<IOptions<UsersOptions>>(OptionsFactory.Create(new UsersOptions
-            {
-                Users = configuredUsers ?? []
-            }));
+            usersOptions = OptionsFactory.Create(new UsersOptions { Users = configuredUsers ?? [] });
+            services.AddSingleton(usersOptions);
         }
 
+        IOptions<AdminUserProviderOptions>? adminUserProviderOptions = null;
         if (registerEmptyIdentityOptions || adminProviderUserName != null || adminProviderPassword != null)
         {
-            services.AddSingleton<IOptions<AdminUserProviderOptions>>(OptionsFactory.Create(new AdminUserProviderOptions
+            adminUserProviderOptions = OptionsFactory.Create(new AdminUserProviderOptions
             {
                 UserName = adminProviderUserName ?? "",
                 Password = adminProviderPassword ?? ""
-            }));
+            });
+            services.AddSingleton(adminUserProviderOptions);
         }
+
+        if (storeBasedUserProvider)
+            services.AddSingleton<IUserProvider>(new StoreBasedUserProvider(userStore));
+        else if (usersOptions != null && configuredUsers != null)
+            services.AddSingleton<IUserProvider>(new ConfigurationBasedUserProvider(usersOptions));
+        else if (adminUserProviderOptions != null && (adminProviderUserName != null || adminProviderPassword != null))
+            services.AddSingleton<IUserProvider>(new AdminUserProvider(new DefaultSecretHasher(), adminUserProviderOptions));
 
         var logger = new CapturingLogger<IdentityBootstrapDiagnostic>();
 
@@ -159,6 +218,14 @@ public class IdentityBootstrapDiagnosticTests
         await diagnostic.StartAsync(default);
         return logger;
     }
+
+    private static User SignInUser() => new()
+    {
+        Id = "1",
+        Name = "admin",
+        HashedPassword = "hash",
+        HashedPasswordSalt = "salt"
+    };
 
     private sealed class StubUserStore(User? user, Exception? failure = null) : IUserStore
     {
