@@ -32,7 +32,8 @@ public class CachingWorkflowDefinitionService(
 
         return await FindFromCacheAsync(cacheKey,
             () => decoratedService.FindWorkflowDefinitionAsync(definitionId, versionOptions, cancellationToken),
-            x => x.DefinitionId);
+            x => x.DefinitionId,
+            definitionId);
     }
 
     /// <inheritdoc />
@@ -66,7 +67,8 @@ public class CachingWorkflowDefinitionService(
         var cacheKey = cacheManager.CreateWorkflowVersionCacheKey(definitionId, versionOptions);
         return await FindFromCacheAsync(cacheKey,
             () => decoratedService.FindWorkflowGraphAsync(definitionId, versionOptions, cancellationToken),
-            x => x.Workflow.Identity.DefinitionId);
+            x => x.Workflow.Identity.DefinitionId,
+            definitionId);
     }
 
     /// <inheritdoc />
@@ -155,27 +157,60 @@ public class CachingWorkflowDefinitionService(
         return results;
     }
 
-    private async Task<T?> FindFromCacheAsync<T>(string cacheKey, Func<Task<T?>> getObjectFunc, Func<T, string> getChangeTokenKeyFunc) where T : class
+    private async Task<T?> FindFromCacheAsync<T>(string cacheKey, Func<Task<T?>> getObjectFunc, Func<T, string> getChangeTokenKeyFunc, string? knownDefinitionId = null) where T : class
     {
         var cache = cacheManager.Cache;
         return await cache.FindOrCreateAsync(cacheKey, async entry =>
         {
             entry.SetAbsoluteExpiration(cache.CachingOptions.Value.CacheDuration);
-            var obj = await getObjectFunc();
 
-            if (obj != null)
+            // Take the token before the read when the definition id is already known. A publish,
+            // retract or delete during the read then cancels this token instead of leaving the
+            // stale row bound to a fresh one (the late-read race). Version-id and filter lookups
+            // pass null and learn the id from the stored row.
+            IChangeToken? preReadToken = null;
+            if (knownDefinitionId != null)
             {
-                var changeTokenKey = cacheManager.CreateWorkflowDefinitionChangeTokenKey(getChangeTokenKeyFunc(obj));
-                entry.AddExpirationToken(cache.GetToken(changeTokenKey));
+                preReadToken = cache.GetToken(cacheManager.CreateWorkflowDefinitionChangeTokenKey(knownDefinitionId));
             }
-            else
+
+            var obj = await getObjectFunc();
+            if (obj == null)
             {
                 // Don't cache "not found": no change token can be bound to it, so it would outlive a later publish.
-                entry.AddExpirationToken(new CancellationChangeToken(new CancellationToken(canceled: true)));
+                DoNotCache(entry);
+                return obj;
             }
 
-            return obj;
+            if (preReadToken != null)
+            {
+                entry.AddExpirationToken(preReadToken);
+                return obj;
+            }
+
+            // Version-id and filter lookups only know the id now. GetToken returns a new token when
+            // the previous one was triggered during the read, so re-read and cache the later snapshot
+            // only while that token is still the current one.
+            var changeTokenKey = cacheManager.CreateWorkflowDefinitionChangeTokenKey(getChangeTokenKeyFunc(obj));
+            var changeToken = cache.GetToken(changeTokenKey);
+            var confirmed = await getObjectFunc();
+            if (confirmed == null || changeToken.HasChanged || getChangeTokenKeyFunc(confirmed) != getChangeTokenKeyFunc(obj))
+            {
+                DoNotCache(entry);
+                return confirmed;
+            }
+
+            entry.AddExpirationToken(changeToken);
+            return confirmed;
         });
+    }
+
+    /// <summary>
+    /// Expires the entry on commit so the value is returned to this caller and not stored.
+    /// </summary>
+    private static void DoNotCache(ICacheEntry entry)
+    {
+        entry.AddExpirationToken(new CancellationChangeToken(new CancellationToken(canceled: true)));
     }
 
     /// <summary>
