@@ -6,6 +6,7 @@ using Elsa.Http.Bookmarks;
 using Elsa.Http.Extensions;
 using Elsa.Http.UIHints;
 using Elsa.Workflows;
+using Elsa.Workflows.Activities.Flowchart.Models;
 using Elsa.Workflows.Attributes;
 using Elsa.Workflows.UIHints;
 using Elsa.Workflows.Models;
@@ -296,9 +297,9 @@ public class HttpEndpoint : Trigger<HttpRequest>
                     var content = await ParseContentAsync(context, request);
                     ParsedContent.Set(context, content);
                 }
-                catch (JsonException e)
+                catch (JsonException)
                 {
-                    await HandleInvalidJsonPayloadAsync(context, httpContext, e);
+                    await HandleInvalidJsonPayloadAsync(context, httpContext);
                     return;
                 }
             }
@@ -359,6 +360,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
                 Message = $"The maximum request size allowed is {RequestSizeLimit.Get(context)} bytes."
             });
             await response.Body.FlushAsync();
+            await FinishRejectedRequestAsync(context);
         }
     }
 
@@ -392,6 +394,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
                 Message = $"The maximum file size allowed is {FileSizeLimit.Get(context)} bytes."
             });
             await response.Body.FlushAsync();
+            await FinishRejectedRequestAsync(context);
         }
     }
 
@@ -424,6 +427,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
             Message = $"Only the following file extensions are allowed: {string.Join(", ", allowedFileExtensions)}"
         });
         await response.Body.FlushAsync();
+        await FinishRejectedRequestAsync(context);
     }
 
     private bool ValidateFileExtensionBlacklist(ActivityExecutionContext context, HttpContext httpContext, IFormFileCollection files)
@@ -455,6 +459,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
             Message = $"The following file extensions are not allowed: {string.Join(", ", blockedFileExtensions)}"
         });
         await response.Body.FlushAsync();
+        await FinishRejectedRequestAsync(context);
     }
 
     private bool ValidateFileMimeTypes(ActivityExecutionContext context, HttpContext httpContext, IFormFileCollection files)
@@ -486,19 +491,42 @@ public class HttpEndpoint : Trigger<HttpRequest>
             Message = $"Only the following MIME types are allowed: {string.Join(", ", allowedMimeTypes)}"
         });
         await response.Body.FlushAsync();
+        await FinishRejectedRequestAsync(context);
     }
 
-    private async Task HandleInvalidJsonPayloadAsync(ActivityExecutionContext context, HttpContext httpContext, JsonException exception)
+    private async Task HandleInvalidJsonPayloadAsync(ActivityExecutionContext context, HttpContext httpContext)
     {
         var response = httpContext.Response;
         response.StatusCode = StatusCodes.Status400BadRequest;
         await response.WriteAsJsonAsync(new
         {
-            exception.Message,
-            exception.Path,
-            exception.LineNumber,
+            Message = "The request body is not valid JSON."
         });
         await response.Body.FlushAsync();
+        await FinishRejectedRequestAsync(context);
+    }
+
+    /// <summary>
+    /// The error response is already written. Finish the run so the instance does not stay
+    /// suspended without a bookmark, and do not continue to activities connected to Done.
+    /// </summary>
+    private static async Task FinishRejectedRequestAsync(ActivityExecutionContext context)
+    {
+        var workflowContext = context.WorkflowExecutionContext;
+        workflowContext.Scheduler.Clear();
+        workflowContext.ClearCompletionCallbacks();
+        await context.CompleteActivityAsync(Outcomes.Empty);
+
+        var ancestor = context.ParentActivityExecutionContext;
+        while (ancestor != null)
+        {
+            if (ancestor.Status == ActivityStatus.Running)
+                await ancestor.CompleteActivityAsync(Outcomes.Empty);
+
+            ancestor = ancestor.ParentActivityExecutionContext;
+        }
+
+        workflowContext.Bookmarks.Clear();
     }
 
     private async Task<object?> ParseContentAsync(ActivityExecutionContext context, HttpRequest httpRequest)
