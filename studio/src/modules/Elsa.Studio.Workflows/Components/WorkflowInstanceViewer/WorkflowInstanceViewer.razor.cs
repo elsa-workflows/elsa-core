@@ -73,8 +73,19 @@ public partial class WorkflowInstanceViewer : IAsyncDisposable
         
         await SelectWorkflowInstanceAsync(instance);
 
-        if (_workflowInstance.Status == WorkflowStatus.Running)
+        if (_workflowInstance.Status == WorkflowStatus.Running && IsInteractive())
             await ObserveWorkflowInstanceAsync();
+    }
+
+    // An observer polls or holds a hub connection for as long as it lives, which a static (prerender) render has
+    // no use for: nothing it observes can reach the page. The interactive render observes the instance itself.
+    private bool IsInteractive()
+    {
+#if NET9_0_OR_GREATER
+        return RendererInfo.IsInteractive;
+#else
+        return true;
+#endif
     }
     
     private async Task BuildActivityDisplayNameLookupAsync()

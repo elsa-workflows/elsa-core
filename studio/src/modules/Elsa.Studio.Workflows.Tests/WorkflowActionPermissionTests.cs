@@ -61,6 +61,8 @@ public sealed class WorkflowActionPermissionTests : BunitContext, IAsyncLifetime
     public void InstanceDesigner_OffersAlterOnlyWithTheAlterPermission(string[] grants, bool canAlter)
     {
         var instance = new WorkflowInstance { Id = "instance-1", DefinitionId = "definition-1", Status = WorkflowStatus.Running };
+        // A live circuit: in a static (prerender) render the designer starts no timers or observers.
+        SetRendererInfo(new Microsoft.AspNetCore.Components.RendererInfo("Server", isInteractive: true));
         var cut = Render<RunningInstanceDesigner>(parameters => parameters
             .Add(x => x.WorkflowDefinition, new WorkflowDefinition { Id = "version-1", DefinitionId = "definition-1" })
             .Add(x => x.WorkflowInstance, instance)

@@ -90,6 +90,12 @@ public partial class Journal : IAsyncDisposable
     
     private async Task UpdateObserverAsync()
     {
+#if NET9_0_OR_GREATER
+        // A static (prerender) render is thrown away; the interactive render sets the instance again and observes it then.
+        if (!RendererInfo.IsInteractive)
+            return;
+#endif
+
         if (WorkflowInstance?.Status == WorkflowStatus.Running)
             await ObserveWorkflowInstanceAsync();
     }
