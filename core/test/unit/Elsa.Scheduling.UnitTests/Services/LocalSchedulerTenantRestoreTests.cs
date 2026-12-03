@@ -28,31 +28,92 @@ public class LocalSchedulerTenantRestoreTests : IDisposable
 
     private readonly List<IDisposable> _disposables = [];
 
-    [Fact]
-    public async Task ScheduleAsync_UnderTenantAAndRejectUnresolvedTenants_RestoresTenantAndClearsWorkflowExecutionScope()
+    [Theory]
+    [InlineData("SpecificInstant")]
+    [InlineData("Recurring")]
+    [InlineData("Cron")]
+    public async Task ScheduleAsync_UnderTenantAAndRejectUnresolvedTenants_RestoresTenantAndClearsWorkflowExecutionScope(string scheduleType)
     {
+        // Arrange
         var tenantA = new Tenant { Id = "A", Name = "A" };
-        var (tenantId, scope) = await ScheduleAndCaptureWhenTimerFires(tenantA, rejectUnresolvedTenants: true);
+        var (scheduler, tenantAccessor) = CreateScheduler();
 
-        Assert.Equal("A", tenantId);
-        Assert.Null(scope);
+        string? tenantIdWhenFired = null;
+        WorkflowExecutionScope? scopeWhenFired = null;
+        var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var task = new DelegateTask(_ =>
+        {
+            tenantIdWhenFired = tenantAccessor.Tenant?.Id;
+            scopeWhenFired = GetAmbientWorkflowExecutionScope();
+            fired.TrySetResult();
+            return ValueTask.CompletedTask;
+        });
+
+        ISchedule schedule = scheduleType switch
+        {
+            "SpecificInstant" => new SpecificInstantSchedule(DefaultNow),
+            "Recurring" => new RecurringSchedule(DefaultNow, TimeSpan.FromMinutes(5)),
+            "Cron" => new CronSchedule("0 */5 * * * *"),
+            _ => throw new ArgumentOutOfRangeException(nameof(scheduleType), scheduleType, null)
+        };
+
+        // Act
+        using (WorkflowExecutionScope.Begin("9355-timer-tenant-restore"))
+        using (tenantAccessor.PushContext(tenantA))
+        {
+            Assert.NotNull(GetAmbientWorkflowExecutionScope());
+            Assert.Equal("A", tenantAccessor.Tenant?.Id);
+
+            await scheduler.ScheduleAsync("tenant-restore", task, schedule, CancellationToken.None);
+            await fired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        // Assert
+        Assert.Equal("A", tenantIdWhenFired);
+        Assert.Null(scopeWhenFired);
     }
 
     [Fact]
     public async Task ScheduleAsync_UnderNullTenant_RunsWithNullTenantAndClearsWorkflowExecutionScope()
     {
-        var (tenantId, scope) = await ScheduleAndCaptureWhenTimerFires(tenant: null, rejectUnresolvedTenants: false);
+        // Arrange
+        var (scheduler, tenantAccessor) = CreateScheduler(rejectUnresolvedTenants: false);
 
-        Assert.Null(tenantId);
-        Assert.Null(scope);
+        string? tenantIdWhenFired = null;
+        WorkflowExecutionScope? scopeWhenFired = null;
+        var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var task = new DelegateTask(_ =>
+        {
+            tenantIdWhenFired = tenantAccessor.Tenant?.Id;
+            scopeWhenFired = GetAmbientWorkflowExecutionScope();
+            fired.TrySetResult();
+            return ValueTask.CompletedTask;
+        });
+
+        // Act
+        using (WorkflowExecutionScope.Begin("9355-timer-tenant-restore"))
+        {
+            Assert.NotNull(GetAmbientWorkflowExecutionScope());
+            Assert.Null(tenantAccessor.Tenant);
+
+            await scheduler.ScheduleAsync("tenant-restore", task, new SpecificInstantSchedule(DefaultNow), CancellationToken.None);
+            await fired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        // Assert
+        Assert.Null(tenantIdWhenFired);
+        Assert.Null(scopeWhenFired);
     }
 
-    private async Task<(string? TenantId, WorkflowExecutionScope? Scope)> ScheduleAndCaptureWhenTimerFires(Tenant? tenant, bool rejectUnresolvedTenants)
+    private (LocalScheduler Scheduler, ITenantAccessor TenantAccessor) CreateScheduler(bool rejectUnresolvedTenants = true)
     {
         var services = new ServiceCollection();
         var systemClock = Substitute.For<ISystemClock>();
         systemClock.UtcNow.Returns(DefaultNow);
         services.AddSingleton(systemClock);
+        var cronParser = Substitute.For<ICronParser>();
+        cronParser.GetNextOccurrence(Arg.Any<string>()).Returns(DefaultNow);
+        services.AddSingleton(cronParser);
         services.AddLogging();
         services.AddSingleton(OptionsFactory.Create(new SchedulingOptions
         {
@@ -64,7 +125,7 @@ public class LocalSchedulerTenantRestoreTests : IDisposable
         services.AddSingleton<ITenantAccessor, DefaultTenantAccessor>();
         services.AddSingleton<ITenantScopeFactory, DefaultTenantScopeFactory>();
         var tenantService = Substitute.For<ITenantService>();
-        tenantService.FindAsync("A", Arg.Any<CancellationToken>()).Returns(tenant);
+        tenantService.FindAsync("A", Arg.Any<CancellationToken>()).Returns(new Tenant { Id = "A", Name = "A" });
         tenantService.FindAsync(string.Empty, Arg.Any<CancellationToken>()).Returns(Tenant.Default);
         services.AddSingleton(tenantService);
         services.AddSingleton(OptionsFactory.Create(new MultitenancyOptions { RejectUnresolvedTenants = rejectUnresolvedTenants }));
@@ -78,32 +139,7 @@ public class LocalSchedulerTenantRestoreTests : IDisposable
         var tenantAccessor = serviceProvider.GetRequiredService<ITenantAccessor>();
         var scheduler = new LocalScheduler(serviceProvider, tenantAccessor, serviceProvider.GetRequiredService<ILogger<LocalScheduler>>());
         _disposables.Add(new ClearSchedule(scheduler, "tenant-restore"));
-
-        string? tenantIdWhenFired = null;
-        WorkflowExecutionScope? scopeWhenFired = null;
-        var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var task = new DelegateTask(_ =>
-        {
-            tenantIdWhenFired = tenantAccessor.Tenant?.Id;
-            scopeWhenFired = GetAmbientWorkflowExecutionScope();
-            fired.TrySetResult();
-            return ValueTask.CompletedTask;
-        });
-
-        using (WorkflowExecutionScope.Begin("9355-timer-tenant-restore"))
-        using (tenant is null ? null : tenantAccessor.PushContext(tenant))
-        {
-            Assert.NotNull(GetAmbientWorkflowExecutionScope());
-            if (tenant is not null)
-                Assert.Equal(tenant.Id, tenantAccessor.Tenant?.Id);
-            else
-                Assert.Null(tenantAccessor.Tenant);
-
-            await scheduler.ScheduleAsync("tenant-restore", task, new SpecificInstantSchedule(DefaultNow), CancellationToken.None);
-            await fired.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        }
-
-        return (tenantIdWhenFired, scopeWhenFired);
+        return (scheduler, tenantAccessor);
     }
 
     /// <summary>
