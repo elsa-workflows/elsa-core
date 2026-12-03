@@ -9,7 +9,6 @@ using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Services;
 using Elsa.Scheduling.Tasks;
 using Elsa.Tenants.Mediator.Middleware;
-using Elsa.Tenants.Options;
 using Elsa.Workflows;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -29,10 +28,10 @@ public class LocalSchedulerTenantRestoreTests : IDisposable
     private readonly List<IDisposable> _disposables = [];
 
     [Fact]
-    public async Task ScheduleAsync_UnderTenantAAndRejectUnresolvedTenants_RestoresTenantAndClearsWorkflowExecutionScope()
+    public async Task ScheduleAsync_UnderTenantA_RestoresTenantAndClearsWorkflowExecutionScope()
     {
         var tenantA = new Tenant { Id = "A", Name = "A" };
-        var (tenantId, scope) = await ScheduleAndCaptureWhenTimerFires(tenantA, rejectUnresolvedTenants: true);
+        var (tenantId, scope) = await ScheduleAndCaptureWhenTimerFires(tenantA);
 
         Assert.Equal("A", tenantId);
         Assert.Null(scope);
@@ -41,13 +40,13 @@ public class LocalSchedulerTenantRestoreTests : IDisposable
     [Fact]
     public async Task ScheduleAsync_UnderNullTenant_RunsWithNullTenantAndClearsWorkflowExecutionScope()
     {
-        var (tenantId, scope) = await ScheduleAndCaptureWhenTimerFires(tenant: null, rejectUnresolvedTenants: false);
+        var (tenantId, scope) = await ScheduleAndCaptureWhenTimerFires(tenant: null);
 
         Assert.Null(tenantId);
         Assert.Null(scope);
     }
 
-    private async Task<(string? TenantId, WorkflowExecutionScope? Scope)> ScheduleAndCaptureWhenTimerFires(Tenant? tenant, bool rejectUnresolvedTenants)
+    private async Task<(string? TenantId, WorkflowExecutionScope? Scope)> ScheduleAndCaptureWhenTimerFires(Tenant? tenant)
     {
         var services = new ServiceCollection();
         var systemClock = Substitute.For<ISystemClock>();
@@ -67,7 +66,6 @@ public class LocalSchedulerTenantRestoreTests : IDisposable
         tenantService.FindAsync("A", Arg.Any<CancellationToken>()).Returns(tenant);
         tenantService.FindAsync(string.Empty, Arg.Any<CancellationToken>()).Returns(Tenant.Default);
         services.AddSingleton(tenantService);
-        services.AddSingleton(OptionsFactory.Create(new MultitenancyOptions { RejectUnresolvedTenants = rejectUnresolvedTenants }));
         services.AddMediator();
         services.AddCommandHandler<RunScheduledTaskHandler>();
 
