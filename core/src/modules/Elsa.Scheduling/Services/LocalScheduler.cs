@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Elsa.Scheduling.Services;
@@ -23,6 +24,16 @@ public class LocalScheduler : IScheduler
     // 3. No await inside critical sections
     // 4. lock has zero allocation overhead, perfect for fast synchronous operations
     private readonly object _lock = new();
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="LocalScheduler"/> class that resolves
+    /// <see cref="ITenantAccessor"/> from <paramref name="serviceProvider"/>.
+    /// </summary>
+    [Obsolete("Use the constructor that accepts ITenantAccessor instead. Removed in the next major version.")]
+    public LocalScheduler(IServiceProvider serviceProvider, ILogger<LocalScheduler> logger)
+        : this(serviceProvider, serviceProvider.GetRequiredService<ITenantAccessor>(), logger)
+    {
+    }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="LocalScheduler"/> class.
