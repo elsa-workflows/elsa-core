@@ -1,7 +1,8 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using Microsoft.Extensions.Logging;
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace Elsa.Scheduling.Services;
 
@@ -11,6 +12,7 @@ namespace Elsa.Scheduling.Services;
 public class LocalScheduler : IScheduler
 {
     private readonly IServiceProvider _serviceProvider;
+    private readonly ITenantAccessor _tenantAccessor;
     private readonly ILogger<LocalScheduler> _logger;
     private readonly ConcurrentDictionary<string, IScheduledTask> _scheduledTasks = new();
     private readonly ConcurrentDictionary<IScheduledTask, ICollection<string>> _scheduledTaskKeys = new();
@@ -25,9 +27,10 @@ public class LocalScheduler : IScheduler
     /// <summary>
     /// Initializes a new instance of the <see cref="LocalScheduler"/> class.
     /// </summary>
-    public LocalScheduler(IServiceProvider serviceProvider, ILogger<LocalScheduler> logger)
+    public LocalScheduler(IServiceProvider serviceProvider, ITenantAccessor tenantAccessor, ILogger<LocalScheduler> logger)
     {
         _serviceProvider = serviceProvider;
+        _tenantAccessor = tenantAccessor;
         _logger = logger;
     }
 
@@ -40,7 +43,8 @@ public class LocalScheduler : IScheduler
     /// <inheritdoc />
     public ValueTask ScheduleAsync(string name, ITask task, ISchedule schedule, IEnumerable<string>? keys = null, CancellationToken cancellationToken = default)
     {
-        var scheduleContext = new ScheduleContext(_serviceProvider, task);
+        var tenantAwareTask = new TenantRestoringTask(task, _tenantAccessor, _tenantAccessor.Tenant);
+        var scheduleContext = new ScheduleContext(_serviceProvider, tenantAwareTask);
         var scheduledTask = schedule.Schedule(scheduleContext);
 
         lock (_lock)
@@ -124,5 +128,19 @@ public class LocalScheduler : IScheduler
                 scheduledTask.Cancel();
             }
         }
+    }
+}
+
+/// <summary>
+/// Restores the tenant that was ambient when the task was scheduled.
+/// Timers are created under <see cref="ExecutionContext.SuppressFlow"/>, which would otherwise
+/// drop the <see cref="ITenantAccessor"/> AsyncLocal tenant.
+/// </summary>
+internal sealed class TenantRestoringTask(ITask inner, ITenantAccessor tenantAccessor, Tenant? tenant) : ITask
+{
+    public async ValueTask ExecuteAsync(TaskExecutionContext context)
+    {
+        using (tenantAccessor.PushContext(tenant))
+            await inner.ExecuteAsync(context);
     }
 }
