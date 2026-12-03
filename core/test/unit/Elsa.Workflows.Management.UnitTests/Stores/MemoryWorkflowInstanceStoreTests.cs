@@ -229,30 +229,31 @@ public class MemoryWorkflowInstanceStoreTests
             }
         });
 
-        Assert.True(lockHeld.Wait(TimeSpan.FromSeconds(5)));
-
-        using var started = new ManualResetEventSlim();
-        var markTask = Task.Run(() =>
-        {
-            started.Set();
-            return secondScope.TryMarkInterruptedAsync("cross-scope-1").AsTask();
-        });
-
         try
         {
-            Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(lockHeld.Wait(TimeSpan.FromSeconds(5)));
+
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var markTask = Task.Run(() =>
+            {
+                started.SetResult();
+                return secondScope.TryMarkInterruptedAsync("cross-scope-1").AsTask();
+            });
+
+            Assert.True(started.Task.Wait(TimeSpan.FromSeconds(5)));
 
             // The second scope must use the same lock as the first scope's backing store.
             // Without that, TryMarkInterruptedAsync completes while the lock is held.
             Assert.False(markTask.Wait(TimeSpan.FromSeconds(2)));
+
+            release.Set();
+            Assert.True(await markTask.WaitAsync(TimeSpan.FromSeconds(5)));
         }
         finally
         {
             release.Set();
+            await holder;
         }
-
-        Assert.True(await markTask.WaitAsync(TimeSpan.FromSeconds(5)));
-        await holder;
 
         var stored = await firstScope.FindAsync(new() { Id = "cross-scope-1" });
         Assert.NotNull(stored);
