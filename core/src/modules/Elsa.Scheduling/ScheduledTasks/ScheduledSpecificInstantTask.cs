@@ -93,10 +93,15 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
             _logger.LogDebug("Calculated delay is {Delay} which is not positive. Using catch-up delay of {CatchUpDelay}", delay, adjustedDelay);
         }
 
-        _timer = new(TimerInterval.Clamp(adjustedDelay).TotalMilliseconds)
+        // Suppress flow so the timer does not capture the scheduling burst's ExecutionContext
+        // (WorkflowExecutionScope, logging scopes). Otherwise each Delay resume chains a disposed scope.
+        using (ExecutionContext.SuppressFlow())
         {
-            Enabled = true
-        };
+            _timer = new(TimerInterval.Clamp(adjustedDelay).TotalMilliseconds)
+            {
+                Enabled = true
+            };
+        }
 
         _timer.Elapsed += async (_, _) =>
         {

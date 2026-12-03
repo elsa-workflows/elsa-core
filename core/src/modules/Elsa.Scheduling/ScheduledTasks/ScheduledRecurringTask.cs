@@ -89,10 +89,15 @@ public class ScheduledRecurringTask : IScheduledTask, IDisposable
             delay = TimeSpan.FromMilliseconds(1);
         }
 
-        _timer = new(TimerInterval.Clamp(delay).TotalMilliseconds)
+        // Suppress flow so the timer does not capture the scheduling burst's ExecutionContext
+        // (WorkflowExecutionScope, logging scopes). Otherwise each resume chains a disposed scope.
+        using (ExecutionContext.SuppressFlow())
         {
-            Enabled = true
-        };
+            _timer = new(TimerInterval.Clamp(delay).TotalMilliseconds)
+            {
+                Enabled = true
+            };
+        }
 
         _timer.Elapsed += async (_, _) =>
         {
