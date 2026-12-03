@@ -1,12 +1,15 @@
 using System.Reflection;
 using Elsa.Common;
 using Elsa.Common.Multitenancy;
-using Elsa.Mediator.Contracts;
-using Elsa.Scheduling.Commands;
+using Elsa.Mediator.Middleware.Command;
+using Elsa.Mediator.Middleware.Command.Contracts;
+using Elsa.Scheduling.Handlers;
 using Elsa.Scheduling.Options;
 using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Services;
 using Elsa.Scheduling.Tasks;
+using Elsa.Tenants.Mediator.Middleware;
+using Elsa.Tenants.Options;
 using Elsa.Workflows;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -16,18 +19,35 @@ using OptionsFactory = Microsoft.Extensions.Options.Options;
 namespace Elsa.Scheduling.UnitTests.Services;
 
 /// <summary>
-/// <see cref="LocalScheduler"/> must restore the scheduling tenant when a timer fires,
-/// because timers are created under <see cref="ExecutionContext.SuppressFlow"/>.
+/// <see cref="LocalScheduler"/> must restore the scheduling tenant around <c>SendAsync</c>
+/// so <see cref="TenantPropagatingMiddleware"/> sees it after <see cref="ExecutionContext.SuppressFlow"/>.
 /// </summary>
 public class LocalSchedulerTenantRestoreTests : IDisposable
 {
     private static readonly DateTimeOffset DefaultNow = new(2025, 11, 06, 22, 50, 00, 0, TimeSpan.Zero);
 
-    private readonly ServiceProvider _serviceProvider;
-    private readonly ITenantAccessor _tenantAccessor;
-    private readonly LocalScheduler _scheduler;
+    private readonly List<IDisposable> _disposables = [];
 
-    public LocalSchedulerTenantRestoreTests()
+    [Fact]
+    public async Task ScheduleAsync_UnderTenantAAndRejectUnresolvedTenants_RestoresTenantAndClearsWorkflowExecutionScope()
+    {
+        var tenantA = new Tenant { Id = "A", Name = "A" };
+        var (tenantId, scope) = await ScheduleAndCaptureWhenTimerFires(tenantA, rejectUnresolvedTenants: true);
+
+        Assert.Equal("A", tenantId);
+        Assert.Null(scope);
+    }
+
+    [Fact]
+    public async Task ScheduleAsync_UnderNullTenant_RunsWithNullTenantAndClearsWorkflowExecutionScope()
+    {
+        var (tenantId, scope) = await ScheduleAndCaptureWhenTimerFires(tenant: null, rejectUnresolvedTenants: false);
+
+        Assert.Null(tenantId);
+        Assert.Null(scope);
+    }
+
+    private async Task<(string? TenantId, WorkflowExecutionScope? Scope)> ScheduleAndCaptureWhenTimerFires(Tenant? tenant, bool rejectUnresolvedTenants)
     {
         var services = new ServiceCollection();
         var systemClock = Substitute.For<ISystemClock>();
@@ -42,41 +62,48 @@ public class LocalSchedulerTenantRestoreTests : IDisposable
         }));
         services.AddSingleton<PastDueScheduleStaggerer>();
         services.AddSingleton<ITenantAccessor, DefaultTenantAccessor>();
-        services.AddSingleton<ICommandSender, ExecuteScheduledTaskCommandSender>();
-        _serviceProvider = services.BuildServiceProvider();
-        _tenantAccessor = _serviceProvider.GetRequiredService<ITenantAccessor>();
-        _scheduler = new LocalScheduler(_serviceProvider, _tenantAccessor, _serviceProvider.GetRequiredService<ILogger<LocalScheduler>>());
-    }
+        services.AddSingleton<ITenantScopeFactory, DefaultTenantScopeFactory>();
+        var tenantService = Substitute.For<ITenantService>();
+        tenantService.FindAsync("A", Arg.Any<CancellationToken>()).Returns(tenant);
+        tenantService.FindAsync(string.Empty, Arg.Any<CancellationToken>()).Returns(Tenant.Default);
+        services.AddSingleton(tenantService);
+        services.AddSingleton(OptionsFactory.Create(new MultitenancyOptions { RejectUnresolvedTenants = rejectUnresolvedTenants }));
+        services.AddMediator();
+        services.AddCommandHandler<RunScheduledTaskHandler>();
 
-    [Fact]
-    public async Task ScheduleAsync_UnderTenantAAndActiveScope_RestoresTenantAndClearsWorkflowExecutionScope()
-    {
-        // Arrange
+        var serviceProvider = services.BuildServiceProvider();
+        _disposables.Add(serviceProvider);
+        serviceProvider.GetRequiredService<ICommandPipeline>().Setup(pipeline => pipeline.UseMiddleware<TenantPropagatingMiddleware>(0));
+
+        var tenantAccessor = serviceProvider.GetRequiredService<ITenantAccessor>();
+        var scheduler = new LocalScheduler(serviceProvider, tenantAccessor, serviceProvider.GetRequiredService<ILogger<LocalScheduler>>());
+        _disposables.Add(new ClearSchedule(scheduler, "tenant-restore"));
+
         string? tenantIdWhenFired = null;
         WorkflowExecutionScope? scopeWhenFired = null;
         var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var task = new DelegateTask(_ =>
         {
-            tenantIdWhenFired = _tenantAccessor.Tenant?.Id;
+            tenantIdWhenFired = tenantAccessor.Tenant?.Id;
             scopeWhenFired = GetAmbientWorkflowExecutionScope();
             fired.TrySetResult();
             return ValueTask.CompletedTask;
         });
-        var tenantA = new Tenant { Id = "A", Name = "A" };
 
-        // Act
         using (WorkflowExecutionScope.Begin("9355-timer-tenant-restore"))
-        using (_tenantAccessor.PushContext(tenantA))
+        using (tenant is null ? null : tenantAccessor.PushContext(tenant))
         {
             Assert.NotNull(GetAmbientWorkflowExecutionScope());
-            Assert.Equal("A", _tenantAccessor.Tenant?.Id);
-            await _scheduler.ScheduleAsync("tenant-a-delay", task, new SpecificInstantSchedule(DefaultNow), CancellationToken.None);
+            if (tenant is not null)
+                Assert.Equal(tenant.Id, tenantAccessor.Tenant?.Id);
+            else
+                Assert.Null(tenantAccessor.Tenant);
+
+            await scheduler.ScheduleAsync("tenant-restore", task, new SpecificInstantSchedule(DefaultNow), CancellationToken.None);
             await fired.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
 
-        // Assert
-        Assert.Equal("A", tenantIdWhenFired);
-        Assert.Null(scopeWhenFired);
+        return (tenantIdWhenFired, scopeWhenFired);
     }
 
     /// <summary>
@@ -95,41 +122,14 @@ public class LocalSchedulerTenantRestoreTests : IDisposable
 
     public void Dispose()
     {
-        _scheduler.ClearScheduleAsync("tenant-a-delay").AsTask().GetAwaiter().GetResult();
+        foreach (var disposable in Enumerable.Reverse(_disposables))
+            disposable.Dispose();
+
         Thread.Sleep(10);
-        _serviceProvider.Dispose();
     }
 
-    /// <summary>
-    /// Invokes <see cref="ITask.ExecuteAsync"/> for <see cref="RunScheduledTask"/> so the
-    /// tenant-restoring decorator runs the same way the production command handler does.
-    /// </summary>
-    private sealed class ExecuteScheduledTaskCommandSender(IServiceProvider services) : ICommandSender
+    private sealed class ClearSchedule(LocalScheduler scheduler, string name) : IDisposable
     {
-        public Task SendAsync(ICommand command, CancellationToken cancellationToken = default)
-        {
-            if (command is RunScheduledTask run)
-                return run.Task.ExecuteAsync(new TaskExecutionContext(services, cancellationToken)).AsTask();
-
-            return Task.CompletedTask;
-        }
-
-        public Task SendAsync(ICommand command, ICommandStrategy? strategy, CancellationToken cancellationToken = default) =>
-            SendAsync(command, cancellationToken);
-
-        public Task SendAsync(ICommand command, ICommandStrategy? strategy, IDictionary<object, object> headers, CancellationToken cancellationToken = default) =>
-            SendAsync(command, cancellationToken);
-
-        public Task<T> SendAsync<T>(ICommand<T> command, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-
-        public Task<T> SendAsync<T>(ICommand<T> command, IDictionary<object, object> headers, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-
-        public Task<T> SendAsync<T>(ICommand<T> command, ICommandStrategy? strategy, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-
-        public Task<T> SendAsync<T>(ICommand<T> command, ICommandStrategy? strategy, IDictionary<object, object> headers, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+        public void Dispose() => scheduler.ClearScheduleAsync(name).AsTask().GetAwaiter().GetResult();
     }
 }

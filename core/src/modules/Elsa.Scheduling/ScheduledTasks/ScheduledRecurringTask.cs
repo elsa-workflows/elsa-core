@@ -1,6 +1,5 @@
 using Elsa.Common;
-using Elsa.Mediator.Contracts;
-using Elsa.Scheduling.Commands;
+using Elsa.Common.Multitenancy;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Timer = System.Timers.Timer;
@@ -16,6 +15,7 @@ public class ScheduledRecurringTask : IScheduledTask, IDisposable
     private readonly ISystemClock _systemClock;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ScheduledRecurringTask> _logger;
+    private readonly Tenant? _tenant;
     private readonly TimeSpan _interval;
     private readonly CancellationTokenSource _cancellationTokenSource;
     private readonly CancellationToken _cancellationToken;
@@ -30,11 +30,21 @@ public class ScheduledRecurringTask : IScheduledTask, IDisposable
     /// Initializes a new instance of <see cref="ScheduledRecurringTask"/>.
     /// </summary>
     public ScheduledRecurringTask(ITask task, DateTimeOffset startAt, TimeSpan interval, ISystemClock systemClock, IServiceScopeFactory scopeFactory, ILogger<ScheduledRecurringTask> logger)
+        : this(task, startAt, interval, systemClock, scopeFactory, logger, tenant: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of <see cref="ScheduledRecurringTask"/> that restores
+    /// the given tenant around the command sent when the timer fires.
+    /// </summary>
+    public ScheduledRecurringTask(ITask task, DateTimeOffset startAt, TimeSpan interval, ISystemClock systemClock, IServiceScopeFactory scopeFactory, ILogger<ScheduledRecurringTask> logger, Tenant? tenant)
     {
         _task = task;
         _systemClock = systemClock;
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _tenant = tenant;
         _startAt = startAt;
         _interval = interval;
         _cancellationTokenSource = new();
@@ -136,7 +146,6 @@ public class ScheduledRecurringTask : IScheduledTask, IDisposable
         _startAt = _systemClock.UtcNow + _interval;
 
         using var scope = _scopeFactory.CreateScope();
-        var commandSender = scope.ServiceProvider.GetRequiredService<ICommandSender>();
 
         // Check disposed again before running the task
         if (_disposed) return;
@@ -150,7 +159,7 @@ public class ScheduledRecurringTask : IScheduledTask, IDisposable
                 acquired = await _executionSemaphore.WaitAsync(0, cancellationToken);
                 if (!acquired) return;
                 _executing = true;
-                await commandSender.SendAsync(new RunScheduledTask(_task), cancellationToken);
+                await ScheduledTaskTenant.SendAsync(scope.ServiceProvider, _task, _tenant, cancellationToken);
 
                 if (_cancellationRequested)
                 {

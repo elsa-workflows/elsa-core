@@ -1,6 +1,5 @@
 using Elsa.Common;
-using Elsa.Mediator.Contracts;
-using Elsa.Scheduling.Commands;
+using Elsa.Common.Multitenancy;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Timer = System.Timers.Timer;
@@ -19,6 +18,7 @@ public class ScheduledCronTask : IScheduledTask, IDisposable
     private readonly string _cronExpression;
     private readonly ICronParser _cronParser;
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly Tenant? _tenant;
     private readonly CancellationTokenSource _cancellationTokenSource;
     private readonly CancellationToken _cancellationToken;
     private readonly SemaphoreSlim _executionSemaphore = new(1, 1);
@@ -31,6 +31,15 @@ public class ScheduledCronTask : IScheduledTask, IDisposable
     /// Initializes a new instance of <see cref="ScheduledCronTask"/>.
     /// </summary>
     public ScheduledCronTask(ITask task, string cronExpression, ICronParser cronParser, IServiceScopeFactory scopeFactory, ISystemClock systemClock, ILogger<ScheduledCronTask> logger)
+        : this(task, cronExpression, cronParser, scopeFactory, systemClock, logger, tenant: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of <see cref="ScheduledCronTask"/> that restores
+    /// the given tenant around the command sent when the timer fires.
+    /// </summary>
+    public ScheduledCronTask(ITask task, string cronExpression, ICronParser cronParser, IServiceScopeFactory scopeFactory, ISystemClock systemClock, ILogger<ScheduledCronTask> logger, Tenant? tenant)
     {
         _task = task;
         _cronExpression = cronExpression;
@@ -38,6 +47,7 @@ public class ScheduledCronTask : IScheduledTask, IDisposable
         _scopeFactory = scopeFactory;
         _systemClock = systemClock;
         _logger = logger;
+        _tenant = tenant;
         _cancellationTokenSource = new();
         // Captured once so the timer callback never reads Token from a disposed source.
         _cancellationToken = _cancellationTokenSource.Token;
@@ -161,7 +171,6 @@ public class ScheduledCronTask : IScheduledTask, IDisposable
 
         using (scope)
         {
-            var commandSender = scope.ServiceProvider.GetRequiredService<ICommandSender>();
             var cancellationToken = _cancellationToken;
 
             if (!cancellationToken.IsCancellationRequested)
@@ -173,7 +182,7 @@ public class ScheduledCronTask : IScheduledTask, IDisposable
                     if (!acquired) return;
 
                     _executing = true;
-                    await commandSender.SendAsync(new RunScheduledTask(_task), cancellationToken);
+                    await ScheduledTaskTenant.SendAsync(scope.ServiceProvider, _task, _tenant, cancellationToken);
 
                     if (_cancellationRequested)
                     {

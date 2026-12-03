@@ -54,8 +54,7 @@ public class LocalScheduler : IScheduler
     /// <inheritdoc />
     public ValueTask ScheduleAsync(string name, ITask task, ISchedule schedule, IEnumerable<string>? keys = null, CancellationToken cancellationToken = default)
     {
-        var tenantAwareTask = new TenantRestoringTask(task, _tenantAccessor, _tenantAccessor.Tenant);
-        var scheduleContext = new ScheduleContext(_serviceProvider, tenantAwareTask);
+        var scheduleContext = new ScheduleContext(_serviceProvider, task) { Tenant = _tenantAccessor.Tenant };
         var scheduledTask = schedule.Schedule(scheduleContext);
 
         lock (_lock)
@@ -139,19 +138,5 @@ public class LocalScheduler : IScheduler
                 scheduledTask.Cancel();
             }
         }
-    }
-}
-
-/// <summary>
-/// Restores the tenant that was ambient when the task was scheduled.
-/// Timers are created under <see cref="ExecutionContext.SuppressFlow"/>, which would otherwise
-/// drop the <see cref="ITenantAccessor"/> AsyncLocal tenant.
-/// </summary>
-internal sealed class TenantRestoringTask(ITask inner, ITenantAccessor tenantAccessor, Tenant? tenant) : ITask
-{
-    public async ValueTask ExecuteAsync(TaskExecutionContext context)
-    {
-        using (tenantAccessor.PushContext(tenant))
-            await inner.ExecuteAsync(context);
     }
 }
