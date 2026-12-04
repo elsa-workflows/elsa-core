@@ -2050,7 +2050,7 @@ jobs:
       fail-fast: false
       matrix:
         baseline: ['3.8.4', '3.9.0']
-        framework: ['net8.0', 'net9.0', 'net10.0']
+        framework: ['net9.0', 'net10.0']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
