@@ -27,6 +27,27 @@ class ConsolidatedPackageConsumerTests(unittest.TestCase):
         self.source_frameworks_at = patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_cli_requires_the_source_root_head_to_be_the_manifest_source_commit(self):
+        import subprocess
+        source = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, source, True)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(source)]
+        subprocess.run(["git", "init", "-q", str(source)], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "s"], check=True)
+        head = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        manifest = source / "manifest.json"
+        argv = ["prove", "--artifacts", str(source), "--manifest", str(manifest), "--output", str(source / "out"),
+                "--source-root", str(source)]
+        manifest.write_text(json.dumps({"source_commit": "0" * 40}))
+        with patch("sys.argv", argv), patch.object(proof, "prove") as prove, \
+                self.assertRaisesRegex(ValueError, "not the manifest source_commit"):
+            proof.main()
+        prove.assert_not_called()
+        manifest.write_text(json.dumps({"source_commit": head}))
+        with patch("sys.argv", argv), patch.object(proof, "prove", return_value={}) as prove:
+            proof.main()
+        self.assertEqual(source.resolve(), prove.call_args.kwargs["source_root"])
+
     def test_parent_import_and_sdk_isolation_files_stop_ancestor_configuration(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

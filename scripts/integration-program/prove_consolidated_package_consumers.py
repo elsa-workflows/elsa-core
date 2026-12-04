@@ -677,6 +677,13 @@ def prove(artifacts: Path, manifest: dict[str, Any], output: Path, *, source_roo
     return receipt
 
 
+def require_source_head(root: Path, source_commit: str) -> None:
+    """The frameworks are read from --source-root, so it must be checked out at exactly the manifest's source commit."""
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=False)
+    if head.returncode != 0 or head.stdout.strip() != source_commit:
+        raise ValueError("Consumer source root HEAD is not the manifest source_commit")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, required=True)
@@ -686,7 +693,9 @@ def main() -> None:
                         help="Checkout that holds the manifest source_commit (its product props define the frameworks)")
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    receipt = prove(args.artifacts, manifest, args.output, source_root=args.source_root.resolve(strict=True))
+    source_root = args.source_root.resolve(strict=True)
+    require_source_head(source_root, manifest["source_commit"])
+    receipt = prove(args.artifacts, manifest, args.output, source_root=source_root)
     print(json.dumps(receipt, indent=2))
 
 

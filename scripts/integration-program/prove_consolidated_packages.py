@@ -1215,7 +1215,7 @@ def main(*, mode: str = "proof") -> None:
     sources = provenance(root, artifacts, manifest, output, remote=args.remote_sources, inspector=inspector)
     write_json(output / "source-provenance.json", sources)
     from prove_consolidated_package_consumers import prove
-    consumers = prove(artifacts, manifest, output / "consumers") if mode == "proof" else {"status": "required_downstream_exact_archive"}
+    consumers = prove(artifacts, manifest, output / "consumers", source_root=root) if mode == "proof" else {"status": "required_downstream_exact_archive"}
     from prove_consolidated_admission_consumers import prove as prove_admission
     admission_consumers = (prove_admission(artifacts, manifest, output / "admission-consumers")
                            if mode == "proof" else {"status": "required_downstream_exact_archive"})

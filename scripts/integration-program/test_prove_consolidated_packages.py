@@ -1,4 +1,5 @@
 import hashlib
+import json
 import base64
 from pathlib import Path
 import subprocess
@@ -635,6 +636,33 @@ class PackageProofTests(unittest.TestCase):
             self.assertEqual(data, (output / "artifacts" / name).read_bytes())
         self.assertFalse((output / "receipt.json").exists())
         verify.assert_not_called()
+
+    def test_proof_main_passes_the_packed_checkout_to_the_consumer_proof(self):
+        root = self.directory / "checkout"
+        (root / "packages").mkdir(parents=True)
+        output = self.directory / "evidence"
+        seen = {}
+
+        def consumers(artifacts, manifest, out, **kwargs):
+            seen.update(kwargs)
+            return {"status": "passed"}
+
+        with patch.object(proof, "__file__", str(root / "scripts/integration-program/prove.py")), \
+                patch("sys.argv", ["prove", "--version", VERSION, "--output", str(output)]), \
+                patch.object(proof, "clean_head", return_value=COMMIT), \
+                patch.object(proof, "source_input_hashes", return_value={'core/src/example.cs': "a" * 64}), \
+                patch.object(proof, "inventory", return_value=self.manifest), \
+                patch.object(proof, "build_clientlibs", return_value={"assets": []}), \
+                patch.object(proof, "run", return_value="10.0.300"), \
+                patch.object(proof, "build_symbol_verifier", return_value=self.directory / "helper.dll"), \
+                patch.object(proof, "stage_sdk_metadata"), \
+                patch.object(proof, "verify_artifacts", side_effect=lambda artifacts, manifest, **kwargs: manifest), \
+                patch.object(proof, "provenance", return_value={}), \
+                patch("prove_consolidated_package_consumers.prove", side_effect=consumers), \
+                patch("prove_consolidated_admission_consumers.prove", return_value={"status": "passed"}):
+            proof.main()
+        self.assertEqual({"source_root": root.resolve()}, seen)
+        self.assertEqual("passed", json.loads((output / "receipt.json").read_text())["result"])
 
     def test_tracked_documents_are_checked_against_exact_blob(self):
         inspection = self.inspection('studio/src/example/Example.cs')
