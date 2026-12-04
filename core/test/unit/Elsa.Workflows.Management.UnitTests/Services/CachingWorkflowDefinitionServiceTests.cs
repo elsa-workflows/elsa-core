@@ -10,7 +10,9 @@ using Elsa.Workflows.Management.Services;
 using Elsa.Workflows.Management.UnitTests.Helpers;
 using Elsa.Workflows.Models;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Primitives;
 using NSubstitute;
+using NSubstitute.Core;
 
 namespace Elsa.Workflows.Management.UnitTests.Services;
 
@@ -102,7 +104,8 @@ public class CachingWorkflowDefinitionServiceTests
 
         // Assert
         Assert.Same(definition, result);
-        await _decoratedService.Received(1).FindWorkflowDefinitionAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
+        // Filter misses re-read once so a token fired during the first read is not cached.
+        await _decoratedService.Received(2).FindWorkflowDefinitionAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -151,12 +154,14 @@ public class CachingWorkflowDefinitionServiceTests
     public async Task FindWorkflowGraphAsync_ByDefinitionVersionId_CreatesCacheKey()
     {
         // Arrange
+        var definition = TestHelpers.CreateWorkflowDefinition("def-1", DefaultMaterializerName);
+        definition.Id = "version-id-1";
         var (_, workflowGraph) = CreateWorkflowAndGraph("def-1");
-        var cacheKey = "cache-key-graph-version";
 
-        _cacheManager.CreateWorkflowVersionCacheKey("version-id-1").Returns(cacheKey);
-        _decoratedService.FindWorkflowGraphAsync("version-id-1", Arg.Any<CancellationToken>()).Returns(workflowGraph);
-
+        _cacheManager.CreateWorkflowDefinitionVersionCacheKey("version-id-1").Returns("cache-key-def");
+        _cacheManager.CreateWorkflowVersionCacheKey("version-id-1").Returns("cache-key-graph-version");
+        _decoratedService.FindWorkflowDefinitionAsync("version-id-1", Arg.Any<CancellationToken>()).Returns(definition);
+        SetupDefinitionAndGraphMaterialization(definition, workflowGraph);
         var service = CreateService();
 
         // Act
@@ -165,6 +170,29 @@ public class CachingWorkflowDefinitionServiceTests
         // Assert
         Assert.Same(workflowGraph, result);
         _cacheManager.Received(1).CreateWorkflowVersionCacheKey("version-id-1");
+    }
+
+    [Fact]
+    public async Task FindWorkflowGraphAsync_ByDefinitionVersionId_OnCacheMiss_MaterializesOnce()
+    {
+        // Arrange
+        var definition = TestHelpers.CreateWorkflowDefinition(DefaultDefinitionId, DefaultMaterializerName);
+        definition.Id = DefaultVersionId;
+        var (_, workflowGraph) = CreateWorkflowAndGraph(DefaultDefinitionId);
+
+        _cacheManager.CreateWorkflowDefinitionVersionCacheKey(DefaultVersionId).Returns("cache-key-def");
+        _cacheManager.CreateWorkflowVersionCacheKey(DefaultVersionId).Returns("cache-key-graph");
+        _decoratedService.FindWorkflowDefinitionAsync(DefaultVersionId, Arg.Any<CancellationToken>()).Returns(definition);
+        SetupDefinitionAndGraphMaterialization(definition, workflowGraph);
+        var service = CreateService();
+
+        // Act
+        var result = await service.FindWorkflowGraphAsync(DefaultVersionId);
+
+        // Assert
+        Assert.Same(workflowGraph, result);
+        await _decoratedService.Received(1).MaterializeWorkflowAsync(definition, Arg.Any<CancellationToken>());
+        await _decoratedService.DidNotReceive().FindWorkflowGraphAsync(DefaultVersionId, Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -187,7 +215,8 @@ public class CachingWorkflowDefinitionServiceTests
 
         // Assert
         Assert.Same(workflowGraph, result);
-        await _decoratedService.Received(1).FindWorkflowDefinitionAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
+        // Filter misses re-read once so a token fired during the first read is not cached.
+        await _decoratedService.Received(2).FindWorkflowDefinitionAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -369,7 +398,8 @@ public class CachingWorkflowDefinitionServiceTests
         // Assert
         Assert.Same(definition, result.WorkflowDefinition);
         Assert.Same(workflowGraph, result.WorkflowGraph);
-        await _decoratedService.Received(1).FindWorkflowDefinitionAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
+        // Filter misses re-read once so a token fired during the first read is not cached.
+        await _decoratedService.Received(2).FindWorkflowDefinitionAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -492,8 +522,10 @@ public class CachingWorkflowDefinitionServiceTests
         var definition = TestHelpers.CreateWorkflowDefinition(DefaultDefinitionId, DefaultMaterializerName);
         using var memoryCache = new MemoryCache(new MemoryCacheOptions());
         var cachingOptions = Microsoft.Extensions.Options.Options.Create(new CachingOptions { CacheDuration = TimeSpan.FromMinutes(10) });
-        _cacheManager.Cache.Returns(new CacheManager(memoryCache, Substitute.For<IChangeTokenSignaler>(), cachingOptions));
+        var signaler = new ChangeTokenSignaler(new ChangeTokenSignalInvoker());
+        _cacheManager.Cache.Returns(new CacheManager(memoryCache, signaler, cachingOptions));
         _cacheManager.CreateWorkflowDefinitionVersionCacheKey(DefaultDefinitionId, VersionOptions.Published).Returns("cache-key");
+        _cacheManager.CreateWorkflowDefinitionChangeTokenKey(DefaultDefinitionId).Returns("change-token");
         _decoratedService.FindWorkflowDefinitionAsync(DefaultDefinitionId, VersionOptions.Published, Arg.Any<CancellationToken>())
             .Returns((WorkflowDefinition?)null, definition);
         var service = CreateService();
@@ -505,6 +537,151 @@ public class CachingWorkflowDefinitionServiceTests
         // Assert
         Assert.Null(first);
         Assert.Same(definition, second);
+    }
+
+    [Fact]
+    public async Task FindWorkflowDefinitionAsync_WhenChangeTokenFiresDuringRead_DoesNotCacheStaleResult()
+    {
+        // Arrange
+        var stale = TestHelpers.CreateWorkflowDefinition(DefaultDefinitionId, DefaultMaterializerName);
+        stale.Version = 1;
+        var fresh = TestHelpers.CreateWorkflowDefinition(DefaultDefinitionId, DefaultMaterializerName);
+        fresh.Version = 2;
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var signaler = new ChangeTokenSignaler(new ChangeTokenSignalInvoker());
+        var cachingOptions = Microsoft.Extensions.Options.Options.Create(new CachingOptions { CacheDuration = TimeSpan.FromMinutes(10) });
+        var changeTokenKey = $"WorkflowChangeToken:{DefaultDefinitionId}";
+        _cacheManager.Cache.Returns(new CacheManager(memoryCache, signaler, cachingOptions));
+        _cacheManager.CreateWorkflowDefinitionVersionCacheKey(DefaultDefinitionId, VersionOptions.Published).Returns("cache-key");
+        _cacheManager.CreateWorkflowDefinitionChangeTokenKey(DefaultDefinitionId).Returns(changeTokenKey);
+
+        var reads = 0;
+        Func<CallInfo, Task<WorkflowDefinition?>> read = _ =>
+        {
+            reads++;
+            if (reads == 1)
+            {
+                // The definition-id lookup already took this token. Firing it here is the publish that lands during the read.
+                signaler.TriggerTokenAsync(changeTokenKey).GetAwaiter().GetResult();
+                return Task.FromResult<WorkflowDefinition?>(stale);
+            }
+
+            return Task.FromResult<WorkflowDefinition?>(fresh);
+        };
+        _decoratedService.FindWorkflowDefinitionAsync(DefaultDefinitionId, VersionOptions.Published, Arg.Any<CancellationToken>())
+            .Returns(read);
+        var service = CreateService();
+
+        // Act
+        var first = await service.FindWorkflowDefinitionAsync(DefaultDefinitionId, VersionOptions.Published);
+        var second = await service.FindWorkflowDefinitionAsync(DefaultDefinitionId, VersionOptions.Published);
+
+        // Assert
+        Assert.Same(stale, first);
+        Assert.Same(fresh, second);
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public async Task TryFindWorkflowGraphAsync_WhenChangeTokenFiresDuringRead_DoesNotCacheStaleGraph()
+    {
+        // Arrange
+        var stale = TestHelpers.CreateWorkflowDefinition(DefaultDefinitionId, DefaultMaterializerName);
+        stale.Id = DefaultVersionId;
+        stale.Version = 1;
+        var fresh = TestHelpers.CreateWorkflowDefinition(DefaultDefinitionId, DefaultMaterializerName);
+        fresh.Id = DefaultVersionId;
+        fresh.Version = 2;
+        var (_, staleGraph) = CreateWorkflowAndGraph(DefaultDefinitionId, version: 1);
+        var (_, freshGraph) = CreateWorkflowAndGraph(DefaultDefinitionId, version: 2);
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var signaler = new ChangeTokenSignaler(new ChangeTokenSignalInvoker());
+        var cachingOptions = Microsoft.Extensions.Options.Options.Create(new CachingOptions { CacheDuration = TimeSpan.FromMinutes(10) });
+        var changeTokenKey = $"WorkflowChangeToken:{DefaultDefinitionId}";
+        _cacheManager.Cache.Returns(new CacheManager(memoryCache, signaler, cachingOptions));
+        _cacheManager.CreateWorkflowDefinitionVersionCacheKey(DefaultDefinitionId, VersionOptions.Published).Returns("definition-cache-key");
+        _cacheManager.CreateWorkflowVersionCacheKey(DefaultVersionId).Returns("graph-cache-key");
+        _cacheManager.CreateWorkflowDefinitionChangeTokenKey(DefaultDefinitionId).Returns(changeTokenKey);
+        _materializerRegistry.IsMaterializerAvailable(DefaultMaterializerName).Returns(true);
+
+        var reads = 0;
+        Func<CallInfo, Task<WorkflowDefinition?>> read = _ =>
+        {
+            reads++;
+            if (reads == 1)
+            {
+                // The definition read already took this token. Firing it here is the delete that lands before the graph is cached.
+                signaler.TriggerTokenAsync(changeTokenKey).GetAwaiter().GetResult();
+                return Task.FromResult<WorkflowDefinition?>(stale);
+            }
+
+            return Task.FromResult<WorkflowDefinition?>(fresh);
+        };
+        _decoratedService.FindWorkflowDefinitionAsync(DefaultDefinitionId, VersionOptions.Published, Arg.Any<CancellationToken>())
+            .Returns(read);
+        _decoratedService.MaterializeWorkflowAsync(stale, Arg.Any<CancellationToken>()).Returns(staleGraph);
+        _decoratedService.MaterializeWorkflowAsync(fresh, Arg.Any<CancellationToken>()).Returns(freshGraph);
+        var service = CreateService();
+
+        // Act
+        var first = await service.TryFindWorkflowGraphAsync(DefaultDefinitionId, VersionOptions.Published);
+        var second = await service.TryFindWorkflowGraphAsync(DefaultDefinitionId, VersionOptions.Published);
+
+        // Assert
+        Assert.Same(stale, first.WorkflowDefinition);
+        Assert.Same(staleGraph, first.WorkflowGraph);
+        Assert.Same(fresh, second.WorkflowDefinition);
+        Assert.Same(freshGraph, second.WorkflowGraph);
+        Assert.Equal(2, reads);
+        await _decoratedService.Received(2).MaterializeWorkflowAsync(Arg.Any<WorkflowDefinition>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FindWorkflowDefinitionAsync_ByVersionId_WhenChangeTokenFiresBetweenReadAndGetToken_DoesNotCacheStaleResult()
+    {
+        // Arrange
+        var stale = TestHelpers.CreateWorkflowDefinition(DefaultDefinitionId, DefaultMaterializerName);
+        stale.Id = DefaultVersionId;
+        stale.Version = 1;
+        var fresh = TestHelpers.CreateWorkflowDefinition(DefaultDefinitionId, DefaultMaterializerName);
+        fresh.Id = DefaultVersionId;
+        fresh.Version = 2;
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var signaler = new ChangeTokenSignaler(new ChangeTokenSignalInvoker());
+        var cachingOptions = Microsoft.Extensions.Options.Options.Create(new CachingOptions { CacheDuration = TimeSpan.FromMinutes(10) });
+        var changeTokenKey = $"WorkflowChangeToken:{DefaultDefinitionId}";
+        _cacheManager.Cache.Returns(new CacheManager(memoryCache, signaler, cachingOptions));
+        _cacheManager.CreateWorkflowDefinitionVersionCacheKey(DefaultVersionId).Returns("cache-key");
+        _cacheManager.CreateWorkflowDefinitionChangeTokenKey(DefaultDefinitionId).Returns(changeTokenKey);
+
+        // A token already exists, as it would when another entry is bound to this definition.
+        _ = signaler.GetToken(changeTokenKey);
+
+        var reads = 0;
+        Func<CallInfo, Task<WorkflowDefinition?>> read = _ =>
+        {
+            reads++;
+            if (reads == 1)
+            {
+                // The store read has the pre-change row. Signal before FindFromCacheAsync calls GetToken.
+                signaler.TriggerTokenAsync(changeTokenKey).GetAwaiter().GetResult();
+                return Task.FromResult<WorkflowDefinition?>(stale);
+            }
+
+            return Task.FromResult<WorkflowDefinition?>(fresh);
+        };
+        _decoratedService.FindWorkflowDefinitionAsync(DefaultVersionId, Arg.Any<CancellationToken>())
+            .Returns(read);
+        var service = CreateService();
+
+        // Act
+        var first = await service.FindWorkflowDefinitionAsync(DefaultVersionId);
+        var second = await service.FindWorkflowDefinitionAsync(DefaultVersionId);
+
+        // Assert
+        Assert.Same(fresh, first);
+        Assert.Same(fresh, second);
+        Assert.Equal(2, reads);
     }
 
     private CachingWorkflowDefinitionService CreateService()
@@ -525,6 +702,7 @@ public class CachingWorkflowDefinitionServiceTests
 
         var cachingOptions = Microsoft.Extensions.Options.Options.Create(new CachingOptions { CacheDuration = TimeSpan.FromMinutes(10) });
         _cache.CachingOptions.Returns(cachingOptions);
+        _cache.GetToken(Arg.Any<string>()).Returns(new CancellationChangeToken(CancellationToken.None));
 
         // Setup cache to call factory functions for all types
         _cache.GetOrCreateAsync<WorkflowDefinition>(Arg.Any<object>(), Arg.Any<Func<ICacheEntry, Task<WorkflowDefinition>>>())

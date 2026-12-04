@@ -517,6 +517,9 @@ public sealed class WorkflowInstanceDesignerDisconnectRefreshTests : BunitContex
             Status = WorkflowStatus.Finished
         };
 
+        // A live circuit: in a static (prerender) render the designer starts no timers or observers.
+        SetRendererInfo(new Microsoft.AspNetCore.Components.RendererInfo("Server", isInteractive: true));
+
         return Render<TestWorkflowInstanceDesigner>(parameters => parameters
             .Add(x => x.WorkflowInstance, workflowInstance));
     }
