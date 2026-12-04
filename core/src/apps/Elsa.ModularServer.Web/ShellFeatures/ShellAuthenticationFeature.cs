@@ -18,9 +18,9 @@ namespace Elsa.ModularServer.Web.ShellFeatures;
 /// the host's <c>UseAuthentication()</c>/<c>UseAuthorization()</c>. <c>WithAuthenticationAndAuthorization()</c> only
 /// makes the scheme and policy providers shell-aware; it adds no middleware to that pipeline.
 /// <para>
-/// TODO: Remove this feature once CShells 0.0.32 ships valence-works/cshells#217
-/// (https://github.com/valence-works/cshells/pull/217), where <c>WithAuthenticationAndAuthorization()</c> composes
-/// authentication and authorization at the head of every per-shell pipeline (regression since cshells#124).
+/// TODO: remove once CShells 0.0.32 ships (CShells PR #217). That release makes
+/// <c>WithAuthenticationAndAuthorization()</c> compose authentication and authorization at the head of every per-shell
+/// pipeline (regression since cshells#124).
 /// </para>
 /// </remarks>
 [ShellFeature(
