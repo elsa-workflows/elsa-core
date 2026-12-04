@@ -2,6 +2,8 @@
 
     <PropertyGroup>
         <!-- net9.0 covers the MySQL provider, which ships net9.0 only until Pomelo has an EF Core 10 build. -->
+        <!-- Clear the single net10.0 TargetFramework from extensions/test/modules/Directory.Build.props, or TargetFrameworks is ignored. -->
+        <TargetFramework />
         <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
     </PropertyGroup>
 
