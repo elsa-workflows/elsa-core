@@ -2,12 +2,23 @@ using Elsa.Caching;
 using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
 using Elsa.Workflows.Management.Filters;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Elsa.Workflows.Management.Services;
 
 /// <inheritdoc />
-public class WorkflowDefinitionCacheManager(ICacheManager cache, IHasher hasher, ITenantAccessor tenantAccessor) : IWorkflowDefinitionCacheManager
+public class WorkflowDefinitionCacheManager(ICacheManager cache, IHasher hasher, ITenantAccessor tenantAccessor, ILogger<WorkflowDefinitionCacheManager> logger)
+    : IWorkflowDefinitionCacheManager
 {
+    /// <summary>
+    /// Initializes a new instance without a logger. Failures of the invalidation after an ambient transaction completes are not logged.
+    /// </summary>
+    public WorkflowDefinitionCacheManager(ICacheManager cache, IHasher hasher, ITenantAccessor tenantAccessor)
+        : this(cache, hasher, tenantAccessor, NullLogger<WorkflowDefinitionCacheManager>.Instance)
+    {
+    }
+
     /// <inheritdoc />
     public ICacheManager Cache => cache;
 
@@ -44,7 +55,7 @@ public class WorkflowDefinitionCacheManager(ICacheManager cache, IHasher hasher,
     public async Task EvictWorkflowDefinitionAsync(string definitionId, CancellationToken cancellationToken = default)
     {
         var changeTokenKey = CreateWorkflowDefinitionChangeTokenKey(definitionId);
-        await cache.TriggerTokenAsync(changeTokenKey, cancellationToken);
+        await AmbientTransactionCaching.InvalidateAsync(ct => cache.TriggerTokenAsync(changeTokenKey, ct), logger, cancellationToken);
     }
 
     private string TenantPrefix()

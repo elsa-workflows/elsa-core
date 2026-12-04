@@ -4,15 +4,31 @@ using Elsa.Common.Multitenancy;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
+using Elsa.Workflows.Management.Services;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Elsa.Workflows.Management.Stores;
 
 /// <summary>
 /// A decorator for <see cref="IWorkflowDefinitionStore"/> that caches workflow definitions.
 /// </summary>
-public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedStore, ICacheManager cacheManager, IHasher hasher, ITenantAccessor tenantAccessor) : IWorkflowDefinitionStore
+public class CachingWorkflowDefinitionStore(
+    IWorkflowDefinitionStore decoratedStore,
+    ICacheManager cacheManager,
+    IHasher hasher,
+    ITenantAccessor tenantAccessor,
+    ILogger<CachingWorkflowDefinitionStore> logger) : IWorkflowDefinitionStore
 {
+    /// <summary>
+    /// Initializes a new instance without a logger. Failures of the invalidation after an ambient transaction completes are not logged.
+    /// </summary>
+    public CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedStore, ICacheManager cacheManager, IHasher hasher, ITenantAccessor tenantAccessor)
+        : this(decoratedStore, cacheManager, hasher, tenantAccessor, NullLogger<CachingWorkflowDefinitionStore>.Instance)
+    {
+    }
+
     private static readonly string CacheInvalidationTokenKey = typeof(CachingWorkflowDefinitionStore).FullName!;
 
     /// <summary>
@@ -101,7 +117,7 @@ public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedSt
     public async Task SaveAsync(WorkflowDefinition definition, CancellationToken cancellationToken = default)
     {
         await decoratedStore.SaveAsync(definition, cancellationToken);
-        await cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, cancellationToken);
+        await InvalidateAsync(cancellationToken);
     }
 
     /// <inheritdoc />
@@ -109,7 +125,7 @@ public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedSt
     {
         var added = await decoratedStore.TryAddAsync(definition, cancellationToken);
         if (added)
-            await cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, cancellationToken);
+            await InvalidateAsync(cancellationToken);
 
         return added;
     }
@@ -119,7 +135,7 @@ public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedSt
     {
         var retracted = await decoratedStore.TryRetractAsync(expected, cancellationToken);
         if (retracted)
-            await cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, cancellationToken);
+            await InvalidateAsync(cancellationToken);
 
         return retracted;
     }
@@ -130,7 +146,7 @@ public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedSt
     {
         var published = await decoratedStore.TryPublishAsync(definition, matchesExpected, cancellationToken);
         if (published)
-            await cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, cancellationToken);
+            await InvalidateAsync(cancellationToken);
 
         return published;
     }
@@ -142,7 +158,7 @@ public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedSt
         var promoted = await decoratedStore.TryPromoteExistingDraftAsync(definition, matchesExpected, cancellationToken);
         if (promoted)
         {
-            await cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, cancellationToken);
+            await InvalidateAsync(cancellationToken);
         }
 
         return promoted;
@@ -156,7 +172,7 @@ public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedSt
     {
         var deleted = await decoratedStore.TryDeleteAsync(plan, cancellationToken);
         if (deleted)
-            await cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, cancellationToken);
+            await InvalidateAsync(cancellationToken);
 
         return deleted;
     }
@@ -171,7 +187,7 @@ public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedSt
         var result = await decoratedStore.TryUpdateLatestAsync(filter, matchesExpected, update, cancellationToken);
 
         if (result.Outcome == WorkflowDefinitionUpdateOutcome.Updated)
-            await cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, cancellationToken);
+            await InvalidateAsync(cancellationToken);
 
         return result;
     }
@@ -180,14 +196,14 @@ public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedSt
     public async Task SaveManyAsync(IEnumerable<WorkflowDefinition> definitions, CancellationToken cancellationToken = default)
     {
         await decoratedStore.SaveManyAsync(definitions, cancellationToken);
-        await cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, cancellationToken);
+        await InvalidateAsync(cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task<long> DeleteAsync(WorkflowDefinitionFilter filter, CancellationToken cancellationToken = default)
     {
         var result = await decoratedStore.DeleteAsync(filter, cancellationToken);
-        await cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, cancellationToken);
+        await InvalidateAsync(cancellationToken);
         return result;
     }
 
@@ -212,8 +228,14 @@ public class CachingWorkflowDefinitionStore(IWorkflowDefinitionStore decoratedSt
         return await GetOrCreateAsync(cacheKey, () => decoratedStore.GetIsNameUnique(name, definitionId, cancellationToken));
     }
 
+    private ValueTask InvalidateAsync(CancellationToken cancellationToken) =>
+        AmbientTransactionCaching.InvalidateAsync(ct => cacheManager.TriggerTokenAsync(CacheInvalidationTokenKey, ct), logger, cancellationToken);
+
     private async Task<T?> GetOrCreateAsync<T>(string key, Func<Task<T>> factory)
     {
+        if (AmbientTransactionCaching.BypassesCache)
+            return await factory();
+
         var tenantId = tenantAccessor.TenantId;
         var tenantIdPrefix = !string.IsNullOrEmpty(tenantId) ? $"{tenantId}:" : string.Empty;
         var internalKey = $"{tenantIdPrefix}{typeof(T).Name}:{key}";
