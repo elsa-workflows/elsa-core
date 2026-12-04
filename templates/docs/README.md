@@ -1,6 +1,6 @@
 # Developing Elsa Templates
 
-Elsa Templates provides the independent `Elsa.Templates` package and the `elsa-server`, `elsa-studio` and `elsa-combined` .NET project/solution commands. Current starters target net10.0 and consume released Elsa 3.9.0 and CShells 0.0.28. Available options and usage examples are in the [product README](../README.md).
+Elsa Templates provides the independent `Elsa.Templates` package and the `elsa-server`, `elsa-studio` and `elsa-combined` .NET project/solution commands. Current starters target net10.0 and consume released Elsa 3.9.0 and CShells 0.0.29. Available options and usage examples are in the [product README](../README.md).
 
 Run these commands from the repository root:
 

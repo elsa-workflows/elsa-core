@@ -18,7 +18,7 @@ All **41 original commits** reachable from **17 advertised refs** remain in ance
 
 ## Product/build and release boundaries
 
-The [Templates guide](../../templates/docs/README.md) describes the independent `Elsa.Templates` 3.9.0 pack and unchanged `elsa-server`, `elsa-studio`, `elsa-combined` commands. Current generated projects target net10.0, released Elsa 3.9.0 and CShells 0.0.28. Supported feature-model, hosting, persistence, authentication and Labels options remain as on original main. MySQL and preview-only modules remain outside those options.
+The [Templates guide](../../templates/docs/README.md) describes the independent `Elsa.Templates` 3.9.0 pack and unchanged `elsa-server`, `elsa-studio`, `elsa-combined` commands. Current generated projects target net10.0, released Elsa 3.9.0 and CShells 0.0.29. Supported feature-model, hosting, persistence, authentication and Labels options remain as on original main. MySQL and preview-only modules remain outside those options.
 
 The valid product solution is `templates/Elsa.Templates.slnx`, containing only the pack and smoke-test projects. Root `Elsa.Templates.slnf` selects that product solution with project paths relative to `templates/`. Root `Elsa.sln` contains navigation items only. Templates therefore remains outside root NUKE/global package packing and the shared Core release version stream. No source project references or new shared release units are introduced.
 

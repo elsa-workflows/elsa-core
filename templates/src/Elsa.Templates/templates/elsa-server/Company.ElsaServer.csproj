@@ -37,8 +37,8 @@
         <PackageReference Include="Elsa.WorkflowProviders.BlobStorage" Version="3.9.0" />
         <PackageReference Include="Elsa.WorkflowProviders.BlobStorage.ElsaScript" Version="3.9.0" />
         <PackageReference Include="Elsa.Shells.Api" Version="3.9.0" />
-        <PackageReference Include="CShells.AspNetCore" Version="0.0.28" />
-        <PackageReference Include="CShells.FastEndpoints" Version="0.0.28" />
+        <PackageReference Include="CShells.AspNetCore" Version="0.0.29" />
+        <PackageReference Include="CShells.FastEndpoints" Version="0.0.29" />
     </ItemGroup>
 
     <ItemGroup>
