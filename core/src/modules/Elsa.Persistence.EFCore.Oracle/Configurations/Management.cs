@@ -29,8 +29,11 @@ internal class Management :
 
     /// <summary>
     /// <c>StringData</c> is a native JSON column. Comparing a JSON object with a text bind does not match, so the store
-    /// compares both documents serialized as UTF-8 with <c>DBMS_LOB.COMPARE</c>. The comparison stays exact: a rewrite
-    /// that only reorders keys is still a change, because callers such as the BPMN ETag hash the text they loaded.
+    /// compares both documents serialized as UTF-8 with <c>DBMS_LOB.COMPARE</c>. Both sides go through Oracle's own JSON
+    /// serialization, so the comparison is exact on Oracle's canonical text, not on the text the client sent. That is
+    /// the text a caller reads back after a load and hashes, such as the BPMN ETag, so the two agree. It must stay
+    /// exact: a rewrite that only reorders keys is still a change. Do not simplify it to <c>JSON_EQUAL</c>, which
+    /// ignores key order, or to a raw text bind, which never matches the JSON column.
     /// It serializes to a BLOB rather than a CLOB because a CLOB is in the database character set, and a character set
     /// such as WE8MSWIN1252 turns different characters outside it into the same replacement character.
     /// <c>JSON_QUERY(x, '$' RETURNING BLOB)</c> gives the same bytes as <c>JSON_SERIALIZE(x RETURNING BLOB)</c>, and EF

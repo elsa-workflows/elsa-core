@@ -361,8 +361,9 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
     }
 
     /// <summary>
-    /// Compares the stored graph's text exactly, through <see cref="WorkflowDefinitionDbFunctions.JsonTextEquals"/> where the
-    /// provider stores it in a native JSON column. A null graph is compared with <c>IS NULL</c>.
+    /// Compares the stored graph exactly. Where the provider stores it in a native JSON column, this goes through
+    /// <see cref="WorkflowDefinitionDbFunctions.JsonTextEquals"/>, which compares the database's own serialization of
+    /// both sides. A null graph is compared with <c>IS NULL</c>.
     /// </summary>
     private static Expression<Func<WorkflowDefinition, bool>> MatchesLoadedGraph(DbContext dbContext, string? expectedStringData)
     {
