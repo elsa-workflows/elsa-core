@@ -12,6 +12,11 @@
     </ItemGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="Elsa.Persistence.EFCore.Oracle" />
+        <InternalsVisibleTo Include="Elsa.Persistence.EFCore.UnitTests" />
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="..\Elsa.Alterations\Elsa.Alterations.csproj" />
         <ProjectReference Include="..\Elsa.Identity\Elsa.Identity.csproj" />
         <ProjectReference Include="..\Elsa.Labels\Elsa.Labels.csproj" />
