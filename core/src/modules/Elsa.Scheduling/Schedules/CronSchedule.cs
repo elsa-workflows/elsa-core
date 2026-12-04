@@ -1,6 +1,8 @@
+using Elsa.Common;
 using Elsa.Scheduling.ScheduledTasks;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Elsa.Scheduling.Schedules;
 
@@ -27,6 +29,16 @@ public class CronSchedule : ISchedule
     /// <summary>
     /// Creates a <see cref="ScheduledCronTask"/>.
     /// </summary>
-    public IScheduledTask Schedule(ScheduleContext context) =>
-        ActivatorUtilities.CreateInstance<ScheduledCronTask>(context.ServiceProvider, context.Task, CronExpression);
+    public IScheduledTask Schedule(ScheduleContext context)
+    {
+        var services = context.ServiceProvider;
+        return new ScheduledCronTask(
+            context.Task,
+            CronExpression,
+            services.GetRequiredService<ICronParser>(),
+            services.GetRequiredService<IServiceScopeFactory>(),
+            services.GetRequiredService<ISystemClock>(),
+            services.GetRequiredService<ILogger<ScheduledCronTask>>(),
+            context.Tenant);
+    }
 }
