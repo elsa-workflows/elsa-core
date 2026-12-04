@@ -205,8 +205,19 @@ class PackageProofTests(unittest.TestCase):
                           Configuration="Release", TargetFrameworks="net8.0", RepositoryUrl=proof.CORE_URL, PackageProjectUrl=proof.CORE_URL)
         projects = [self.directory / "A.csproj", self.directory / "B.csproj"]
         with patch.object(proof, "solution_projects", return_value=projects), \
+                patch.object(proof, "source_frameworks", return_value=("net8.0",)), \
                 patch.object(proof, "evaluate", return_value=properties), \
                 self.assertRaisesRegex(ValueError, "Duplicate evaluated PackageId"):
+            proof.inventory(self.directory, "3.10.0", COMMIT, mode="candidate")
+
+    def test_inventory_fails_closed_when_a_project_narrows_below_the_product_set(self):
+        properties = dict.fromkeys(proof.PROPERTIES, "")
+        properties.update(IsPackable="true", PackageId="Elsa.Narrowed", Version="3.10.0", PackageVersion="3.10.0",
+                          Configuration="Release", TargetFrameworks="net9.0", RepositoryUrl=proof.CORE_URL, PackageProjectUrl=proof.CORE_URL)
+        with patch.object(proof, "solution_projects", return_value=[self.directory / "A.csproj"]), \
+                patch.object(proof, "source_frameworks", return_value=("net9.0", "net10.0")), \
+                patch.object(proof, "evaluate", return_value=properties), \
+                self.assertRaisesRegex(ValueError, "A.csproj: Package Elsa.Narrowed targets \\['net9.0'\\] but the expected set is"):
             proof.inventory(self.directory, "3.10.0", COMMIT, mode="candidate")
 
     def test_dependency_closure_rejects_stale_excluded_and_unknown(self):

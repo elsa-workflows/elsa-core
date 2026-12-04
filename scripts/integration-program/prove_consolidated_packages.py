@@ -23,6 +23,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
+from source_frameworks import allowed_guard_assets, expected_package_frameworks, source_frameworks
+
 CORE_URL = "https://github.com/elsa-workflows/elsa-core"
 RAW_URL = "https://raw.githubusercontent.com/elsa-workflows/elsa-core/"
 PROOF_VERSION = re.compile(r"3\.10\.0-proof\.[1-9][0-9]*\.[1-9][0-9]*\Z")
@@ -161,6 +163,7 @@ def package_row(project: str, properties: dict) -> dict:
 def inventory(root: Path, version: str, commit: str, *, workers: int = 4, mode: str = "proof") -> dict:
     validate_mode(version, mode)
     projects = solution_projects(root)
+    product_frameworks = source_frameworks(root)
 
     def inspect(project: Path) -> tuple[dict | None, dict | None, dict]:
         path = project.relative_to(root).as_posix()
@@ -182,6 +185,10 @@ def inventory(root: Path, version: str, commit: str, *, workers: int = 4, mode: 
                 f"Noncanonical package metadata: {path}")
         row = package_row(path, proof)
         require(all(row["frameworks"]), f"No evaluated frameworks: {path}")
+        try:
+            expected_package_frameworks(row["id"], row["frameworks"], product_frameworks)
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
         row["framework_properties"] = {}
         for framework in row["frameworks"]:
             inner = evaluate(root, project, version, True, framework, mode=mode)

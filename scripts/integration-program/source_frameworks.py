@@ -8,9 +8,9 @@ lib/ folders back out of a nupkg would let a package that lost a framework defin
 * manifest_frameworks(manifest): the same list for scripts that only hold a package inventory. The inventory rows
   are evaluated from the source at source_commit, and the Elsa package carries the product default.
 
-Per-package expectations are the evaluated TargetFrameworks of each package row, so a package that deliberately
-differs from the product default (the MySQL providers ship lib/net9.0 plus a buildTransitive/net10.0 guard) needs no
-special case in the proofs.
+* expected_package_frameworks(package_id, actual, product): every packed package is expected to target the product
+  set. A package may differ only through FRAMEWORK_EXCEPTIONS below; any other difference fails closed, so a csproj
+  that narrows its TargetFrameworks cannot lower its own expectation.
 """
 
 from __future__ import annotations
@@ -26,6 +26,26 @@ PRODUCT_PROPS = (
 )
 CORE_PACKAGE_ID = "Elsa"
 TFM = re.compile(r"net[0-9]+\.[0-9]+")
+
+# Reviewed exceptions to the product framework set, keyed by that product set so each release line states its own
+# real shape and any other deviation fails closed. All entries are the MySQL providers: Pomelo has no EF Core 10
+# release yet. Remove the entries once Pomelo ships EF Core 10 support.
+_MYSQL_CORE = (
+    "Elsa.AI.Persistence.EFCore.MySql",
+    "Elsa.ExternalAuthentication.Persistence.EFCore.MySql",
+    "Elsa.Persistence.EFCore.MySql",
+    "Elsa.Secrets.Persistence.EFCore.MySql",
+    "Elsa.UserTasks.Persistence.EFCore.MySql",
+)
+_MYSQL_EXTENSIONS = ("Elsa.Agents.Persistence.EFCore.MySql", "Elsa.Scheduling.Quartz.EFCore.MySql")
+FRAMEWORK_EXCEPTIONS: dict[tuple[str, ...], dict[str, tuple[str, ...]]] = {
+    # release/3.10.0, release/3.11.0 and main before the net8 drop: the core MySQL providers skip net10.0.
+    ("net8.0", "net9.0", "net10.0"): {package: ("net8.0", "net9.0") for package in _MYSQL_CORE},
+    # After the net8 drop: all seven MySQL providers ship net9.0 only, plus the guard asset below.
+    ("net9.0", "net10.0"): {package: ("net9.0",) for package in _MYSQL_CORE + _MYSQL_EXTENSIONS},
+}
+# The net10.0 guard a listed package may carry for a framework it does not ship (MySqlNet10Guard.targets).
+GUARD_ASSET = "buildTransitive/net10.0/{package}.targets"
 
 
 def _checked(frameworks: list[str], origin: str) -> tuple[str, ...]:
@@ -56,3 +76,20 @@ def manifest_frameworks(manifest: dict) -> tuple[str, ...]:
     if len(rows) != 1:
         raise ValueError(f"Manifest must list the {CORE_PACKAGE_ID} package once to define the product frameworks")
     return _checked(list(rows[0].get("frameworks", [])), f"Manifest package {CORE_PACKAGE_ID}")
+
+
+def expected_package_frameworks(package_id: str, actual: list[str] | tuple[str, ...],
+                                product: tuple[str, ...]) -> tuple[str, ...]:
+    """The frameworks package_id must target: the product set, or its reviewed exception. Fails closed otherwise."""
+    expected = FRAMEWORK_EXCEPTIONS.get(tuple(product), {}).get(package_id, tuple(product))
+    if set(actual) != set(expected) or len(set(actual)) != len(actual):
+        raise ValueError(f"Package {package_id} targets {list(actual)} but the expected set is {list(expected)} "
+                         f"(product {list(product)}); deviations need a reviewed entry in source_frameworks.FRAMEWORK_EXCEPTIONS")
+    return expected
+
+
+def allowed_guard_assets(package_id: str, actual: list[str] | tuple[str, ...], product: tuple[str, ...]) -> set[str]:
+    """Build assets a listed package may carry for product frameworks it does not ship."""
+    if package_id not in FRAMEWORK_EXCEPTIONS.get(tuple(product), {}) or "net10.0" in actual or "net10.0" not in product:
+        return set()
+    return {GUARD_ASSET.format(package=package_id)}
