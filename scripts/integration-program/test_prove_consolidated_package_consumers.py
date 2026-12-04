@@ -15,6 +15,8 @@ sys.path.insert(0, str(SCRIPTS))
 
 import prove_consolidated_package_consumers as proof  # noqa: E402
 
+FRAMEWORKS = ("net8.0", "net9.0", "net10.0")  # a source that still ships net8
+
 
 class ConsolidatedPackageConsumerTests(unittest.TestCase):
     def test_parent_import_and_sdk_isolation_files_stop_ancestor_configuration(self):
@@ -29,7 +31,7 @@ class ConsolidatedPackageConsumerTests(unittest.TestCase):
     def test_consumer_project_disables_sdk_implicit_sources_and_fallback(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary) / "Consumer.csproj"
-            proof._create_project(project, "3.10.0")
+            proof._create_project(project, "3.10.0", FRAMEWORKS)
             properties = ElementTree.parse(project).find("PropertyGroup")
             self.assertEqual("true", properties.findtext("DisableImplicitLibraryPacksFolder"))
             self.assertEqual("true", properties.findtext("DisableImplicitNuGetFallbackFolder"))
@@ -329,13 +331,25 @@ class ConsolidatedPackageConsumerTests(unittest.TestCase):
     def test_generated_consumer_is_package_reference_only_for_all_frameworks(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary) / "Consumer.csproj"
-            proof._create_project(project, "4.0.0-proof.12.1")
+            proof._create_project(project, "4.0.0-proof.12.1", FRAMEWORKS)
             text = project.read_text(encoding="utf-8")
             self.assertIn("<TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>", text)
+            proof._create_project(project, "4.0.0-proof.12.1", ("net9.0", "net10.0"))
+            self.assertIn("<TargetFrameworks>net9.0;net10.0</TargetFrameworks>", project.read_text(encoding="utf-8"))
             self.assertEqual(text.count("<PackageReference "), len(proof.REQUIRED_PACKAGES))
             self.assertNotIn("ProjectReference", text)
             for package_id in proof.REQUIRED_PACKAGES:
                 self.assertIn(f'Include="{package_id}" Version="4.0.0-proof.12.1"', text)
+
+    def test_required_packages_must_ship_every_source_framework(self):
+        manifest = self.valid_manifest()
+        proof._validated_manifest(manifest)
+        manifest["packages"][1]["frameworks"] = ["net9.0", "net10.0"]
+        with self.assertRaisesRegex(ValueError, "does not support all"):
+            proof._validated_manifest(manifest)
+        # The expectation follows the evaluated Elsa row: a source that dropped net8 needs no net8 package.
+        manifest["packages"][0]["frameworks"] = ["net9.0", "net10.0"]
+        proof._validated_manifest(manifest)
 
     def test_manifest_rejects_omitted_reviewed_exceptions_and_wrong_nupkg_identity(self):
         manifest = self.valid_manifest()
@@ -358,7 +372,7 @@ class ConsolidatedPackageConsumerTests(unittest.TestCase):
                 {
                     "id": package_id,
                     "nupkg": f"{package_id}.{version}.nupkg",
-                    "frameworks": list(proof.FRAMEWORKS),
+                    "frameworks": list(FRAMEWORKS),
                 }
                 for package_id in proof.REQUIRED_PACKAGES
             ],

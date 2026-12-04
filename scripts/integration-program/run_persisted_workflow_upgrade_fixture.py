@@ -37,7 +37,10 @@ PROOF_ARTIFACT = 11390805430
 PROOF_ARCHIVE_SHA256 = "8317e5766591f9da2d1f83cd6a85274bd41efbfbd0039d6a1bcfaf0c9bf81636"
 REQUIRED = ("Elsa", "Elsa.Persistence.EFCore.Sqlite")
 FIXTURE = Path(__file__).resolve().parent / "persisted-workflow-upgrade" / "Program.cs"
-MATRIX = {(baseline, tfm) for baseline in BASELINES for tfm in packages.FRAMEWORKS}
+# Pinned to the frameworks the original 3.10.0 proof (PROOF_SOURCE) and the released 3.10.x packages shipped. Unlike the
+# live proofs, this matrix is historical evidence, so it does not follow the TargetFrameworks of the current source.
+PINNED_TFMS = ("net8.0", "net9.0", "net10.0")
+MATRIX = {(baseline, tfm) for baseline in BASELINES for tfm in PINNED_TFMS}
 
 
 def sha256(path: Path) -> str:

@@ -21,18 +21,21 @@ import zipfile
 
 import prove_consolidated_packages as packages
 from product_layout import map_path
+from source_frameworks import source_frameworks
 
 MANIFEST = "preupload-manifest.json"
 LEGACY_SECRETS = {f"Elsa.Secrets.{suffix}" for suffix in ("Api", "Core", "Management", "Models", "Scripting")}
 ORIGINAL_3100_SOURCE = "5cff67228e550b353b3483eb3b37dfdb73a41c74"
 ORIGINAL_3100_ARTIFACT = 12664519771
 VERSION_PATTERN = re.compile(r"([0-9]+)\.([0-9]+)\.[0-9]+")
-CANDIDATE_TFMS = ("net8.0", "net9.0", "net10.0")
+# The reviewed pin floors below are defined for these frameworks. Which of them a candidate must satisfy is decided by
+# the packed source (source_frameworks), never by this list; a source framework without a floor fails closed.
+FLOOR_TFMS = ("net8.0", "net9.0", "net10.0")
 TFM_EQ = re.compile(r"\$\(TargetFramework\)['\"]\s*==\s*['\"](net[0-9]+\.[0-9]+)['\"]")
 TFM_NE = re.compile(r"\$\(TargetFramework\)['\"]\s*!=\s*['\"](net[0-9]+\.[0-9]+)['\"]")
 PKCS_ASN1_BY_TFM = {"net8.0": "8.0.2", "net9.0": "9.0.21", "net10.0": "10.0.13"}
-CONNECTOR_BY_TFM = {tfm: "2.6.2" for tfm in CANDIDATE_TFMS}
-SQLITE_BY_TFM = {tfm: "2.1.14" for tfm in CANDIDATE_TFMS}
+CONNECTOR_BY_TFM = {tfm: "2.6.2" for tfm in FLOOR_TFMS}
+SQLITE_BY_TFM = {tfm: "2.1.14" for tfm in FLOOR_TFMS}
 SIGNALR_BY_TFM = {"net8.0": "8.0.32", "net9.0": "9.0.21", "net10.0": "10.0.13"}
 REVIEWED_PIN_FLOORS = {
     "Directory.Packages.props": {
@@ -97,18 +100,19 @@ def local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def tfms_for_condition(condition: str | None) -> frozenset[str]:
+def tfms_for_condition(condition: str | None, frameworks: tuple[str, ...]) -> frozenset[str]:
+    """The source frameworks a package condition applies to."""
     text = (condition or "").strip()
     if not text:
-        return frozenset(CANDIDATE_TFMS)
-    # The consolidated floor matrix covers net8/9/10. A distinct netstandard-only
+        return frozenset(frameworks)
+    # The floor matrix covers the source frameworks. A distinct netstandard-only
     # declaration neither satisfies nor conflicts with any of those required floors.
     if text == "$(TargetFramework.StartsWith('netstandard'))":
         return frozenset()
     equals = tuple(TFM_EQ.findall(text))
     unequals = tuple(TFM_NE.findall(text))
     packages.require(bool(equals or unequals), f"Unrecognized package condition: {text}")
-    allowed = set(CANDIDATE_TFMS)
+    allowed = set(frameworks)
     if equals:
         allowed &= set(equals)
     for tfm in unequals:
@@ -116,19 +120,21 @@ def tfms_for_condition(condition: str | None) -> frozenset[str]:
     return frozenset(allowed)
 
 
-def iter_conditioned_items(root: ET.Element, tag: str, watched: dict):
+def iter_conditioned_items(root: ET.Element, tag: str, watched: dict, frameworks: tuple[str, ...]):
     for group in root.iter():
         if local_name(group.tag) != "ItemGroup":
             continue
         for item in group:
             if local_name(item.tag) != tag or item.get("Include") not in watched:
                 continue
-            yield item, tfms_for_condition(group.get("Condition")) & tfms_for_condition(item.get("Condition"))
+            yield item, (tfms_for_condition(group.get("Condition"), frameworks)
+                         & tfms_for_condition(item.get("Condition"), frameworks))
 
 
-def resolve_cpm_versions(path: Path, wanted: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+def resolve_cpm_versions(path: Path, wanted: dict[str, dict[str, str]],
+                         frameworks: tuple[str, ...]) -> dict[str, dict[str, str]]:
     resolved: dict[str, dict[str, str]] = {}
-    for item, tfms in iter_conditioned_items(ET.fromstring(path.read_text(encoding="utf-8")), "PackageVersion", wanted):
+    for item, tfms in iter_conditioned_items(ET.fromstring(path.read_text(encoding="utf-8")), "PackageVersion", wanted, frameworks):
         package_id = item.get("Include")
         version = item.get("Version")
         if package_id not in wanted:
@@ -156,11 +162,15 @@ def version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
-def require_dropins_net8_overrides(root: Path) -> None:
+def require_dropins_net8_overrides(root: Path, frameworks: tuple[str, ...]) -> None:
+    """Sources that still ship net8.0 must keep the reviewed DropIns overrides; later sources have none to keep."""
+    if "net8.0" not in frameworks:
+        return
     path = root / DROPINS_PROJECT
     packages.require(path.is_file(), f"Candidate source is missing {DROPINS_PROJECT}")
     found: dict[str, str] = {}
-    for item, tfms in iter_conditioned_items(ET.fromstring(path.read_text(encoding="utf-8")), "PackageReference", DROPINS_NET8_OVERRIDE):
+    for item, tfms in iter_conditioned_items(ET.fromstring(path.read_text(encoding="utf-8")), "PackageReference", DROPINS_NET8_OVERRIDE,
+                                          frameworks):
         package_id = item.get("Include")
         override = item.get("VersionOverride")
         if package_id not in DROPINS_NET8_OVERRIDE or not override:
@@ -178,17 +188,21 @@ def require_dropins_net8_overrides(root: Path) -> None:
 
 
 def require_reviewed_pins(root: Path) -> None:
+    frameworks = source_frameworks(root)
     for relative, expected in REVIEWED_PIN_FLOORS.items():
         path = root / relative
         packages.require(path.is_file(), f"Candidate source is missing {relative}")
-        resolved = resolve_cpm_versions(path, expected)
+        resolved = resolve_cpm_versions(path, expected, frameworks)
         for package_id, tfm_versions in expected.items():
-            for tfm, version in tfm_versions.items():
+            unreviewed = sorted(set(frameworks) - set(tfm_versions))
+            packages.require(not unreviewed, f"No reviewed pin floor for {package_id} on {', '.join(unreviewed)}")
+            for tfm in frameworks:
+                version = tfm_versions[tfm]
                 actual = resolved.get(package_id, {}).get(tfm)
                 packages.require(actual is not None and version_key(actual) >= version_key(version),
                                  f"Candidate source is missing reviewed pin {package_id} {version} (or newer) for {tfm} in {relative}"
                                  + (f" (found {actual})" if actual else ""))
-    require_dropins_net8_overrides(root)
+    require_dropins_net8_overrides(root, frameworks)
 
 
 def git_run(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:

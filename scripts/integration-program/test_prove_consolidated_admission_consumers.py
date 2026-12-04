@@ -9,6 +9,7 @@ import verify_admission_package_consumers as verify
 
 HEAD = "a" * 40
 VERSION = "3.10.0-integration"
+FRAMEWORKS = ("net8.0", "net9.0", "net10.0")  # a source that still ships net8
 
 
 def cell(tfm="net8.0", feature="classic"):
@@ -53,7 +54,8 @@ class ReportBoundaryTests(unittest.TestCase):
     def setUp(self):
         self.report = cell()
         self.expected = {"expected_head": HEAD, "version": VERSION, "tfm": "net8.0", "feature": "classic",
-                         "process_id": 1234, "database_hashes": {item["scenario"]: item["databaseIdentitySha256"] for item in self.report["scenarios"]}}
+                         "process_id": 1234, "database_hashes": {item["scenario"]: item["databaseIdentitySha256"] for item in self.report["scenarios"]},
+                         "frameworks": FRAMEWORKS}
 
     def validate(self, report=None, **overrides):
         return verify.validate_cell(self.report if report is None else report, **(self.expected | overrides))
@@ -186,23 +188,30 @@ class ReportBoundaryTests(unittest.TestCase):
 
 class MatrixBoundaryTests(unittest.TestCase):
     def setUp(self):
-        self.reports = [cell(tfm, feature) for tfm in verify.FRAMEWORKS for feature in verify.FEATURES]
+        self.reports = [cell(tfm, feature) for tfm in FRAMEWORKS for feature in verify.FEATURES]
 
     def test_six_complete_cells_twelve_distinct_scenarios(self):
-        self.assertIs(verify.validate_matrix(self.reports), self.reports)
+        self.assertIs(verify.validate_matrix(self.reports, FRAMEWORKS), self.reports)
+
+    def test_matrix_follows_the_source_frameworks(self):
+        later = ("net9.0", "net10.0")
+        reports = [cell(tfm, feature) for tfm in later for feature in verify.FEATURES]
+        self.assertIs(verify.validate_matrix(reports, later), reports)
+        with self.assertRaises(ValueError): verify.validate_matrix(self.reports, later)
+        with self.assertRaises(ValueError): verify.validate_matrix(reports, FRAMEWORKS)
 
     def test_missing_extra_duplicate_and_failed_cell_rejected(self):
         for bad in ([], self.reports[:-1], self.reports + [self.reports[0]], self.reports[:-1] + [self.reports[0]]):
-            with self.assertRaises(ValueError): verify.validate_matrix(bad)
+            with self.assertRaises(ValueError): verify.validate_matrix(bad, FRAMEWORKS)
         self.reports[5]["scenarios"][1]["assertions"]["sequentialRestartCompleted"] = False
-        with self.assertRaises(ValueError): verify.validate_matrix(self.reports)
+        with self.assertRaises(ValueError): verify.validate_matrix(self.reports, FRAMEWORKS)
 
     def test_mixed_head_version_or_reused_database_rejected(self):
         for key, value in (("sourceRevision", "d" * 40), ("candidateVersion", "3.10.1-integration")):
             reports = copy.deepcopy(self.reports); reports[-1][key] = value
-            with self.subTest(key=key), self.assertRaises(ValueError): verify.validate_matrix(reports)
+            with self.subTest(key=key), self.assertRaises(ValueError): verify.validate_matrix(reports, FRAMEWORKS)
         self.reports[-1]["scenarios"][1]["databaseIdentitySha256"] = self.reports[0]["scenarios"][1]["databaseIdentitySha256"]
-        with self.assertRaises(ValueError): verify.validate_matrix(self.reports)
+        with self.assertRaises(ValueError): verify.validate_matrix(self.reports, FRAMEWORKS)
 
 
 if __name__ == "__main__":

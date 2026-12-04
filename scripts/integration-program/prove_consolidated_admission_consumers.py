@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove the six package-only Admission/managed-secret cells without publication.
+"""Prove the package-only Admission/managed-secret cells (one per framework and feature) without publication.
 
 Only a complete sanitized receipt is retained. Source, caches, keyrings, connection
 strings and command output remain in an independently owned private temporary tree.
@@ -25,6 +25,7 @@ from typing import Any
 
 import prove_consolidated_package_consumers as consumers
 from run_admission_proof import image_identity, read_json, regular
+from source_frameworks import manifest_frameworks
 import verify_admission_package_consumers as reports
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -247,7 +248,8 @@ def _private_scan(root: Path, sensitive_values: tuple[str, ...]) -> None:
 
 
 def _cell(private: Path, artifacts: Path, identity: tuple, sdk: str,
-          container: str, connection: str, tfm: str, feature: str, service_log: Path) -> dict:
+          container: str, connection: str, tfm: str, feature: str, service_log: Path,
+          frameworks: tuple[str, ...]) -> dict:
     version, source, by_id, exceptions, excluded = identity
     root = private / (tfm + "-" + feature)
     root.mkdir()
@@ -321,7 +323,8 @@ def _cell(private: Path, artifacts: Path, identity: tuple, sdk: str,
                             "--output", str(report_path)], root, environment, root / "runtime.log")
     require({path.name for path in evidence.iterdir()} == {"cell-report.json"}, "runtime_evidence_inventory")
     report = reports.validate_cell(read_json(report_path), expected_head=source, version=version, tfm=tfm,
-                                   feature=feature, process_id=process["pid"], database_hashes=databases)
+                                   feature=feature, process_id=process["pid"], database_hashes=databases,
+                                   frameworks=frameworks)
     loaded = consumers.verify_loaded_assemblies(report, assets, tfm, root, cache, artifacts, by_id, version, source,
                                                 required_packages=REQUIRED_PACKAGES)
     require(consumers._package_evidence(artifacts, cache, by_id, restored, exceptions, version) == packages,
@@ -354,6 +357,7 @@ def _prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str,
     require(os.name == "posix" and Path("/proc/sys/kernel/random/boot_id").is_file(), "linux_required")
     identity = consumers._validated_manifest(manifest, required_packages=REQUIRED_PACKAGES)
     version, source, _, _, _ = identity
+    frameworks = manifest_frameworks(manifest)
     require(subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip() == source,
             "source_head")
     require(not subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"], text=True),
@@ -380,20 +384,20 @@ def _prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str,
             server_version = _sql(service["containerId"], "postgres", "SELECT current_setting('server_version_num')::integer", log)
             require(server_version.isdecimal() and 160000 <= int(server_version) <= 169999, "postgres_version")
             service["serverVersion"] = int(server_version)
-            for tfm in reports.FRAMEWORKS:
+            for tfm in frameworks:
                 for feature in reports.FEATURES:
                     try:
                         cells.append(_cell(private, artifacts, identity, sdk, service["containerId"],
-                                           connection, tfm, feature, log))
+                                           connection, tfm, feature, log, frameworks))
                     except ProofError as error:
                         error.diagnostics["cell"] = {"tfm": tfm, "feature": feature}
                         raise
                     except Exception:
                         raise ProofError("cell_validation", {"cell": {"tfm": tfm, "feature": feature}}) from None
-            reports.validate_matrix([cell["report"] for cell in cells])
+            reports.validate_matrix([cell["report"] for cell in cells], frameworks)
             require(all(scenario["serverVersion"] == service["serverVersion"]
                         for cell in cells for scenario in cell["report"]["scenarios"]), "server_version_binding")
-            require(len({cell["process"]["observedLinuxStartTokenSha256"] for cell in cells}) == 6, "process_identity_reuse")
+            require(len({cell["process"]["observedLinuxStartTokenSha256"] for cell in cells}) == len(cells), "process_identity_reuse")
             _private_scan(private, (password, connection))
         except ProofError:
             raise
@@ -411,7 +415,7 @@ def _prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str,
                     original.diagnostics["cleanupFailure"] = "service_cleanup"
                     raise original from None
                 raise ProofError("service_cleanup") from None
-        require(bool(service) and len(cells) == 6, "proof_incomplete")
+        require(bool(service) and len(cells) == len(frameworks) * len(reports.FEATURES), "proof_incomplete")
         require(tracked_inputs() == before_source, "source_changed")
         require(frozen_archives(artifacts, manifest) == before_archives, "archives_changed")
         normalize_locations(cells, private, identity[2])

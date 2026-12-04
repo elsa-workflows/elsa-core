@@ -16,6 +16,7 @@ import zipfile
 
 import prepare_consolidated_release_candidate as candidate
 import prove_consolidated_packages as packages
+from test_source_frameworks import write_product_props
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = "a" * 40
@@ -80,7 +81,12 @@ def _dropins_csproj(*, net8_pkcs="9.0.21", net8_asn1="9.0.21"):
     return "<Project>\n<ItemGroup>\n" + "\n".join(references) + "\n</ItemGroup>\n</Project>\n"
 
 
-def write_pinned_tree(root: Path, *, postfix=True, dropins=True, mutate=None):
+def _dropins_csproj_without_overrides():
+    return "<Project>\n<ItemGroup>\n    <PackageReference Include=\"System.Formats.Asn1\" />\n</ItemGroup>\n</Project>\n"
+
+
+def write_pinned_tree(root: Path, *, postfix=True, dropins=True, mutate=None, tfms="net8.0;net9.0;net10.0"):
+    write_product_props(root, tfms)
     (root / "extensions/src/dropins/Elsa.DropIns").mkdir(parents=True, exist_ok=True)
     (root / "studio/src").mkdir(parents=True, exist_ok=True)
     if postfix:
@@ -263,7 +269,8 @@ class CandidateContractsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             checkout = Path(temporary)
             for name in ("prepare_consolidated_release_candidate.py", "prove_consolidated_packages.py",
-                         "prove_consolidated_package_consumers.py", "product_layout.py", "product-layout.json"):
+                         "prove_consolidated_package_consumers.py", "source_frameworks.py", "product_layout.py",
+                         "product-layout.json"):
                 shutil.copy2(ROOT / "scripts/integration-program" / name, checkout / name)
             def execute(command, **kwargs):
                 return subprocess.run(command, cwd=checkout, check=True, capture_output=True, text=True, **kwargs)
@@ -447,6 +454,33 @@ class CandidateContractsTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, pattern):
                         candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
+
+    def test_expected_frameworks_come_from_the_packed_source(self):
+        net9_10 = _dropins_csproj_without_overrides()
+        with tempfile.TemporaryDirectory() as temporary:
+            # A source that still ships net8 keeps every net8 requirement.
+            root = Path(temporary) / "net8"
+            write_pinned_tree(root, mutate=lambda files: files.__setitem__(candidate.DROPINS_PROJECT, net9_10))
+            with self.assertRaisesRegex(ValueError, "VersionOverride"):
+                candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
+            # A source without net8 owes no net8 pin or DropIns override, but still owes the net9 and net10 floors.
+            root = Path(temporary) / "net9-10"
+            write_pinned_tree(root, tfms="net9.0;net10.0", mutate=lambda files: files.__setitem__(candidate.DROPINS_PROJECT, net9_10))
+            candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
+            root = Path(temporary) / "net9-10-unpatched"
+            write_pinned_tree(root, tfms="net9.0;net10.0", mutate=lambda files: files.update(
+                {"Directory.Packages.props": files["Directory.Packages.props"].replace(
+                    _package_version("System.Security.Cryptography.Pkcs", "9.0.21", _tfm_eq("net9.0")),
+                    _package_version("System.Security.Cryptography.Pkcs", "9.0.1", _tfm_eq("net9.0")))}))
+            with self.assertRaisesRegex(ValueError, "9.0.21"):
+                candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
+
+    def test_a_source_framework_without_a_reviewed_floor_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_pinned_tree(root, tfms="net9.0;net10.0;net11.0")
+            with self.assertRaisesRegex(ValueError, "No reviewed pin floor.*net11.0"):
+                candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
 
     def test_check_source_and_nupkg_helpers_are_tested_functions(self):
         self.assertEqual(Path("/x"), candidate.parse_check_source_args(
