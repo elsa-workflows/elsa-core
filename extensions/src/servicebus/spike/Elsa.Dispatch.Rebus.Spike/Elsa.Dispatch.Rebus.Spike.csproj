@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Throwaway Rebus+RabbitMQ adapter for the Elsa 3 distributed-dispatch spike. Not packable.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rebus" Version="8.11.0"/>
+    <PackageReference Include="Rebus.RabbitMq" Version="11.0.0"/>
+    <PackageReference Include="Rebus.ServiceProvider" Version="10.8.0"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../../../core/src/modules/Elsa.Alterations.Core/Elsa.Alterations.Core.csproj"/>
+    <ProjectReference Include="../../../../../core/src/modules/Elsa.Workflows.Management/Elsa.Workflows.Management.csproj"/>
+    <ProjectReference Include="../../../../../core/src/modules/Elsa.Workflows.Runtime/Elsa.Workflows.Runtime.csproj"/>
+    <ProjectReference Include="../../../caching/Elsa.Caching.Distributed/Elsa.Caching.Distributed.csproj"/>
+  </ItemGroup>
+
+</Project>
