@@ -6,6 +6,7 @@ using Elsa.Http.IntegrationTests.Activities.Workflows;
 using Elsa.Testing.Shared;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
@@ -38,7 +39,8 @@ public class HttpEndpointRejectedRequestTests : IAsyncLifetime
             .AddWorkflow<RejectedRequestSizeWorkflow>()
             .AddWorkflow<RejectedFileSizeWorkflow>()
             .AddWorkflow<RejectedBlockedExtensionWorkflow>()
-            .AddWorkflow<ExposedRequestTooLargeWorkflow>());
+            .AddWorkflow<ExposedRequestTooLargeWorkflow>()
+            .AddWorkflow<ResumedEndpointRejectedJsonWorkflow>());
 
         _app = builder.Build();
         _app.UseWorkflows();
@@ -69,6 +71,27 @@ public class HttpEndpointRejectedRequestTests : IAsyncLifetime
 
         await AssertGenericBadRequestAsync(response);
         await AssertNoSuspendedInstanceWithoutBookmarksAsync(RejectedRequestWorkflows.JsonSequenceDefinitionId);
+    }
+
+    [Fact]
+    public async Task MalformedJson_OnResumedEndpoint_Returns400AndKeepsTheBookmark()
+    {
+        var started = await PostJsonAsync(ResumedEndpointRejectedJsonWorkflow.StartPath, """{"id":1}""");
+        Assert.DoesNotContain(RejectedRequestWorkflows.ContinuedMessage, await started.Content.ReadAsStringAsync());
+
+        var before = await FindSingleInstanceAsync(ResumedEndpointRejectedJsonWorkflow.DefinitionId);
+        Assert.Equal(WorkflowStatus.Running, before.Status);
+        Assert.Equal(WorkflowSubStatus.Suspended, before.SubStatus);
+        var bookmarkId = Assert.Single(before.WorkflowState.Bookmarks).Id;
+
+        var rejected = await PostJsonAsync(ResumedEndpointRejectedJsonWorkflow.ResumePath, "{ \"id\": ");
+        await AssertGenericBadRequestAsync(rejected);
+
+        var after = await FindSingleInstanceAsync(ResumedEndpointRejectedJsonWorkflow.DefinitionId);
+        Assert.Equal(before.Id, after.Id);
+        Assert.Equal(WorkflowStatus.Running, after.Status);
+        Assert.Equal(WorkflowSubStatus.Suspended, after.SubStatus);
+        Assert.Equal(bookmarkId, Assert.Single(after.WorkflowState.Bookmarks).Id);
     }
 
     [Fact]
@@ -163,6 +186,16 @@ public class HttpEndpointRejectedRequestTests : IAsyncLifetime
         Assert.DoesNotContain(RejectedRequestWorkflows.ContinuedMessage, body);
         Assert.DoesNotContain("lineNumber", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("bytePositionInLine", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<WorkflowInstance> FindSingleInstanceAsync(string definitionId)
+    {
+        var store = _app.Services.GetRequiredService<IWorkflowInstanceStore>();
+        var instances = await store.FindManyAsync(new WorkflowInstanceFilter
+        {
+            DefinitionId = definitionId
+        });
+        return Assert.Single(instances);
     }
 
     private async Task AssertNoSuspendedInstanceWithoutBookmarksAsync(string definitionId)

@@ -159,3 +159,38 @@ public class ExposedRequestTooLargeWorkflow : WorkflowBase
         };
     }
 }
+
+/// <summary>
+/// Starts on one endpoint, then waits on a second endpoint. A rejection there must not run the final response.
+/// </summary>
+public class ResumedEndpointRejectedJsonWorkflow : WorkflowBase
+{
+    public const string DefinitionId = "resumed-endpoint-rejected-json";
+    public const string StartPath = "resumed-endpoint-rejected-json/start";
+    public const string ResumePath = "resumed-endpoint-rejected-json/resume";
+
+    protected override void Build(IWorkflowBuilder builder)
+    {
+        builder.WithDefinitionId(DefinitionId);
+        var parsedContent = builder.WithVariable<object>();
+
+        var start = RejectedRequestWorkflows.PostEndpoint(StartPath);
+        start.ParsedContent = new(parsedContent);
+
+        var resume = RejectedRequestWorkflows.PostEndpoint(ResumePath);
+        resume.CanStartWorkflow = false;
+        resume.ParsedContent = new(parsedContent);
+
+        var done = new WriteHttpResponse
+        {
+            Content = new(RejectedRequestWorkflows.ContinuedMessage),
+            ContentType = new("text/plain"),
+            StatusCode = new(HttpStatusCode.OK)
+        };
+
+        builder.Root = new Sequence
+        {
+            Activities = { start, resume, done }
+        };
+    }
+}
