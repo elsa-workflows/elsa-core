@@ -14,13 +14,13 @@ namespace Elsa.ModularServer.Web.ShellFeatures;
 /// as HTTP workflows sees the authenticated user.
 /// </summary>
 /// <remarks>
-/// Since CShells 0.0.29 (cshells#124), shell middleware runs in a per-shell pipeline inside <c>MapShells()</c>, ahead of
+/// Since CShells 0.0.29 (CShells PR #124), shell middleware runs in a per-shell pipeline inside <c>MapShells()</c>, ahead of
 /// the host's <c>UseAuthentication()</c>/<c>UseAuthorization()</c>. <c>WithAuthenticationAndAuthorization()</c> only
 /// makes the scheme and policy providers shell-aware; it adds no middleware to that pipeline.
 /// <para>
 /// TODO: remove once CShells 0.0.32 ships (CShells PR #217). That release makes
 /// <c>WithAuthenticationAndAuthorization()</c> compose authentication and authorization at the head of every per-shell
-/// pipeline (regression since cshells#124).
+/// pipeline (regression since CShells PR #124).
 /// </para>
 /// </remarks>
 [ShellFeature(
