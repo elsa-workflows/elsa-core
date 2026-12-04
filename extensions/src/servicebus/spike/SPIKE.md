@@ -3,7 +3,8 @@
 Throwaway evaluation of Rebus and Wolverine as MassTransit replacements for Elsa 3
 distributed dispatch over RabbitMQ. Branch only; not packable; `net10.0`.
 
-**Branch:** `engineer/spike-dispatch-rebus-wolverine`
+**Branch:** `engineer/spike-dispatch-rebus-wolverine`  
+**Head:** `2339ca403644f09a82e7761397f296a8e3b9d85a`
 
 Delivery is **at-least-once**. The bus does not collapse duplicates. Elsa
 instance/bookmark idempotency owns that. Cases 1, 2 and 4 assert the handler runs
