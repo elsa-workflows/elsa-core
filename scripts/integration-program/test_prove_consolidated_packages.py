@@ -49,30 +49,51 @@ class PackageProofTests(unittest.TestCase):
             ET.SubElement(group, "dependency", {"id": dependency[0], "version": dependency[1]})
         return data
 
-    def artifacts(self, data=None):
+    def artifacts(self, data=None, extra=None):
         metadata = data if data is not None else self.nuspec()
         document = ET.Element("package")
         document.append(metadata)
-        for kind, entries in (("nupkg", {"lib/net8.0/Example.dll": b"assembly", "icon.png": b"icon"}),
+        for kind, entries in (("nupkg", {"lib/net8.0/Example.dll": b"assembly", "icon.png": b"icon", **(extra or {})}),
                               ("snupkg", {"lib/net8.0/Example.pdb": b"symbols"})):
             with zipfile.ZipFile(self.directory / self.row[kind], "w") as archive:
                 archive.writestr("Example.nuspec", ET.tostring(document))
                 for path, value in entries.items():
                     archive.writestr(path, value)
 
+    def test_listed_package_on_a_net10_source_must_ship_the_guard_and_no_lib_net10(self):
+        # Same shape as the MySQL providers on a net9;net10 source: the reviewed exception omits net10.0.
+        guard = "buildTransitive/net10.0/Elsa.Example.targets"
+        self.source_frameworks_at.return_value = ("net8.0", "net10.0")
+        exceptions = {frozenset({"net8.0", "net10.0"}): {"Elsa.Example": ("net8.0",)}}
+        with patch.dict(source_frameworks.FRAMEWORK_EXCEPTIONS, exceptions, clear=True), \
+                patch.object(source_frameworks, "GUARDED_PRODUCTS", {frozenset({"net8.0", "net10.0"})}):
+            self.artifacts()
+            with self.assertRaisesRegex(ValueError, "Missing net10.0 guard asset: Elsa.Example"):
+                proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
+            self.artifacts(extra={guard: b"<Project/>", "lib/net10.0/Other.dll": b"x"})
+            with self.assertRaisesRegex(ValueError, "must not ship lib/net10.0: Elsa.Example"):
+                proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
+            self.artifacts(extra={guard: b"<Project/>"})
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
+
+    def test_unlisted_package_carrying_a_net10_guard_fails(self):
+        self.artifacts(extra={"buildTransitive/net10.0/Elsa.Example.targets": b"<Project/>"})
+        with self.assertRaisesRegex(ValueError, "Unlisted package carries a net10.0 guard: Elsa.Example"):
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
+
     def test_lib_coverage_is_owed_for_the_product_set_not_the_row(self):
         # A row that narrowed below the product set cannot lower its own lib/<tfm> expectation.
         self.artifacts()
         self.source_frameworks_at.return_value = ("net8.0", "net9.0")
         with self.assertRaisesRegex(ValueError, "Elsa.Example targets \\['net8.0'\\] but the expected set is"):
-            proof.verify_artifacts(self.directory, self.manifest)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
         self.manifest["packages"][0]["frameworks"] = ["net8.0", "net9.0"]  # row agrees, framework_properties still narrow
         with self.assertRaisesRegex(ValueError, "expected set"):
-            proof.verify_artifacts(self.directory, self.manifest)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
 
     def test_complete_inventory_hashes_assets_and_symbols(self):
         self.artifacts()
-        result = proof.verify_artifacts(self.directory, self.manifest)
+        result = proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
         self.assertEqual(64, len(result["packages"][0]["nupkg_sha256"]))
         self.assertEqual(128, len(result["packages"][0]["nupkg_sha512"]))
         self.assertEqual("lib/net8.0/Example.pdb", result["packages"][0]["assemblies"][0]["pdb"])
@@ -87,7 +108,7 @@ class PackageProofTests(unittest.TestCase):
                                             "sha256": hashlib.sha256(b"evaluated output").hexdigest()}]
         self.artifacts()
         with self.assertRaisesRegex(ValueError, "SDK build/manifest asset inventory"):
-            proof.verify_artifacts(self.directory, self.manifest)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
 
     def framework_references(self, data, frameworks=("net8.0", "net9.0", "net10.0")):
         references = ET.SubElement(data, "frameworkReferences")
@@ -114,17 +135,17 @@ class PackageProofTests(unittest.TestCase):
 
     def test_fresh_verification_requires_metadata_while_immutable_history_stays_replayable(self):
         self.artifacts()
-        proof.verify_artifacts(self.directory, self.manifest)
+        proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
         with self.assertRaisesRegex(ValueError, "framework reference metadata/archive mismatch"):
-            proof.verify_artifacts(self.directory, self.manifest, require_sdk_metadata=True)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory, require_sdk_metadata=True)
         self.row.update(expected_framework_reference_groups=[], expected_symbol_framework_reference_groups=[])
         with self.assertRaisesRegex(ValueError, "Missing SDK build/manifest asset evidence"):
-            proof.verify_artifacts(self.directory, self.manifest, require_sdk_metadata=True)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory, require_sdk_metadata=True)
         self.row["expected_sdk_assets"] = []
-        proof.verify_artifacts(self.directory, self.manifest, require_sdk_metadata=True)
+        proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory, require_sdk_metadata=True)
         del self.row["expected_symbol_framework_reference_groups"]
         with self.assertRaisesRegex(ValueError, "framework reference metadata/archive mismatch"):
-            proof.verify_artifacts(self.directory, self.manifest, require_sdk_metadata=True)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory, require_sdk_metadata=True)
 
     def sdk_file_fixture(self):
         root = self.directory.resolve()
@@ -186,18 +207,18 @@ class PackageProofTests(unittest.TestCase):
         self.artifacts()
         (self.directory / self.row["snupkg"]).unlink()
         with self.assertRaisesRegex(ValueError, "inventory mismatch"):
-            proof.verify_artifacts(self.directory, self.manifest)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
         self.artifacts()
         (self.directory / f"Elsa.Secrets.Models.{VERSION}.nupkg").write_bytes(b"retired")
         with self.assertRaisesRegex(ValueError, "unexpected"):
-            proof.verify_artifacts(self.directory, self.manifest)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
 
     def test_wrong_identity_version_or_repository_fails(self):
         for metadata in (self.nuspec(version="3.10.0"), self.nuspec(repository="https://github.com/elsa-workflows/elsa-extensions")):
             with self.subTest(metadata=ET.tostring(metadata)):
                 self.artifacts(metadata)
                 with self.assertRaises(ValueError):
-                    proof.verify_artifacts(self.directory, self.manifest)
+                    proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
 
     def test_stable_sample_rejects_legacy_version_and_internal_dependency_metadata(self):
         self.row["id"] = "Elsa.SamplePackage"
@@ -265,7 +286,7 @@ class PackageProofTests(unittest.TestCase):
         with zipfile.ZipFile(self.directory / self.row["nupkg"], "a") as archive:
             archive.writestr("lib/net7.0/Example.dll", b"unexpected framework")
         with self.assertRaisesRegex(ValueError, "Assembly framework coverage"):
-            proof.verify_artifacts(self.directory, self.manifest)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
 
     def test_sdk_dependency_comparison_includes_asset_semantics(self):
         data = self.nuspec(dependency=("Dapper", "2.1.66"))
@@ -281,7 +302,7 @@ class PackageProofTests(unittest.TestCase):
         with zipfile.ZipFile(self.directory / self.row["snupkg"], "a") as archive:
             archive.writestr("lib/net9.0/Example.pdb", b"wrong framework")
         with self.assertRaisesRegex(ValueError, "Symbol framework"):
-            proof.verify_artifacts(self.directory, self.manifest)
+            proof.verify_artifacts(self.directory, self.manifest, source_root=self.directory)
         with zipfile.ZipFile(self.directory / "duplicate.zip", "w") as archive:
             archive.writestr("same", b"one")
             archive.writestr("same", b"two")

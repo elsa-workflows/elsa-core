@@ -17,6 +17,7 @@ import prove_consolidated_package_consumers as proof  # noqa: E402
 import source_frameworks  # noqa: E402
 
 FRAMEWORKS = ("net8.0", "net9.0", "net10.0")  # a source that still ships net8
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class ConsolidatedPackageConsumerTests(unittest.TestCase):
@@ -350,15 +351,15 @@ class ConsolidatedPackageConsumerTests(unittest.TestCase):
 
     def test_required_packages_must_ship_every_source_framework(self):
         manifest = self.valid_manifest()
-        proof._validated_manifest(manifest)
+        proof._validated_manifest(manifest, source_root=ROOT)
         manifest["packages"][1]["frameworks"] = ["net9.0", "net10.0"]
         with self.assertRaisesRegex(ValueError, "expected set"):
-            proof._validated_manifest(manifest)
+            proof._validated_manifest(manifest, source_root=ROOT)
         # The expectation follows the source props, not the Elsa row: a source that dropped net8 needs no net8 package.
         self.source_frameworks_at.return_value = ("net9.0", "net10.0")
         for row in manifest["packages"]:
             row["frameworks"] = ["net9.0", "net10.0"]
-        proof._validated_manifest(manifest)
+        proof._validated_manifest(manifest, source_root=ROOT)
 
     def test_manifest_rejects_omitted_reviewed_exceptions_and_wrong_nupkg_identity(self):
         manifest = self.valid_manifest()

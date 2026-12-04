@@ -355,9 +355,10 @@ def normalize_locations(cells: list[dict], private: Path, by_id: dict) -> None:
 def _prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str, Any]:
     """Consume the caller's exact archives and return complete sanitized evidence."""
     require(os.name == "posix" and Path("/proc/sys/kernel/random/boot_id").is_file(), "linux_required")
-    identity = consumers._validated_manifest(manifest, required_packages=REQUIRED_PACKAGES)
+    # ROOT is the proven source: its HEAD is checked against the manifest source_commit just below.
+    identity = consumers._validated_manifest(manifest, required_packages=REQUIRED_PACKAGES, source_root=ROOT)
     version, source, _, _, _ = identity
-    frameworks = manifest_frameworks(manifest)
+    frameworks = manifest_frameworks(manifest, ROOT)
     require(subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip() == source,
             "source_head")
     require(not subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"], text=True),

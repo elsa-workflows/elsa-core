@@ -218,6 +218,9 @@ def verify_external_cache_source(
 def _validated_manifest(
     manifest: dict[str, Any],
     required_packages: tuple[str, ...] = REQUIRED_PACKAGES,
+    *,
+    source_root: Path | None = None,
+    pinned_frameworks: tuple[str, ...] | None = None,
 ) -> tuple[str, str, dict[str, dict[str, Any]], dict[str, str], set[str]]:
     version = manifest.get("version")
     source_commit = manifest.get("source_commit")
@@ -281,7 +284,7 @@ def _validated_manifest(
     if excluded_ids & set(package_by_id):
         raise ValueError("A manifest package cannot also be declared excluded")
 
-    frameworks = manifest_frameworks(manifest)
+    frameworks = manifest_frameworks(manifest, source_root, pinned_frameworks)
     for package_id in required_packages:
         package = package_by_id[package_id.casefold()]
         if not set(frameworks).issubset(package["frameworks"]):
@@ -475,12 +478,13 @@ def verify_loaded_assemblies(result: dict, assets: dict, framework: str, root: P
     return records
 
 
-def prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str, Any]:
+def prove(artifacts: Path, manifest: dict[str, Any], output: Path, *, source_root: Path) -> dict[str, Any]:
     """Restore and execute a clean PackageReference-only consumer without publishing."""
     if os.name != "posix":
         raise RuntimeError("Consumer process-group cleanup requires POSIX (macOS or Linux)")
-    version, source_commit, package_by_id, external_exceptions, excluded_package_ids = _validated_manifest(manifest)
-    frameworks = manifest_frameworks(manifest)
+    version, source_commit, package_by_id, external_exceptions, excluded_package_ids = _validated_manifest(
+        manifest, source_root=source_root)
+    frameworks = manifest_frameworks(manifest, source_root)
     artifacts = artifacts.resolve(strict=True)
     if not artifacts.is_dir():
         raise ValueError(f"Artifacts path is not a directory: {artifacts}")
@@ -678,9 +682,11 @@ def main() -> None:
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--source-root", type=Path, required=True,
+                        help="Checkout that holds the manifest source_commit (its product props define the frameworks)")
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    receipt = prove(args.artifacts, manifest, args.output)
+    receipt = prove(args.artifacts, manifest, args.output, source_root=args.source_root.resolve(strict=True))
     print(json.dumps(receipt, indent=2))
 
 

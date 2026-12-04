@@ -118,7 +118,7 @@ def verify_package_artifacts(root: Path, by_id: dict) -> None:
 def verify_artifact(root: Path, archive: Path) -> tuple[dict, dict, dict, set]:
     verify_archive(root, archive)
     manifest = json.loads((root / "verified-artifacts.json").read_text())
-    version, source, by_id, exceptions, exclusions = packages._validated_manifest(manifest)
+    version, source, by_id, exceptions, exclusions = packages._validated_manifest(manifest, pinned_frameworks=PINNED_TFMS)
     require(version == PROOF_VERSION and source == PROOF_SOURCE and manifest.get("published") is False,
             "Candidate must be the pinned unpublished verified proof")
     require(len(by_id) == 225 and len(manifest["exclusions"]) == 124, "Pinned proof inventory is incomplete")
@@ -154,7 +154,7 @@ class ValidatedTarget:
         manifest_path = root / self.manifest_file
         require(sha256(manifest_path) == self.manifest_sha256, "Validated target manifest mismatch")
         manifest = json.loads(manifest_path.read_text())
-        version, source, by_id, exceptions, exclusions = packages._validated_manifest(manifest, REQUIRED)
+        version, source, by_id, exceptions, exclusions = packages._validated_manifest(manifest, REQUIRED, pinned_frameworks=PINNED_TFMS)
         require(manifest.get("published") is False and version == self.producer["version"] and
                 source == self.producer["source_commit"], "Validated target producer/manifest mismatch")
         for field in ("run_id", "run_attempt", "artifact_id"):

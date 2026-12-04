@@ -418,6 +418,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--version", default=None)
     parser.add_argument("--run-sha", default=None, help="Commit the producer run executed; defaults to --source")
+    parser.add_argument("--source-root", type=Path, required=True,
+                        help="Checkout of --source (its product props define the candidate frameworks)")
     consume_argv = ["--consume", *argv[1:]] if argv and argv[0] == "consume" else argv
     args = parser.parse_args(consume_argv)
     for token in ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_READ_TOKEN"):
@@ -434,8 +436,10 @@ def main(argv: list[str] | None = None) -> None:
     manifest = json.loads((args.output / "verified-artifacts.json").read_text())
     packages.require(manifest["version"] == version and manifest["source_commit"] == args.source and manifest["published"] is False,
                      "Verified inventory does not identify candidate")
+    source_root = args.source_root.resolve(strict=True)
+    require_checkout_head(source_root, args.source)
     from prove_consolidated_package_consumers import prove
-    result = prove(args.output / "artifacts", manifest, args.output.parent / "candidate-consumers")
+    result = prove(args.output / "artifacts", manifest, args.output.parent / "candidate-consumers", source_root=source_root)
     packages.write_json(args.output.parent / "candidate-consumer-receipt.json", {"result": "passed", "published": False,
                         "envelope": envelope, "consumers": result,
                         "availability": {"scope": "retrieval_time_snapshot", "observed_at": envelope["retrieved_at"],

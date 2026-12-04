@@ -23,7 +23,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-from source_frameworks import expected_package_frameworks, manifest_frameworks, source_frameworks
+from source_frameworks import GUARD_ASSET, expected_package_frameworks, manifest_frameworks, required_guard_assets, source_frameworks
 
 CORE_URL = "https://github.com/elsa-workflows/elsa-core"
 RAW_URL = "https://raw.githubusercontent.com/elsa-workflows/elsa-core/"
@@ -557,10 +557,11 @@ def verify_metadata(data: ET.Element, row: dict, manifest: dict, *, symbols: boo
     return groups
 
 
-def verify_artifacts(artifacts: Path, manifest: dict, *, require_sdk_metadata: bool = False) -> dict:
+def verify_artifacts(artifacts: Path, manifest: dict, *, source_root: Path | None = None,
+                     pinned_frameworks: tuple[str, ...] | None = None, require_sdk_metadata: bool = False) -> dict:
     """Fresh runs require SDK asset/reference evidence; immutable legacy replay cannot invent it."""
     require(artifacts.is_dir() and not artifacts.is_symlink(), "Artifact directory is missing or symlinked")
-    product_frameworks = manifest_frameworks(manifest)
+    product_frameworks = manifest_frameworks(manifest, source_root, pinned_frameworks)
     expected = {row[key] for row in manifest["packages"] for key in ("nupkg", "snupkg") if row[key]}
     actual = {path.name for path in artifacts.iterdir()}
     require(actual == expected, f"Artifact inventory mismatch; missing={sorted(expected-actual)}, unexpected={sorted(actual-expected)}")
@@ -589,6 +590,12 @@ def verify_artifacts(artifacts: Path, manifest: dict, *, require_sdk_metadata: b
             row["assemblies"] = []
             # lib/<tfm> coverage is owed for the product set (or the row's reviewed exception), not the row's own list.
             expected_package_frameworks(row["id"], list(row["framework_properties"]), product_frameworks)
+            guards = required_guard_assets(row["id"], product_frameworks)
+            require(guards <= set(names), f"Missing net10.0 guard asset: {row['id']} {sorted(guards - set(names))}")
+            require(not guards or not any(name.startswith("lib/net10.0/") for name in names),
+                    f"Package with a net10.0 guard must not ship lib/net10.0: {row['id']}")
+            require(guards or GUARD_ASSET.format(package=row["id"]) not in names,
+                    f"Unlisted package carries a net10.0 guard: {row['id']}")
             for framework, properties in row["framework_properties"].items():
                 if not properties["include_build_output"]:
                     continue
@@ -1203,7 +1210,7 @@ def main(*, mode: str = "proof") -> None:
     shutil.copytree(packages, artifacts)
     inspector = build_symbol_verifier(root, output)
     stage_sdk_metadata(root, manifest, output, inspector)
-    manifest = verify_artifacts(artifacts, manifest, require_sdk_metadata=True)
+    manifest = verify_artifacts(artifacts, manifest, source_root=root, require_sdk_metadata=True)
     write_json(output / "verified-artifacts.json", manifest)
     sources = provenance(root, artifacts, manifest, output, remote=args.remote_sources, inspector=inspector)
     write_json(output / "source-provenance.json", sources)
