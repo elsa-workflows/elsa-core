@@ -16,6 +16,7 @@ using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
 using JetBrains.Annotations;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Open.Linq.AsyncExtensions;
 
@@ -167,7 +168,7 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         bool promoteDraft, CancellationToken cancellationToken)
     {
         await using var dbContext = await store.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        await using var transaction = await BeginOwnTransactionAsync(dbContext, IsolationLevel.Serializable, cancellationToken);
         var versions = dbContext.WorkflowDefinitions.Where(version => version.DefinitionId == definition.DefinitionId &&
             (version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished)));
         var current = await versions.AsTracking().ToListAsync(cancellationToken);
@@ -219,16 +220,21 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         try
         {
             await dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await CommitOwnTransactionAsync(transaction, cancellationToken);
             return true;
         }
-        catch (DbUpdateConcurrencyException)
+        catch (DbUpdateConcurrencyException) when (transaction != null)
         {
             return false;
         }
-        catch (DbUpdateException exception) when (DbExceptionClassifier.IsDuplicateKey(exception))
+        catch (DbUpdateException exception) when (transaction != null && DbExceptionClassifier.IsDuplicateKey(exception))
         {
             return false;
+        }
+        catch (Exception exception) when (transaction == null)
+        {
+            AbortJoinedTransaction(exception);
+            throw;
         }
     }
 
@@ -239,7 +245,7 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
     public async Task<bool> TryDeleteAsync(WorkflowDefinitionDeletionPlan plan, CancellationToken cancellationToken = default)
     {
         await using var dbContext = await store.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        await using var transaction = await BeginOwnTransactionAsync(dbContext, IsolationLevel.Serializable, cancellationToken);
         var current = await dbContext.WorkflowDefinitions.AsTracking().Where(version => plan.DefinitionIds.Contains(version.DefinitionId)).ToListAsync(cancellationToken);
         if (!plan.Matches(current))
             return false;
@@ -257,12 +263,17 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         try
         {
             await dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await CommitOwnTransactionAsync(transaction, cancellationToken);
             return true;
         }
-        catch (DbUpdateConcurrencyException)
+        catch (DbUpdateConcurrencyException) when (transaction != null)
         {
             return false;
+        }
+        catch (Exception exception) when (transaction == null)
+        {
+            AbortJoinedTransaction(exception);
+            throw;
         }
     }
 
@@ -280,7 +291,7 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         CancellationToken cancellationToken = default)
     {
         await using var dbContext = await store.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await using var transaction = await BeginOwnTransactionAsync(dbContext, null, cancellationToken);
 
         var queryable = Filter(dbContext.WorkflowDefinitions.AsTracking(), filter);
 
@@ -309,19 +320,28 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
 
         if (next.Id != expected.Id)
         {
-            var unmarked = await dbContext.WorkflowDefinitions.WhereTenantCanWrite(dbContext)
-                .Where(MatchesLoadedSnapshot(expected, expectedData))
-                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.IsLatest, false), cancellationToken);
+            try
+            {
+                var unmarked = await dbContext.WorkflowDefinitions.WhereTenantCanWrite(dbContext)
+                    .Where(MatchesLoadedSnapshot(expected, expectedData))
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.IsLatest, false), cancellationToken);
 
-            if (unmarked == 0)
-                return WorkflowDefinitionUpdateResult.Conflict();
+                if (unmarked == 0)
+                    return WorkflowDefinitionUpdateResult.Conflict();
 
-            next.TenantId ??= dbContext.TenantId.NormalizeTenantId();
-            dbContext.WorkflowDefinitions.Add(next);
-            dbContext.Entry(next).Property("Data").CurrentValue = nextData;
-            dbContext.Entry(next).Property("UsableAsActivity").CurrentValue = nextUsableAsActivity;
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+                next.TenantId ??= dbContext.TenantId.NormalizeTenantId();
+                dbContext.WorkflowDefinitions.Add(next);
+                dbContext.Entry(next).Property("Data").CurrentValue = nextData;
+                dbContext.Entry(next).Property("UsableAsActivity").CurrentValue = nextUsableAsActivity;
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception exception) when (transaction == null)
+            {
+                AbortJoinedTransaction(exception);
+                throw;
+            }
+
+            await CommitOwnTransactionAsync(transaction, cancellationToken);
             return WorkflowDefinitionUpdateResult.Updated(next);
         }
 
@@ -343,9 +363,67 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         if (updated == 0)
             return WorkflowDefinitionUpdateResult.Conflict();
 
-        await transaction.CommitAsync(cancellationToken);
+        await CommitOwnTransactionAsync(transaction, cancellationToken);
         return WorkflowDefinitionUpdateResult.Updated(next);
     }
+
+    /// <summary>
+    /// Begins a transaction this store owns, or returns <c>null</c> after joining the caller's ambient transaction.
+    /// </summary>
+    /// <remarks>
+    /// EF Core cannot begin a transaction on a connection enlisted in an ambient <see cref="System.Transactions.Transaction"/>.
+    /// Inside one, the writes join it and the caller decides whether they commit. The connection is enlisted explicitly,
+    /// because a connection string can turn automatic enlistment off (<c>Enlist=false</c>), and a write that did not join
+    /// would commit on its own and survive the caller's rollback. A connection that cannot enlist fails before writing.
+    /// A method that needs serializable isolation refuses a weaker ambient transaction rather than run with less
+    /// protection than it relies on.
+    /// </remarks>
+    private static async Task<IDbContextTransaction?> BeginOwnTransactionAsync(DbContext dbContext, IsolationLevel? isolationLevel, CancellationToken cancellationToken)
+    {
+        var ambientTransaction = System.Transactions.Transaction.Current;
+
+        if (ambientTransaction == null)
+        {
+            return isolationLevel is { } level
+                ? await dbContext.Database.BeginTransactionAsync(level, cancellationToken)
+                : await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        }
+
+        if (isolationLevel == IsolationLevel.Serializable && ambientTransaction.IsolationLevel != System.Transactions.IsolationLevel.Serializable)
+            throw new InvalidOperationException("This workflow definition write requires a serializable transaction when it runs inside an ambient transaction.");
+
+        await dbContext.Database.OpenConnectionAsync(cancellationToken);
+
+        try
+        {
+            dbContext.Database.GetDbConnection().EnlistTransaction(ambientTransaction);
+        }
+        catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException)
+        {
+            throw new InvalidOperationException("This workflow definition write runs inside an ambient transaction, but its database connection could not join it.", exception);
+        }
+
+        // EF Core does not see an explicit enlistment, and would otherwise begin its own transaction for a multi-statement save.
+        dbContext.Database.AutoTransactionBehavior = AutoTransactionBehavior.Never;
+        return null;
+    }
+
+    /// <summary>
+    /// Aborts the caller's ambient transaction after a joined write failed part of the way through.
+    /// </summary>
+    /// <remarks>
+    /// A write of several statements has no transaction of its own inside an ambient one, and some databases (Oracle)
+    /// keep the statements that succeeded. Rethrowing alone would let a caller that handles the exception complete its
+    /// scope and commit half of the write, for example a definition with no latest version. Aborting the transaction
+    /// makes the caller's scope throw <see cref="System.Transactions.TransactionAbortedException"/> instead.
+    /// </remarks>
+    private static void AbortJoinedTransaction(Exception exception) => System.Transactions.Transaction.Current?.Rollback(exception);
+
+    /// <summary>
+    /// Commits a transaction this store began. A joined ambient transaction is committed by its owner.
+    /// </summary>
+    private static Task CommitOwnTransactionAsync(IDbContextTransaction? transaction, CancellationToken cancellationToken) =>
+        transaction?.CommitAsync(cancellationToken) ?? Task.CompletedTask;
 
     /// <summary>
     /// Compares the stored graph, metadata and access flags before applying a draft mutation.
