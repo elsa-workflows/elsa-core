@@ -1,6 +1,8 @@
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import source_frameworks as frameworks
 
@@ -46,12 +48,34 @@ class SourceFrameworksTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=text):
                 frameworks.props_frameworks(path)
 
-    def test_manifest_frameworks_come_from_the_evaluated_core_package_row(self):
-        manifest = {"packages": [{"id": "Elsa.Slack", "frameworks": ["net9.0"]},
-                                 {"id": "Elsa", "frameworks": ["net9.0", "net10.0"]}]}
-        self.assertEqual(frameworks.manifest_frameworks(manifest), ("net9.0", "net10.0"))
-        with self.assertRaises(ValueError):
-            frameworks.manifest_frameworks({"packages": [{"id": "Elsa.Slack", "frameworks": ["net9.0"]}]})
+    def test_manifest_frameworks_come_from_the_props_at_the_source_commit_not_the_elsa_row(self):
+        manifest = {"source_commit": "a" * 40, "packages": [{"id": "Elsa", "frameworks": ["net9.0"]}]}
+        with patch.object(frameworks, "source_frameworks_at", return_value=NET9_10) as at:
+            # The Elsa row is checked against the props default like any other row, so it cannot narrow it.
+            with self.assertRaisesRegex(ValueError, r"Package Elsa targets \['net9.0'\]"):
+                frameworks.manifest_frameworks(manifest)
+            manifest["packages"][0]["frameworks"] = list(NET9_10)
+            self.assertEqual(frameworks.manifest_frameworks(manifest), NET9_10)
+            at.assert_called_with("a" * 40)
+
+    def test_source_frameworks_at_reads_the_props_of_a_real_commit(self):
+        head = subprocess.check_output(["git", "-C", str(REPOSITORY), "rev-parse", "HEAD"], text=True).strip()
+        self.assertEqual(frameworks.source_frameworks_at(head), frameworks.source_frameworks(REPOSITORY))
+        for commit in ("", "HEAD", "0" * 40):
+            with self.assertRaises(ValueError):
+                frameworks.source_frameworks_at(commit)
+
+    def test_a_package_that_differs_from_the_product_default_defines_its_own_expectation(self):
+        # Flipped: a package that differs from the product default does NOT define its own expectation.
+        manifest = {"source_commit": "a" * 40,
+                    "packages": [{"id": "Elsa", "frameworks": ["net9.0", "net10.0"]},
+                                 {"id": "Elsa.Slack", "frameworks": ["net9.0"]}]}
+        with patch.object(frameworks, "source_frameworks_at", return_value=NET9_10):
+            with self.assertRaisesRegex(ValueError, "Elsa.Slack .*expected set is \\['net9.0', 'net10.0'\\]"):
+                frameworks.manifest_frameworks(manifest)
+            # The MySQL providers are on the reviewed list: net9.0 only passes.
+            manifest["packages"][1] = {"id": "Elsa.Persistence.EFCore.MySql", "frameworks": ["net9.0"]}
+            self.assertEqual(frameworks.manifest_frameworks(manifest), NET9_10)
 
     def test_a_narrowing_package_not_on_the_list_fails(self):
         with self.assertRaisesRegex(ValueError, r"Package Elsa.Slack targets \['net9.0'\] but the expected set is \['net9.0', 'net10.0'\]"):

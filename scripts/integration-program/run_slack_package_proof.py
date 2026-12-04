@@ -29,8 +29,18 @@ RELEASE_SOURCE_COMMITS = RELEASE_UNIT["source"]["provenance"]["source_commits"]
 CORE_SHA = RELEASE_SOURCE_COMMITS["elsa-core"]
 EXTENSIONS_SHA = RELEASE_SOURCE_COMMITS["elsa-extensions"]
 OFFICIAL_SHA256 = RELEASE_UNIT["source"]["provenance"]["released_artifact_sha256"]
+
+
+def release_frameworks(unit: dict) -> tuple[str, ...]:
+    """The frameworks the pinned release unit records for the Elsa.Slack package; an empty list fails closed."""
+    frameworks = tuple(unit.get("target_frameworks") or ())
+    if not frameworks or not all(isinstance(item, str) and item for item in frameworks):
+        raise ValueError("release-units.json records no target_frameworks for the Slack release unit")
+    return frameworks
+
+
 # The pinned release unit records the frameworks of the Elsa.Slack package it proves.
-TFMS = tuple(RELEASE_UNIT["target_frameworks"])
+TFMS = release_frameworks(RELEASE_UNIT)
 PACKAGE_ID = "Elsa.Slack"
 PROOF_VERSION = f"{RELEASE_UNIT['versioning']['local_proof_version']}.{EXTENSIONS_SHA[:7]}"
 PROJECT_RELATIVE = Path("src/modules/communication/Elsa.Slack/Elsa.Slack.csproj")

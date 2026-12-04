@@ -23,7 +23,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-from source_frameworks import allowed_guard_assets, expected_package_frameworks, source_frameworks
+from source_frameworks import expected_package_frameworks, manifest_frameworks, source_frameworks
 
 CORE_URL = "https://github.com/elsa-workflows/elsa-core"
 RAW_URL = "https://raw.githubusercontent.com/elsa-workflows/elsa-core/"
@@ -560,6 +560,7 @@ def verify_metadata(data: ET.Element, row: dict, manifest: dict, *, symbols: boo
 def verify_artifacts(artifacts: Path, manifest: dict, *, require_sdk_metadata: bool = False) -> dict:
     """Fresh runs require SDK asset/reference evidence; immutable legacy replay cannot invent it."""
     require(artifacts.is_dir() and not artifacts.is_symlink(), "Artifact directory is missing or symlinked")
+    product_frameworks = manifest_frameworks(manifest)
     expected = {row[key] for row in manifest["packages"] for key in ("nupkg", "snupkg") if row[key]}
     actual = {path.name for path in artifacts.iterdir()}
     require(actual == expected, f"Artifact inventory mismatch; missing={sorted(expected-actual)}, unexpected={sorted(actual-expected)}")
@@ -586,6 +587,8 @@ def verify_artifacts(artifacts: Path, manifest: dict, *, require_sdk_metadata: b
             require(hashlib.sha256(archive.read(icon)).hexdigest() == manifest["icon_sha256"],
                     f"Package icon differs from canonical Core icon: {row['id']}")
             row["assemblies"] = []
+            # lib/<tfm> coverage is owed for the product set (or the row's reviewed exception), not the row's own list.
+            expected_package_frameworks(row["id"], list(row["framework_properties"]), product_frameworks)
             for framework, properties in row["framework_properties"].items():
                 if not properties["include_build_output"]:
                     continue

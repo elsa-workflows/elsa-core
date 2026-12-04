@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 import prove_consolidated_packages as proof
+import source_frameworks
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMIT = "a" * 40
@@ -17,6 +18,10 @@ VERSION = "3.10.0-proof.1.1"
 
 class PackageProofTests(unittest.TestCase):
     def setUp(self):
+        # Product default for the synthetic source commit; real runs read it from the props at that commit.
+        patcher = patch.object(source_frameworks, "source_frameworks_at", return_value=("net8.0",))
+        self.source_frameworks_at = patcher.start()
+        self.addCleanup(patcher.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
@@ -54,6 +59,16 @@ class PackageProofTests(unittest.TestCase):
                 archive.writestr("Example.nuspec", ET.tostring(document))
                 for path, value in entries.items():
                     archive.writestr(path, value)
+
+    def test_lib_coverage_is_owed_for_the_product_set_not_the_row(self):
+        # A row that narrowed below the product set cannot lower its own lib/<tfm> expectation.
+        self.artifacts()
+        self.source_frameworks_at.return_value = ("net8.0", "net9.0")
+        with self.assertRaisesRegex(ValueError, "Elsa.Example targets \\['net8.0'\\] but the expected set is"):
+            proof.verify_artifacts(self.directory, self.manifest)
+        self.manifest["packages"][0]["frameworks"] = ["net8.0", "net9.0"]  # row agrees, framework_properties still narrow
+        with self.assertRaisesRegex(ValueError, "expected set"):
+            proof.verify_artifacts(self.directory, self.manifest)
 
     def test_complete_inventory_hashes_assets_and_symbols(self):
         self.artifacts()
