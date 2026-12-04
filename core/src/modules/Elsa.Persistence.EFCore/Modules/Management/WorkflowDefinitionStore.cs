@@ -170,7 +170,7 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         var versions = dbContext.WorkflowDefinitions.Where(version => version.DefinitionId == definition.DefinitionId &&
             (version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished)));
-        versions = WherePublicationTenant(versions, dbContext.TenantId.NormalizeTenantId(), SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition)));
+        versions = versions.WherePublicationTenant(dbContext.TenantId.NormalizeTenantId(), SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition)));
         var current = await versions.AsTracking().ToListAsync(cancellationToken);
         if (current.Count == 0 || await versions.WhereTenantCanWrite(dbContext).CountAsync(cancellationToken) != current.Count)
             return false;
@@ -346,24 +346,6 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
 
         await transaction.CommitAsync(cancellationToken);
         return WorkflowDefinitionUpdateResult.Updated(next);
-    }
-
-    /// <summary>
-    /// Same rule as <see cref="TenantVisibility.IsPublicationTenant"/>, written so EF can translate it.
-    /// A shared-write grant retires only "*" versions. Otherwise only the ambient tenant's own rows are retired.
-    /// </summary>
-    private static IQueryable<WorkflowDefinition> WherePublicationTenant(IQueryable<WorkflowDefinition> versions, string ambientTenantId, bool sharedWrite)
-    {
-        if (sharedWrite)
-            return versions.Where(version => version.TenantId == Tenant.AgnosticTenantId);
-
-        if (ambientTenantId == Tenant.AgnosticTenantId)
-            return versions.Where(version => false);
-
-        if (ambientTenantId == Tenant.DefaultTenantId)
-            return versions.Where(version => version.TenantId == Tenant.DefaultTenantId || version.TenantId == null);
-
-        return versions.Where(version => version.TenantId == ambientTenantId);
     }
 
     /// <summary>

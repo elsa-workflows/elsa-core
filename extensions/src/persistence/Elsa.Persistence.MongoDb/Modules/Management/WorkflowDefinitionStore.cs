@@ -281,7 +281,7 @@ public class MongoWorkflowDefinitionStore(MongoDbStore<WorkflowDefinition> mongo
                 current.Version != definition.Version || current.TenantId != definition.TenantId || !matchesExpected([current]))
                 return false;
 
-            var filter = mongoDbStore.ApplyTenantScope(CreateExactSnapshotFilter(snapshot));
+            var filter = ForPublicationWrite(CreateExactSnapshotFilter(snapshot));
             var result = await collection.ReplaceOneAsync(filter, definition, replaceOptions, cancellationToken);
             return result.MatchedCount == 1;
         }
@@ -357,7 +357,12 @@ public class MongoWorkflowDefinitionStore(MongoDbStore<WorkflowDefinition> mongo
             versions.Where(version => TenantVisibility.IsPublicationTenant(version.TenantId, ambientTenantId, sharedWrite)).ToList();
 
         FilterDefinition<WorkflowDefinition> ForWrite(string id) =>
-            mongoDbStore.ApplyTenantScope(Builders<WorkflowDefinition>.Filter.Eq(version => version.Id, id));
+            ForPublicationWrite(Builders<WorkflowDefinition>.Filter.Eq(version => version.Id, id));
+
+        FilterDefinition<WorkflowDefinition> ForPublicationWrite(FilterDefinition<WorkflowDefinition> filter) =>
+            sharedWrite
+                ? filter & Builders<WorkflowDefinition>.Filter.Eq(version => version.TenantId, Tenant.AgnosticTenantId)
+                : mongoDbStore.ApplyTenantScope(filter);
     }
 
     /// <inheritdoc />

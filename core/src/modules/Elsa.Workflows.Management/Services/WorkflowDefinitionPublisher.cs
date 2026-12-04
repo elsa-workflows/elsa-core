@@ -26,7 +26,7 @@ public class WorkflowDefinitionPublisher(
     IMediator mediator,
     ISystemClock systemClock,
     IOptions<ManagementOptions> options,
-    ITenantAccessor? tenantAccessor = null)
+    ITenantAccessor tenantAccessor)
     : IWorkflowDefinitionPublisher
 {
     /// <inheritdoc />
@@ -75,7 +75,7 @@ public class WorkflowDefinitionPublisher(
         // The caller's set is the ambient view, which includes shared versions. Compare and retract only the
         // tenant this publish owns, so a tenant override does not unpublish the "*" definition.
         var publicationVersions = expectedVersions.Where(IsPublicationTenant).ToArray();
-        if (publicationVersions.Length == 0 || string.IsNullOrWhiteSpace(definition.Id) || string.IsNullOrWhiteSpace(definition.DefinitionId) || definition.Version <= 0)
+        if (publicationVersions.Length == 0 || string.IsNullOrWhiteSpace(definition.Id) || string.IsNullOrWhiteSpace(definition.DefinitionId) || definition.Version <= 0 || !CanPublish(definition))
             throw new WorkflowDefinitionEditConflictException();
 
         var expected = publicationVersions.ToDictionary(version => version.Id, version => activitySerializer.Serialize(version), StringComparer.Ordinal);
@@ -158,8 +158,14 @@ public class WorkflowDefinitionPublisher(
     /// <inheritdoc />
     public async Task<PublishWorkflowDefinitionResult> PublishAsync(string definitionId, CancellationToken cancellationToken = default)
     {
-        var filter = WorkflowDefinitionHandle.ByDefinitionId(definitionId, VersionOptions.Latest).ToFilter();
-        var definition = await workflowDefinitionStore.FindAsync(filter, cancellationToken);
+        // Latest is per tenant, and the ambient view also includes a shared latest row. Prefer the row this
+        // publish is allowed to write. A shared row must not be selected for a tenant-scoped publish by id:
+        // resetting the tenant's own version and then failing to save "*" would leave that version retracted.
+        var definition = (await workflowDefinitionStore.FindManyAsync(new WorkflowDefinitionFilter
+        {
+            DefinitionId = definitionId,
+            VersionOptions = VersionOptions.Latest
+        }, cancellationToken)).FirstOrDefault(IsPublicationTenant);
 
         if (definition == null)
             return new(false, new List<WorkflowValidationError>
@@ -177,6 +183,12 @@ public class WorkflowDefinitionPublisher(
 
         if (options.Value.FailOnValidationErrors && validationErrors.Any(error => !error.IsWarning))
             return new(false, validationErrors, new([]));
+
+        // Ambient "*" without a shared-write grant matches no rows to retire, but saving the new version
+        // would still mark it published and leave the previous "*" version published too. The compare-and-swap
+        // overload rejects that; this path does too.
+        if (!CanPublish(definition))
+            throw new WorkflowDefinitionEditConflictException();
 
         await mediator.SendAsync(new WorkflowDefinitionPublishing(definition), cancellationToken);
         var definitionId = definition.DefinitionId;
@@ -403,9 +415,17 @@ public class WorkflowDefinitionPublisher(
     }
 
     private bool IsPublicationTenant(WorkflowDefinition version) =>
-        TenantVisibility.IsPublicationTenant(version.TenantId, AmbientTenantId, SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition)));
+        TenantVisibility.IsPublicationTenant(version.TenantId, AmbientTenantId, SharedWriteGranted);
 
-    private string AmbientTenantId => (tenantAccessor?.TenantId).NormalizeTenantId();
+    private bool CanPublish(WorkflowDefinition definition)
+    {
+        var tenantId = string.IsNullOrEmpty(definition.TenantId) ? AmbientTenantId : definition.TenantId;
+        return TenantVisibility.IsPublicationTenant(tenantId, AmbientTenantId, SharedWriteGranted);
+    }
+
+    private bool SharedWriteGranted => SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition));
+
+    private string AmbientTenantId => tenantAccessor.TenantId;
 
     private async Task<List<WorkflowValidationError>> ValidateForPublicationAsync(WorkflowDefinition definition, CancellationToken cancellationToken)
     {
