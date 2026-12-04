@@ -4,7 +4,8 @@ Throwaway evaluation of Rebus and Wolverine as MassTransit replacements for Elsa
 distributed dispatch over RabbitMQ. Branch only; not packable; `net10.0`.
 
 **Branch:** `engineer/spike-dispatch-rebus-wolverine`  
-**Head:** `2339ca403644f09a82e7761397f296a8e3b9d85a`
+**Evaluated at:** `19487b13a8d42ff617f23bcb6f4542e3963d7b69`  
+**Decision (2026-12-04):** Rebus chosen to replace MassTransit for distributed dispatch. This branch is kept as reference and is not merged; the production adapter is a separate PR on main.
 
 Delivery is **at-least-once**. The bus does not collapse duplicates. Elsa
 instance/bookmark idempotency owns that. Cases 1, 2 and 4 assert the handler runs
@@ -33,12 +34,14 @@ lands on the named error queue — pass on both.
 
 ## Adapter size
 
-LOC is C# in the adapter project, excluding tests.
+LOC is raw line count of C# in the adapter project, excluding tests and `obj/`:
+`find <dir> -name '*.cs' -not -path '*/obj/*' | xargs cat | wc -l`.
+Public types counted with `grep -E '^\s*public (sealed |static |abstract |partial |record |readonly )*(class|record|interface|struct|enum) '`.
 
 | Adapter | LOC | Public types (spike, not a 3.x API) |
 | --- | --- | --- |
-| Rebus | 625 | Feature, options, header names, bus key, module extension, 5 dispatcher/publisher types, notification handler, tenant scope, unknown-tenant exception + fail-fast checker, 7 Elsa-named messages, 7 handlers, ambient broadcast flag |
-| Wolverine | 513 | Feature, options, header names, module extension, 5 dispatcher/publisher types, notification handler, tenant scope, unknown-tenant exception, 7 Elsa-named messages, 7 handlers |
+| Rebus | 587 | 29: Feature, options, header names, bus key, module extension, 5 dispatcher/publisher types, notification handler, tenant scope, unknown-tenant exception + fail-fast checker, 7 Elsa-named messages, 7 handlers, ambient broadcast flag |
+| Wolverine | 475 | 27: Feature, options, header names, module extension, 5 dispatcher/publisher types, notification handler, tenant scope, unknown-tenant exception, 7 Elsa-named messages, 7 handlers |
 
 ## Codegen and scanning
 
@@ -77,12 +80,15 @@ lifecycle hook for the same reason.
 - Default in-mem `IErrorTracker` is per bus instance. Competing consumers on two
   nodes over-retry (this run: 5 deliveries with `maxDeliveryAttempts: 3`). The
   spike uses a process-wide tracker so the in-process two-node tests see exactly
-  `RetryCount+1`. Real multi-machine deployments need a shared tracker or will
-  exceed the configured attempt count.
-- Tenant restore must `PushContext` on the handler's `ExecutionContext`. Awaiting
-  `ITenantFinder` inside the same method that pushes the tenant, with
-  `ConfigureAwait(true)` on the pipeline step, resumed on a context that never
-  received the tenant.
+  `RetryCount+1`. That tracker is only valid within one process; across machines
+  the effective bound is up to `RetryCount × nodes`. The production adapter should
+  rely on broker-side limits (RabbitMQ quorum `x-delivery-limit`, ASB
+  `MaxDeliveryCount`) instead of an Elsa tracker, or document that bound.
+- Tenant restore must `PushContext` on the handler's `ExecutionContext`. The
+  pipeline step resolves the tenant (`ConfigureAwait(false)`), pushes it, then
+  awaits `next()` in the same method so the handler inherits it. Pushing from a
+  separate awaited helper left the handler on a context that never received the
+  tenant.
 
 **Wolverine**
 
@@ -125,9 +131,9 @@ smaller in adapter LOC and has a first-class `Envelope.TenantId`, but the librar
 shape fights Elsa's per-shell composition: runtime compilation, identifier-safe
 generated namespaces, and a broker-global default DLQ.
 
-Keep MassTransit until a follow-up feature chooses Rebus and adds the shell
-lifecycle hook plus a distributed Rebus error tracker (or accepts over-retry
-across nodes).
+Follow-up (decided 2026-12-04): a Rebus adapter on main for 3.12 (RabbitMQ and
+Azure Service Bus), after the shell lifecycle hook lands, with broker-side retry
+limits. MassTransit 8 stays supported for the rest of Elsa 3.
 
 ## Unverified
 
