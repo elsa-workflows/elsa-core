@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    Packed into each Elsa MySQL EF Core provider as buildTransitive/net10.0/<PackageId>.targets.
+
+    The providers are built on Pomelo.EntityFrameworkCore.MySql, which has no EF Core 10 build yet, so the
+    packages ship lib/net9.0 only. NuGet would quietly hand that net9.0 assembly to a net10.0 app, which then
+    fails at runtime against EF Core 10. NuGet imports this file only for net10.0-or-later consumers (the
+    nearest compatible buildTransitive folder), so it turns that runtime failure into a clear build error.
+    A net9.0 consumer never imports it.
+
+    Remove this guard, and the net9.0-only TargetFrameworks pins in the MySQL provider projects, once Pomelo
+    ships EF Core 10 support.
+  -->
+  <Target Name="ElsaMySqlRequiresNet9" BeforeTargets="PrepareForBuild">
+    <Error Text="Elsa MySQL providers require net9 until Pomelo ships EF Core 10 support." />
+  </Target>
+</Project>

@@ -1,5 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+    <PropertyGroup>
+        <!-- The MySQL provider ships net9.0 only (Pomelo has no EF Core 10 build yet); this net10.0 test pins EF Core 10. -->
+        <NoWarn>$(NoWarn);NU1608</NoWarn>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    </ItemGroup>
+
     <ItemGroup>
       <ProjectReference Include="../../../../src/scheduling/Elsa.Scheduling.Quartz/Elsa.Scheduling.Quartz.csproj" />
       <ProjectReference Include="../../../../src/scheduling/Elsa.Scheduling.Quartz.EFCore.MySql/Elsa.Scheduling.Quartz.EFCore.MySql.csproj" />
