@@ -8,7 +8,8 @@
     nearest compatible buildTransitive folder), so it turns that runtime failure into a clear build error.
     A net9.0 consumer never imports it.
 
-    Remove this guard, and the net9.0-only TargetFrameworks pins in the MySQL provider projects, once Pomelo
+    Remove this guard, the net9.0-only TargetFrameworks pins in the MySQL provider projects, and their
+    entries in scripts/integration-program/source_frameworks.py (FRAMEWORK_EXCEPTIONS) once Pomelo
     ships EF Core 10 support.
   -->
   <Target Name="ElsaMySqlRequiresNet9" BeforeTargets="PrepareForBuild">

@@ -15,7 +15,8 @@ repository root:
 
     python3 scripts/mysql-net10-guard/prove_mysql_net10_guard.py
 
-Delete this script together with the guard once Pomelo ships EF Core 10 support.
+Delete this script together with the guard and the source_frameworks.FRAMEWORK_EXCEPTIONS entries once Pomelo
+ships EF Core 10 support.
 """
 
 from __future__ import annotations
@@ -32,15 +33,12 @@ from pathlib import Path
 GUARD_MESSAGE = "Elsa MySQL providers require net9 until Pomelo ships EF Core 10 support."
 ROOT = Path(__file__).resolve().parents[2]
 CONSUMED = ROOT / "core/src/modules/Elsa.Persistence.EFCore.MySql/Elsa.Persistence.EFCore.MySql.csproj"
-MYSQL_PROVIDERS = [
-    CONSUMED,
-    ROOT / "core/src/modules/Elsa.AI.Persistence.EFCore.MySql/Elsa.AI.Persistence.EFCore.MySql.csproj",
-    ROOT / "core/src/modules/Elsa.ExternalAuthentication.Persistence.EFCore.MySql/Elsa.ExternalAuthentication.Persistence.EFCore.MySql.csproj",
-    ROOT / "core/src/modules/Elsa.Secrets.Persistence.EFCore.MySql/Elsa.Secrets.Persistence.EFCore.MySql.csproj",
-    ROOT / "core/src/modules/Elsa.UserTasks.Persistence.EFCore.MySql/Elsa.UserTasks.Persistence.EFCore.MySql.csproj",
-    ROOT / "extensions/src/agents/Elsa.Agents.Persistence.EFCore.MySql/Elsa.Agents.Persistence.EFCore.MySql.csproj",
-    ROOT / "extensions/src/scheduling/Elsa.Scheduling.Quartz.EFCore.MySql/Elsa.Scheduling.Quartz.EFCore.MySql.csproj",
-]
+sys.path.insert(0, str(ROOT / "scripts/integration-program"))
+from source_frameworks import FRAMEWORK_EXCEPTIONS  # noqa: E402
+
+# The one reviewed list: source_frameworks.FRAMEWORK_EXCEPTIONS for net9;net10. Delete both together.
+MYSQL_PACKAGE_IDS = sorted(FRAMEWORK_EXCEPTIONS[frozenset({"net9.0", "net10.0"})])
+MYSQL_PROVIDERS = [next(ROOT.glob(f"*/src/**/{package}/{package}.csproj")) for package in MYSQL_PACKAGE_IDS]
 
 
 def run(command: list[str], cwd: Path = ROOT, check: bool = True) -> subprocess.CompletedProcess[str]:
