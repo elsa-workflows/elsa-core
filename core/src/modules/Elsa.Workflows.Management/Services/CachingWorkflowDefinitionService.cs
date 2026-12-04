@@ -78,11 +78,10 @@ public class CachingWorkflowDefinitionService(
     /// <inheritdoc />
     public async Task<WorkflowGraph?> FindWorkflowGraphAsync(string definitionVersionId, CancellationToken cancellationToken = default)
     {
-        var cacheKey = cacheManager.CreateWorkflowVersionCacheKey(definitionVersionId);
-        var (graph, _) = await FindFromCacheAsync(cacheKey,
-            () => decoratedService.FindWorkflowGraphAsync(definitionVersionId, cancellationToken),
-            x => x.Workflow.Identity.DefinitionId);
-        return graph;
+        // The version-id definition lookup re-reads the row. Materialize once under the shared per-version-id key,
+        // instead of sending FindWorkflowGraphAsync (store read plus materialization) through that re-read.
+        var (definition, changeToken) = await FindCachedDefinitionAsync(definitionVersionId, cancellationToken);
+        return await FindWorkflowGraphForDefinitionAsync(definition, changeToken, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -221,9 +220,10 @@ public class CachingWorkflowDefinitionService(
                 return obj;
             }
 
-            // Version-id and filter lookups only know the id now. GetToken returns a new token when
-            // the previous one was triggered during the read, so re-read and cache the later snapshot
-            // only while that token is still the current one.
+            // Version-id and filter lookups learn the definition id from the row, so the token can only be
+            // taken after the first read. The second read is deliberate: a signal during the first read
+            // replaces the token, and the later row is what shows that. It repeats a definition read, not
+            // graph materialization.
             var changeTokenKey = cacheManager.CreateWorkflowDefinitionChangeTokenKey(getChangeTokenKeyFunc(obj));
             var changeToken = cache.GetToken(changeTokenKey);
             var confirmed = await getObjectFunc();

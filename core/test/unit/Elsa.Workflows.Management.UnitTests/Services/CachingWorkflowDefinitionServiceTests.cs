@@ -154,12 +154,14 @@ public class CachingWorkflowDefinitionServiceTests
     public async Task FindWorkflowGraphAsync_ByDefinitionVersionId_CreatesCacheKey()
     {
         // Arrange
+        var definition = TestHelpers.CreateWorkflowDefinition("def-1", DefaultMaterializerName);
+        definition.Id = "version-id-1";
         var (_, workflowGraph) = CreateWorkflowAndGraph("def-1");
-        var cacheKey = "cache-key-graph-version";
 
-        _cacheManager.CreateWorkflowVersionCacheKey("version-id-1").Returns(cacheKey);
-        _decoratedService.FindWorkflowGraphAsync("version-id-1", Arg.Any<CancellationToken>()).Returns(workflowGraph);
-
+        _cacheManager.CreateWorkflowDefinitionVersionCacheKey("version-id-1").Returns("cache-key-def");
+        _cacheManager.CreateWorkflowVersionCacheKey("version-id-1").Returns("cache-key-graph-version");
+        _decoratedService.FindWorkflowDefinitionAsync("version-id-1", Arg.Any<CancellationToken>()).Returns(definition);
+        SetupDefinitionAndGraphMaterialization(definition, workflowGraph);
         var service = CreateService();
 
         // Act
@@ -168,6 +170,29 @@ public class CachingWorkflowDefinitionServiceTests
         // Assert
         Assert.Same(workflowGraph, result);
         _cacheManager.Received(1).CreateWorkflowVersionCacheKey("version-id-1");
+    }
+
+    [Fact]
+    public async Task FindWorkflowGraphAsync_ByDefinitionVersionId_OnCacheMiss_MaterializesOnce()
+    {
+        // Arrange
+        var definition = TestHelpers.CreateWorkflowDefinition(DefaultDefinitionId, DefaultMaterializerName);
+        definition.Id = DefaultVersionId;
+        var (_, workflowGraph) = CreateWorkflowAndGraph(DefaultDefinitionId);
+
+        _cacheManager.CreateWorkflowDefinitionVersionCacheKey(DefaultVersionId).Returns("cache-key-def");
+        _cacheManager.CreateWorkflowVersionCacheKey(DefaultVersionId).Returns("cache-key-graph");
+        _decoratedService.FindWorkflowDefinitionAsync(DefaultVersionId, Arg.Any<CancellationToken>()).Returns(definition);
+        SetupDefinitionAndGraphMaterialization(definition, workflowGraph);
+        var service = CreateService();
+
+        // Act
+        var result = await service.FindWorkflowGraphAsync(DefaultVersionId);
+
+        // Assert
+        Assert.Same(workflowGraph, result);
+        await _decoratedService.Received(1).MaterializeWorkflowAsync(definition, Arg.Any<CancellationToken>());
+        await _decoratedService.DidNotReceive().FindWorkflowGraphAsync(DefaultVersionId, Arg.Any<CancellationToken>());
     }
 
     [Fact]
