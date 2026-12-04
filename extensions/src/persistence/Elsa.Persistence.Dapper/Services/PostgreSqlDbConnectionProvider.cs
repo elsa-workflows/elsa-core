@@ -1,4 +1,5 @@
 using System.Data;
+using Dapper;
 using Elsa.Persistence.Dapper.Contracts;
 using Elsa.Persistence.Dapper.Dialects;
 using Elsa.Persistence.Dapper.TypeHandlers;
@@ -15,12 +16,10 @@ public class PostgreSqlDbConnectionProvider : IDbConnectionProvider
 {
     private readonly string _connectionString = "";
 
-    static PostgreSqlDbConnectionProvider() => RegisterTypeHandlers();
-
-    /// <summary>
-    /// Registers the shared Dapper <see cref="DateTimeOffset"/> handler used by every provider.
-    /// </summary>
-    internal static void RegisterTypeHandlers() => DateTimeOffsetHandler.Register();
+    static PostgreSqlDbConnectionProvider()
+    {
+        SqlMapper.AddTypeHandler(new DateTimeOffsetHandler());
+    }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PostgreSqlDbConnectionProvider"/> class.
