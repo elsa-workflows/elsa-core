@@ -98,6 +98,49 @@ public class IdentityBootstrapDiagnosticTests
     }
 
     [Fact]
+    public async Task ReportsWhenOnlyALaterDuplicateCanSignIn()
+    {
+        // ConfigurationBasedUserProvider returns the first entry for a name. A later duplicate with
+        // credentials is never used for login, so it must not suppress the empty-store error.
+        var later = SignInUser();
+        later.Id = "2";
+        var logger = await StartAsync(configuredUsers:
+        [
+            new() { Id = "1", Name = "admin" },
+            later
+        ]);
+
+        Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task StaysQuietWhenTheFirstOfADuplicateNameCanSignIn()
+    {
+        var logger = await StartAsync(configuredUsers:
+        [
+            SignInUser(),
+            new() { Id = "2", Name = "admin" }
+        ]);
+
+        Assert.Empty(logger.Entries);
+    }
+
+    [Fact]
+    public async Task StaysQuietWhenADifferentConfiguredNameCanSignIn()
+    {
+        var alice = SignInUser();
+        alice.Id = "2";
+        alice.Name = "alice";
+        var logger = await StartAsync(configuredUsers:
+        [
+            new() { Id = "1", Name = "admin" },
+            alice
+        ]);
+
+        Assert.Empty(logger.Entries);
+    }
+
+    [Fact]
     public async Task ReportsWhenConfigurationUsersAreNotTheActiveProvider()
     {
         // UseStoreBasedUserProvider() leaves UsersOptions populated but signs in from the store only.

@@ -20,8 +20,8 @@ namespace Elsa.Identity.HostedServices;
 /// out-of-band key. Both work in a deployed environment, and both attach an identity to whatever the caller
 /// then does. A host can also sign in without either of those and without a row in the user store, when the
 /// active <see cref="IUserProvider"/> is the one that serves them: configuration-backed users
-/// (<see cref="UsersOptions"/>, the elsa-server template's <c>Identity:Users</c>) with a name and a password
-/// hash, or an explicitly configured admin user provider (<see cref="AdminUserProviderOptions"/>, the server
+/// (<see cref="UsersOptions"/>, the elsa-server template's <c>Identity:Users</c>) with a name, a password
+/// hash and a salt, or an explicitly configured admin user provider (<see cref="AdminUserProviderOptions"/>, the server
 /// host's <c>Identity:AdminUser</c> user name and password). Options left behind after selecting the store
 /// provider do not count.
 ///
@@ -55,7 +55,7 @@ public class IdentityBootstrapDiagnostic(
 
             // These identities are not written to the store, and only the provider selected as IUserProvider
             // can sign a caller in with them. UsersOptions left populated after UseStoreBasedUserProvider,
-            // or a configuration user with no password hash, still leaves the instance unable to sign in.
+            // or a configuration user with no password hash or salt, still leaves the instance unable to sign in.
             if (HasConfigurationIdentity(services))
                 return;
 
@@ -95,7 +95,7 @@ public class IdentityBootstrapDiagnostic(
             case ConfigurationBasedUserProvider:
             {
                 var users = services.GetService<IOptions<UsersOptions>>()?.Value.Users;
-                return users?.Any(static user => CanSignInLocally(user)) == true;
+                return FirstConfiguredUserPerNameCanSignIn(users);
             }
             case AdminUserProvider:
             {
@@ -108,6 +108,16 @@ public class IdentityBootstrapDiagnostic(
                 return false;
         }
     }
+
+    /// <summary>
+    /// Login resolves a name to the first configured entry. A later duplicate that could sign in is never
+    /// reached, so it must not hide an empty store.
+    /// </summary>
+    private static bool FirstConfiguredUserPerNameCanSignIn(IEnumerable<User>? users) =>
+        users?
+            .GroupBy(static user => user.Name, StringComparer.Ordinal)
+            .Select(static group => group.First())
+            .Any(static user => CanSignInLocally(user)) == true;
 
     /// <summary>
     /// The built-in credentials validator rejects a user with no name or with a missing password hash or salt.
