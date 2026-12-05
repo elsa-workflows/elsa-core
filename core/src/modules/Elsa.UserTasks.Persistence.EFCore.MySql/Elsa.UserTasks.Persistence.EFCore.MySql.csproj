@@ -1,9 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk">
-    <PropertyGroup><TargetFrameworks>net8.0;net9.0</TargetFrameworks><Description>Provides MySQL EF Core persistence for Elsa user tasks.</Description><PackageTags>elsa module user tasks persistence efcore mysql</PackageTags></PropertyGroup>
+    <PropertyGroup>
+        <!-- Pomelo has no EF Core 10 build yet, so the MySQL providers ship net9.0 only (see build/MySqlNet10Guard.targets). -->
+        <TargetFrameworks>net9.0</TargetFrameworks>
+        <Description>Provides MySQL EF Core persistence for Elsa user tasks.</Description>
+        <PackageTags>elsa module user tasks persistence efcore mysql</PackageTags>
+    </PropertyGroup>
     <ItemGroup>
         <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
         <PackageReference Include="Pomelo.EntityFrameworkCore.MySql" />
         <ProjectReference Include="..\Elsa.Persistence.EFCore.MySql\Elsa.Persistence.EFCore.MySql.csproj" />
         <ProjectReference Include="..\Elsa.UserTasks.Persistence.EFCore\Elsa.UserTasks.Persistence.EFCore.csproj" />
     </ItemGroup>
+
+    <!-- net10.0 consumers get a build error instead of a net9.0 asset; see build/MySqlNet10Guard.targets. -->
+    <ItemGroup>
+        <None Include="$(MSBuildThisFileDirectory)../../../../build/MySqlNet10Guard.targets" Pack="true" PackagePath="buildTransitive/net10.0/$(MSBuildProjectName).targets" Visible="false" />
+    </ItemGroup>
+
 </Project>

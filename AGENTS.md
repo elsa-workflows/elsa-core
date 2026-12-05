@@ -47,7 +47,7 @@ Prefer targeted `dotnet test <project>` commands while iterating, then run a bro
 ## Code Style
 
 - C# uses `LangVersion` `latest`, nullable reference types, and implicit usings from `Directory.Build.props`.
-- Product source libraries target `net8.0`, `net9.0`, and `net10.0` through their product `src/Directory.Build.props`; hosts and tests may select a specific framework.
+- Product source libraries target `net9.0` and `net10.0` through their product `src/Directory.Build.props`; hosts and tests may select a specific framework. The MySQL EF Core providers target `net9.0` only until Pomelo ships EF Core 10 support (see `build/MySqlNet10Guard.targets`).
 - Follow `.editorconfig`: 4-space indentation for C#, file-scoped namespaces, braces required, `var` preferred, usings outside namespaces, and sorted system directives.
 - Prefer clear domain names over abbreviations. Keep types small and responsibilities explicit.
 - Avoid suppressing warnings unless compatibility or framework constraints make the warning unavoidable; explain the reason near the suppression.
