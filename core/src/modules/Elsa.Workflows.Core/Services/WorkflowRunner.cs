@@ -178,9 +178,9 @@ public class WorkflowRunner(
             triggerActivityId,
             cancellationToken);
         // A new instance belongs to the tenant that creates it; a resumed instance keeps the tenant stored with it.
-        workflowExecutionContext.TenantId = options?.TenantId;
-        if (workflowExecutionContext.TenantId == null && options?.RequireNewInstance == true)
-            workflowExecutionContext.TenantId = tenantAccessor?.TenantId;
+        workflowExecutionContext.TenantId = options?.RequireNewInstance == true
+            ? tenantAccessor?.TenantId
+            : options?.TenantId;
 
         var bookmarkId = options?.BookmarkId;
         var activityHandle = options?.ActivityHandle;
