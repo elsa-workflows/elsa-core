@@ -25,7 +25,7 @@ def inspected_resources(package_path):
         environment = dict(os.environ, DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1",
                            DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
         completed = subprocess.run(
-            ["dotnet", "run", "--file", str(inspector), "--nologo", "--", str(package), str(output)],
+            ["dotnet", "run", "--file", str(inspector), "--", str(package), str(output)],
             cwd=inspector.parent, capture_output=True, text=True, env=environment)
         def snippet(data):
             return (data or "")[:300]
