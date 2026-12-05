@@ -31,12 +31,11 @@ namespace Elsa.ServiceBus.MassTransit.ShellFeatures.Handlers;
 /// are still available.
 /// </para>
 /// <para>
-/// After the workflow drain has called <c>IQuiescenceSignal.BeginDrainAsync</c>, MassTransit consumers keep
-/// receiving until this terminator stops the bus. They are not an <c>IIngressSource</c> and do not consult
-/// <c>IsAcceptingNewWork</c>. <c>DispatchWorkflowRequestConsumer</c> (and the stimulus / message consumers)
-/// await the workflow cycle inside <c>Consume</c>, so the message is not acked until that work finishes.
-/// #9391 will pause or stop the receive endpoints at drain start so new consumes stop while publish stays up
-/// until this terminator.
+/// After the workflow drain has called <c>IQuiescenceSignal.BeginDrainAsync</c>, the drain orchestrator pauses
+/// <c>IIngressSource</c> implementations before waiting for in-flight cycles. MassTransit consumers do not consult
+/// <c>IsAcceptingNewWork</c>, so <c>MassTransitReceiveEndpointIngressSource</c> stops the receive endpoints at that
+/// point and no new messages are consumed. In-flight consumes still finish inside <c>Consume</c> (the message is
+/// not acked until that work finishes). The bus stays up for publishes until this terminator stops it.
 /// </para>
 /// </remarks>
 [LifecycleOrder(LifecyclePhase.Start, 100)]
