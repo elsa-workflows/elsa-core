@@ -101,6 +101,7 @@
       "extensions/src/servicebus/Elsa.ServiceBus.MassTransit.AzureServiceBus/Elsa.ServiceBus.MassTransit.AzureServiceBus.csproj",
       "extensions/src/servicebus/Elsa.ServiceBus.MassTransit.RabbitMq/Elsa.ServiceBus.MassTransit.RabbitMq.csproj",
       "extensions/src/servicebus/Elsa.ServiceBus.MassTransit/Elsa.ServiceBus.MassTransit.csproj",
+      "extensions/src/servicebus/Elsa.ServiceBus.Rebus/Elsa.ServiceBus.Rebus.csproj",
       "extensions/test/modules/actors/Elsa.Actors.ProtoActor.UnitTests/Elsa.Actors.ProtoActor.UnitTests.csproj",
       "extensions/test/modules/caching/Elsa.Caching.Distributed.ProtoActor.IntegrationTests/Elsa.Caching.Distributed.ProtoActor.IntegrationTests.csproj",
       "extensions/test/modules/mqtt/Elsa.Mqtt.UnitTests/Elsa.Mqtt.UnitTests.csproj",
@@ -110,6 +111,7 @@
       "extensions/test/modules/scheduling/Elsa.Scheduling.Quartz.UnitTests/Elsa.Scheduling.Quartz.UnitTests.csproj",
       "extensions/test/modules/servicebus/Elsa.ServiceBus.AzureServiceBus.ComponentTests/Elsa.ServiceBus.AzureServiceBus.ComponentTests.csproj",
       "extensions/test/modules/servicebus/Elsa.ServiceBus.MassTransit.UnitTests/Elsa.ServiceBus.MassTransit.UnitTests.csproj",
+      "extensions/test/modules/servicebus/Elsa.ServiceBus.Rebus.UnitTests/Elsa.ServiceBus.Rebus.UnitTests.csproj",
       "extensions/test/workbench/Elsa.TestServer.Web/Elsa.TestServer.Web.csproj"
     ]
   }

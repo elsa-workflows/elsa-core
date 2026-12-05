@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <Description>
+            Provides a Rebus shell bus with drain-aware receive pause and a terminator that stops the bus after drain.
+        </Description>
+        <PackageTags>elsa extension module service-bus rebus</PackageTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Rebus" />
+        <PackageReference Include="Rebus.ServiceProvider" />
+    </ItemGroup>
+
+    <ItemGroup Label="Elsa" Condition="'$(UseProjectReferences)' != 'true'">
+        <PackageReference Include="CShells.Abstractions" />
+        <ProjectReference Include="../../../../core/src/modules/Elsa.Hosting.Management/Elsa.Hosting.Management.csproj" />
+        <ProjectReference Include="../../../../core/src/modules/Elsa.Workflows.Runtime/Elsa.Workflows.Runtime.csproj" />
+    </ItemGroup>
+
+    <ItemGroup Label="Elsa" Condition="'$(UseProjectReferences)' == 'true'">
+        <PackageReference Include="CShells.Abstractions" />
+        <ProjectReference Include="../../../../core/src/modules/Elsa.Hosting.Management/Elsa.Hosting.Management.csproj" />
+        <ProjectReference Include="../../../../core/src/modules/Elsa.Workflows.Runtime/Elsa.Workflows.Runtime.csproj" />
+    </ItemGroup>
+
+</Project>
