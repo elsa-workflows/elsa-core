@@ -189,7 +189,7 @@ public class HttpWorkflowsMiddleware(RequestDelegate next)
         if (bookmarkPayload.RequestTimeout is { } requestTimeout && requestTimeout > TimeSpan.Zero && requestTimeout < lockTimeout)
             lockTimeout = requestTimeout;
 
-        await using var instanceLock = await lockProvider.TryAcquireLockAsync($"workflow-instance:{bookmark.WorkflowInstanceId}", lockTimeout, cancellationToken);
+        await using var instanceLock = await lockProvider.TryAcquireLockAsync(WorkflowInstanceLock.GetKey(bookmark.WorkflowInstanceId), lockTimeout, cancellationToken);
 
         // The instance is busy: another run holds the lock. The caller can try again later.
         if (instanceLock == null)

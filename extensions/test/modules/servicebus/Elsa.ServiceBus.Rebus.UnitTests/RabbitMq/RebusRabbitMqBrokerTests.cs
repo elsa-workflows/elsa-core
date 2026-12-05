@@ -4,6 +4,7 @@ using Elsa.ServiceBus.Rebus.RabbitMq.Options;
 using Elsa.ServiceBus.Rebus.Services;
 using Elsa.ServiceBus.Rebus.ShellFeatures.IngressSources;
 using Elsa.ServiceBus.Rebus.UnitTests.Broadcast;
+using Elsa.ServiceBus.Rebus.UnitTests.Dispatch;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
@@ -124,6 +125,22 @@ public sealed class RebusRabbitMqBrokerTests : IAsyncLifetime
         Assert.Equal("for-a", await shellA.NextAsync());
         // The broadcast queue is first in, first out with one worker, so a leaked broadcast of shell A would come first.
         Assert.Equal("for-b", await shellB.NextAsync());
+    }
+
+    [Fact]
+    public async Task DispatchedWorkflows_RunOnceEachThroughTheSharedWorkQueue()
+    {
+        var cluster = new DispatchCluster();
+        await using var first = await BroadcastInstance.StartAsync(null, "shell-a", cluster.Configure, o => o.UseRabbitMq(_container.GetConnectionString()));
+        await using var second = await BroadcastInstance.StartAsync(null, "shell-a", cluster.Configure, o => o.UseRabbitMq(_container.GetConnectionString()));
+
+        await RebusWorkBusDispatchTests.Dispatch(first, "instance-1");
+        await RebusWorkBusDispatchTests.Dispatch(second, "instance-2");
+
+        await cluster.Ran("instance-1").Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await cluster.Ran("instance-2").Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, cluster.Runs("instance-1"));
+        Assert.Equal(1, cluster.Runs("instance-2"));
     }
 
     private Task<BroadcastInstance> StartInstanceAsync(string shellId = "shell-a") =>

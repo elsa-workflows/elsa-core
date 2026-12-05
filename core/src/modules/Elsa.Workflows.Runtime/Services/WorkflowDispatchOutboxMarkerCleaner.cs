@@ -19,7 +19,7 @@ public class WorkflowDispatchOutboxMarkerCleaner(
     /// <inheritdoc />
     public async Task RemoveAsync(WorkflowDispatchOutboxItem item, CancellationToken cancellationToken = default)
     {
-        var lockResource = $"workflow-instance:{item.OwnerWorkflowInstanceId}";
+        var lockResource = WorkflowInstanceLock.GetKey(item.OwnerWorkflowInstanceId);
         await using var handle = await distributedLockProvider.AcquireLockAsync(lockResource, distributedLockingOptions.Value.LockAcquisitionTimeout, cancellationToken);
         var owner = await workflowInstanceStore.FindAsync(new WorkflowInstanceFilter { Id = item.OwnerWorkflowInstanceId }, cancellationToken);
 
