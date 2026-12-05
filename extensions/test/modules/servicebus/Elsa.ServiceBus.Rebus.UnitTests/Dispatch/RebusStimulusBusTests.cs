@@ -7,6 +7,7 @@ using Elsa.ServiceBus.Rebus.UnitTests.Broadcast;
 using Elsa.Workflows;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Requests;
+using Elsa.Workflows.Runtime.Responses;
 using Elsa.Workflows.Runtime.Results;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -31,6 +32,19 @@ public class RebusStimulusBusTests
         await using var scope = instance.Provider.CreateAsyncScope();
 
         Assert.IsType<RebusStimulusDispatcher>(scope.ServiceProvider.GetRequiredService<IStimulusDispatcher>());
+    }
+
+    [Fact]
+    public async Task DispatchedStimulus_ReachesTheWorkBusHandler_NotTheDefaultInProcessDispatcher()
+    {
+        var cluster = new StimulusCluster();
+        await using var instance = await BroadcastInstance.StartAsync(new InMemNetwork(), configureServices: cluster.Configure);
+
+        await Dispatch(instance, "hash-1");
+
+        await cluster.Delivered("hash-1").Task.WaitAsync(Timeout);
+        Assert.Equal(1, cluster.Deliveries("hash-1"));
+        Assert.Equal(0, cluster.InProcessDispatches);
     }
 
     [Fact]
@@ -96,17 +110,35 @@ public class RebusStimulusBusTests
             });
         }
 
+        public RecordingInProcessDispatcher InProcess { get; } = new();
+
+        public int InProcessDispatches => InProcess.Calls;
+
         public int Deliveries(string hash) => _deliveries.GetValueOrDefault(hash);
 
         public TaskCompletionSource Delivered(string hash) => _delivered.GetOrAdd(hash, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
 
         public void Configure(IServiceCollection services)
         {
-            // Stands in for the runtime's own registration, which the feature replaces.
-            services.AddScoped(_ => Substitute.For<IStimulusDispatcher>());
+            // Stands in for the runtime's BackgroundStimulusDispatcher, which the feature replaces.
+            services.AddScoped<IStimulusDispatcher>(_ => InProcess);
             services.AddSingleton(_sender);
             services.AddSingleton(_payloadSerializer);
             new RebusStimulusDispatcherFeature().ConfigureServices(services);
+        }
+    }
+
+    /// <summary>
+    /// Stands in for the runtime's default in-process dispatcher, so a dispatch that skipped the work bus can be counted.
+    /// </summary>
+    private sealed class RecordingInProcessDispatcher : IStimulusDispatcher
+    {
+        public int Calls;
+
+        public Task<DispatchStimulusResponse> SendAsync(DispatchStimulusRequest request, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref Calls);
+            return Task.FromResult(DispatchStimulusResponse.Empty);
         }
     }
 }
