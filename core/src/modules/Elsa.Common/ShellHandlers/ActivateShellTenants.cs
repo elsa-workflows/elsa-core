@@ -13,8 +13,9 @@ namespace Elsa.Common.ShellHandlers;
 /// <see cref="LifecyclePhase.Start"/>. The MassTransit bus, and later the Rebus adapter, rely on that so tenants
 /// are already active when the bus starts. Deactivation runs as an <see cref="IShellTerminator"/>, not an
 /// <see cref="IDrainHandler"/>. Drain handlers run in parallel, so tenants could be deactivated while the workflow
-/// drain and the service bus were still using them. Terminators run after every drain handler has completed, while
-/// the shell's services are still available.
+/// drain was still using them. Terminators run after every drain handler has completed, while the shell's services
+/// are still available. CShells runs terminators in mirror-reversed order (Start first, then Default), so the
+/// MassTransit bus, which stops at Start 100, stops before this Default-phase deactivation.
 /// </remarks>
 [UsedImplicitly]
 public sealed class ActivateShellTenants(ITenantService tenantService) : IShellInitializer, IShellTerminator

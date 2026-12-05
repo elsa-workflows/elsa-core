@@ -71,8 +71,9 @@ public class MassTransitFeature(ShellFeatureContext context) : IShellFeature, IP
         // Register shell lifecycle handler to start/stop the bus when shell activates/deactivates.
         // This is necessary because MassTransit's hosted service is registered in the shell's
         // service collection, but only hosted services in the root container are started by the host.
+        // The bus stops as a terminator, after drain (and any late publish) has finished.
         services.AddTransient<IShellInitializer, MassTransitShellLifecycleHandler>();
-        services.AddTransient<IDrainHandler, MassTransitShellLifecycleHandler>();
+        services.AddTransient<IShellTerminator, MassTransitShellLifecycleHandler>();
     }
 
     /// <inheritdoc />

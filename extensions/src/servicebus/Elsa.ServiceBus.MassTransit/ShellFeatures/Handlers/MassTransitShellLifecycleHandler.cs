@@ -21,12 +21,18 @@ namespace Elsa.ServiceBus.MassTransit.ShellFeatures.Handlers;
 /// <para>
 /// The bus starts in <see cref="LifecyclePhase.Start"/>, after the shell's tenants are active, so consumers never
 /// receive messages for tenants that are not active yet. The bus and Quartz are independent, so the tie and the
-/// registration order are not intentional. It stops in the drain phase, before the shell's tenants are deactivated
-/// by their terminator.
+/// registration order are not intentional.
+/// </para>
+/// <para>
+/// It stops as an <see cref="IShellTerminator"/> at the same Start 100 slot. CShells runs terminators in
+/// mirror-reversed order (Start first, then Default, descending order within a phase), so the bus stops before
+/// <c>ActivateShellTenants</c> deactivates tenants in the later Default phase. Drain handlers, including the
+/// workflow drain and any late publish, finish first; terminators run after that, while the shell's services
+/// are still available.
 /// </para>
 /// </remarks>
 [LifecycleOrder(LifecyclePhase.Start, 100)]
-public class MassTransitShellLifecycleHandler(IBus bus, ILogger<MassTransitShellLifecycleHandler> logger) : IShellInitializer, IDrainHandler
+public class MassTransitShellLifecycleHandler(IBus bus, ILogger<MassTransitShellLifecycleHandler> logger) : IShellInitializer, IShellTerminator
 {
     private readonly IBusControl _busControl = (IBusControl)bus;
 
@@ -47,7 +53,7 @@ public class MassTransitShellLifecycleHandler(IBus bus, ILogger<MassTransitShell
     }
 
     /// <inheritdoc />
-    public async Task DrainAsync(IDrainExtensionHandle extensionHandle, CancellationToken cancellationToken)
+    public async Task TerminateAsync(CancellationToken cancellationToken = default)
     {
         try
         {
