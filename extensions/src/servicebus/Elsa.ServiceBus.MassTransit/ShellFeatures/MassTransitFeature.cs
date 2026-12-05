@@ -4,7 +4,6 @@ using CShells.Features;
 using CShells.Lifecycle;
 using Elsa.ServiceBus.MassTransit.Configurators;
 using Elsa.ServiceBus.MassTransit.Contracts;
-using Elsa.Mediator.Extensions;
 using Elsa.ServiceBus.MassTransit.Extensions;
 using Elsa.ServiceBus.MassTransit.Formatters;
 using Elsa.ServiceBus.MassTransit.Options;
@@ -79,12 +78,11 @@ public class MassTransitFeature(ShellFeatureContext context) : IShellFeature, IP
         services.AddTransient<IShellTerminator, MassTransitShellLifecycleHandler>();
 
         // Pause receive endpoints at drain start so no new messages are consumed, while the bus
-        // stays up for publishes until the terminator stops it. Same instance is registered through
-        // MassTransit's AddReceiveEndpointObserver so it is connected at bus create (GetServices).
+        // stays up for publishes until the terminator stops it. Same instance is registered as
+        // IReceiveEndpointObserver; MassTransit 8.5.7 connects those at bus create via GetServices.
         services.AddSingleton<MassTransitReceiveEndpointIngressSource>();
         services.AddSingleton<IIngressSource>(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
-        services.AddReceiveEndpointObserver(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
-        services.AddNotificationHandler<MassTransitReceiveEndpointAdminPauseHandler>();
+        services.AddSingleton<IReceiveEndpointObserver>(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
     }
 
     /// <inheritdoc />

@@ -19,16 +19,20 @@ namespace Elsa.ServiceBus.MassTransit.ShellFeatures.IngressSources;
 /// each endpoint.
 /// </para>
 /// <para>
-/// <see cref="IReceiveEndpoint.Stop"/> waits for in-flight consumers to finish inside <c>Consume</c> before completing.
-/// New messages remain on the broker for redelivery. Failures are logged and do not throw, so drain can continue.
-/// An endpoint that becomes ready while this source is already paused is stopped immediately from <see cref="Ready"/>.
+/// <see cref="IReceiveEndpoint.Stop"/> is allowed to wait for in-flight <c>Consume</c> work up to the remaining drain
+/// budget. New messages remain on the broker for redelivery. Pause failures and cancellation are logged and then
+/// rethrown so the drain orchestrator can record <c>PauseFailed</c> instead of <c>Paused</c>. An endpoint that becomes
+/// ready while this source is already pausing, paused, or pause-failed is stopped immediately from <see cref="Ready"/>.
+/// Every connected endpoint is stopped, including the bus/response endpoint; request/response during drain is unsupported.
+/// Administrative pause is not wired: only drain calls <see cref="PauseAsync"/>.
 /// </para>
 /// <para>
 /// <see cref="PauseTimeout"/> is a large positive value, not <see cref="TimeSpan.Zero"/>. The drain orchestrator treats
-/// zero (or negative) as "defer to <c>GracefulShutdownOptions.IngressPauseTimeout</c>" — default 5 seconds — and never
-/// as "no limit" or "don't wait" (DrainOrchestrator.cs:235-243). Cancelling <c>Stop</c> at that 5-second default would
-/// leave the endpoint still receiving while in-flight <c>Consume</c> work continued, admitting new messages during the
-/// rest of drain. The large override is then capped at the remaining overall drain deadline (default 30 seconds).
+/// zero or negative (including <c>Timeout.InfiniteTimeSpan</c>, which is -1 ms) as "defer to
+/// <c>GracefulShutdownOptions.IngressPauseTimeout</c>" — default 5 seconds — and never as "no limit" or "don't wait"
+/// (DrainOrchestrator.cs:235-243). Cancelling <c>Stop</c> at that 5-second default would cut off in-flight
+/// <c>Consume</c> work during the pause phase, before the cycle wait. The large override is then capped at the remaining
+/// overall drain deadline (DrainOrchestrator.cs:241-242; default 30 seconds).
 /// </para>
 /// </remarks>
 public class MassTransitReceiveEndpointIngressSource(ILogger<MassTransitReceiveEndpointIngressSource> logger) : IIngressSource, IReceiveEndpointObserver
@@ -71,21 +75,32 @@ public class MassTransitReceiveEndpointIngressSource(ILogger<MassTransitReceiveE
             lock (_gate)
                 endpoints = [.._endpoints];
 
-            var failed = false;
+            var errors = new List<Exception>();
             foreach (var endpoint in endpoints)
             {
                 try
                 {
                     await endpoint.Stop(cancellationToken);
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    Volatile.Write(ref _state, (int)IngressSourceState.PauseFailed);
+                    throw;
+                }
                 catch (Exception ex)
                 {
-                    failed = true;
+                    errors.Add(ex);
                     logger.LogError(ex, "Failed to stop MassTransit receive endpoint {InputAddress} during drain", endpoint.InputAddress);
                 }
             }
 
-            Volatile.Write(ref _state, failed ? (int)IngressSourceState.PauseFailed : (int)IngressSourceState.Paused);
+            if (errors.Count > 0)
+            {
+                Volatile.Write(ref _state, (int)IngressSourceState.PauseFailed);
+                throw new AggregateException(errors);
+            }
+
+            Volatile.Write(ref _state, (int)IngressSourceState.Paused);
         }
         finally
         {
@@ -151,7 +166,7 @@ public class MassTransitReceiveEndpointIngressSource(ILogger<MassTransitReceiveE
         await _mutex.WaitAsync();
         try
         {
-            if (CurrentState is not (IngressSourceState.Paused or IngressSourceState.Pausing))
+            if (CurrentState is not (IngressSourceState.Paused or IngressSourceState.Pausing or IngressSourceState.PauseFailed))
                 return;
 
             try

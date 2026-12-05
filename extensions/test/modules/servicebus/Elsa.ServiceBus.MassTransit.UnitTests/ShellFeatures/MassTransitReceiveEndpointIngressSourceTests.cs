@@ -2,7 +2,6 @@ using CShells;
 using CShells.Features;
 using CShells.Lifecycle;
 using Elsa.ServiceBus.MassTransit.ShellFeatures;
-using Elsa.ServiceBus.MassTransit.ShellFeatures.Handlers;
 using Elsa.ServiceBus.MassTransit.ShellFeatures.IngressSources;
 using Elsa.Workflows.Runtime;
 using MassTransit;
@@ -25,7 +24,6 @@ public class MassTransitReceiveEndpointIngressSourceTests
         Assert.Contains(services, x => x.ServiceType == typeof(MassTransitReceiveEndpointIngressSource) && x.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, x => x.ServiceType == typeof(IIngressSource) && x.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, x => x.ServiceType == typeof(IReceiveEndpointObserver) && x.Lifetime == ServiceLifetime.Singleton);
-        Assert.Contains(services, x => x.ImplementationType == typeof(MassTransitReceiveEndpointAdminPauseHandler));
         Assert.DoesNotContain(services, x => x.ServiceType == typeof(IDrainHandler) && x.ImplementationType == typeof(MassTransitReceiveEndpointIngressSource));
     }
 
@@ -43,7 +41,7 @@ public class MassTransitReceiveEndpointIngressSourceTests
     }
 
     [Fact]
-    public async Task PauseAsync_LogsFailuresAndDoesNotThrow()
+    public async Task PauseAsync_LogsFailuresAndPropagates()
     {
         var endpoint = Substitute.For<IReceiveEndpoint>();
         endpoint.InputAddress.Returns(new Uri("queue:test"));
@@ -56,7 +54,8 @@ public class MassTransitReceiveEndpointIngressSourceTests
 
         var exception = await Record.ExceptionAsync(async () => await source.PauseAsync(CancellationToken.None));
 
-        Assert.Null(exception);
+        Assert.IsType<AggregateException>(exception);
+        Assert.Contains(((AggregateException)exception!).InnerExceptions, e => e is InvalidOperationException);
         Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Exception is InvalidOperationException);
         Assert.Equal(IngressSourceState.PauseFailed, source.CurrentState);
     }
@@ -86,7 +85,7 @@ public class MassTransitReceiveEndpointIngressSourceTests
         services.AddSingleton(received);
         services.AddSingleton<MassTransitReceiveEndpointIngressSource>();
         services.AddSingleton<IIngressSource>(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
-        services.AddReceiveEndpointObserver(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
+        services.AddSingleton<IReceiveEndpointObserver>(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
         services.AddMassTransit(x =>
         {
             x.AddConsumer<PingConsumer>();
