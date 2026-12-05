@@ -63,6 +63,8 @@ PACKAGE_VERSION = RELEASE_UNIT["versioning"]["local_proof_version"]
 REQUIRED_PROOF_DEPENDENCIES = require_tested_artifact_dependencies(RELEASE_UNIT, ("Elsa", "SlackNet"))
 ELSA_VERSION = REQUIRED_PROOF_DEPENDENCIES["Elsa"]
 SLACK_NET_VERSION = REQUIRED_PROOF_DEPENDENCIES["SlackNet"]
+# Historical pin: elsa-slack's mapped elsa-core source is 8e893e02 (net8.0;net9.0;net10.0).
+# This list must not be tidied to main's frameworks.
 TFMS = tuple(RELEASE_UNIT["target_frameworks"])
 REPOSITORY_URL = "https://github.com/elsa-workflows/elsa-extensions"
 IMPORTED_REPOSITORY_URL = "https://github.com/elsa-workflows/elsa-core"

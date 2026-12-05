@@ -18,10 +18,24 @@ sys.path.insert(0, str(SCRIPTS))
 
 from package_impact import InventoryGraph
 import run_mapped_slack_package_proof as proof  # noqa: E402
+from source_frameworks import PRODUCT_PROPS, source_frameworks  # noqa: E402
 import verify_mapped_slack_consumer_provenance as provenance_recheck  # noqa: E402
 
 
 class MappedSlackPackageProofTests(unittest.TestCase):
+    def test_pinned_tfms_match_the_mapped_source_checkout(self):
+        # Stand-in for the 8e893e02 rehearsal checkout (monorepo layout). That mapped
+        # elsa-core pin ships net8.0;net9.0;net10.0; the release-unit TFMS must match it.
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            for relative in PRODUCT_PROPS:
+                path = checkout / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    "<Project><PropertyGroup><TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks></PropertyGroup></Project>"
+                )
+            self.assertEqual(proof.TFMS, source_frameworks(checkout), "historical pin, must not track main")
+
     def test_prepared_source_profile_accepts_only_reviewed_source_commits(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             rehearsal = Path(temporary_directory)

@@ -82,12 +82,15 @@ class ShippedJavaScriptTests(unittest.TestCase):
 
     def test_inspector_reads_the_output_file_and_ignores_stdout(self):
         payload = {"lib/Host.dll": {"ReactStudio/app.js": "a" * 64}}
+        nupkg = Path("Elsa.Expressions.JavaScript.Libraries.1.nupkg")
         with patch.object(shipped.subprocess, "run", side_effect=self._fake_inspector(json.dumps(payload))) as run:
-            self.assertEqual(shipped.inspected_resources(Path("Elsa.Expressions.JavaScript.Libraries.1.nupkg")), payload)
+            self.assertEqual(shipped.inspected_resources(nupkg), payload)
         # `dotnet run --file` passes any flag after the file to the script, so only the two script args may follow it.
         argv = run.call_args.args[0]
+        out = argv[-1]
         self.assertEqual(argv[:3], ["dotnet", "run", "--file"])
         self.assertEqual(argv[4:-2], ["--"])
+        self.assertEqual(argv[-2:], [str(nupkg), out])
 
     def test_inspector_missing_or_invalid_output_names_the_package(self):
         package = Path("/tmp/Elsa.ReactStudio.Host.1.nupkg")
