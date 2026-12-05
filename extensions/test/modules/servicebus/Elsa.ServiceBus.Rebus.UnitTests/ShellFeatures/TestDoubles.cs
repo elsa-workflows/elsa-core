@@ -8,8 +8,11 @@ using Rebus.Bus.Advanced;
 
 namespace Elsa.ServiceBus.Rebus.UnitTests.ShellFeatures;
 
-internal static RebusFeature TestFeature(string shellId = "test") =>
-    new(new ShellSettings { Id = shellId });
+internal static class TestFeature
+{
+    public static RebusFeature Create(string shellId = "test") =>
+        new(new ShellSettings { Id = shellId });
+}
 
 internal static class TestOptions
 {

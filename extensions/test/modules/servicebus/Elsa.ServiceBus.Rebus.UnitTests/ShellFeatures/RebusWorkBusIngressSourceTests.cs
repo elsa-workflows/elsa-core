@@ -24,7 +24,7 @@ public class RebusWorkBusIngressSourceTests
     {
         var services = new ServiceCollection();
 
-        TestFeature().ConfigureServices(services);
+        TestFeature.Create().ConfigureServices(services);
 
         Assert.Contains(services, x => x.ServiceType == typeof(RebusWorkBusIngressSource) && x.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, x => x.ServiceType == typeof(IIngressSource) && x.Lifetime == ServiceLifetime.Singleton);
@@ -119,7 +119,7 @@ public class RebusWorkBusIngressSourceTests
     public async Task BusStart_WithoutTransport_FailsWithAClearMessage()
     {
         var services = new ServiceCollection().AddLogging();
-        TestFeature().ConfigureServices(services);
+        TestFeature.Create().ConfigureServices(services);
         await using var provider = services.BuildServiceProvider();
 
         var exception = Record.Exception(() => provider.GetRequiredService<RebusWorkBus>());
@@ -185,7 +185,7 @@ public class RebusWorkBusIngressSourceTests
                     t.UseInMemoryTransport(new InMemNetwork(), queue);
                 };
             });
-            TestFeature(shellId).ConfigureServices(services);
+            TestFeature.Create(shellId).ConfigureServices(services);
 
             await using var provider = services.BuildServiceProvider();
             _ = provider.GetRequiredService<RebusWorkBus>();
@@ -219,7 +219,7 @@ public class RebusWorkBusIngressSourceTests
             o.MaxDeliveryAttempts = attempts;
             o.ConfigureTransport = (t, queue) => t.UseInMemoryTransport(network, queue);
         });
-        TestFeature(shellId).ConfigureServices(services);
+        TestFeature.Create(shellId).ConfigureServices(services);
         services.AddRebusHandler<FailingHandler>();
 
         await using var provider = services.BuildServiceProvider();
@@ -271,7 +271,7 @@ public class RebusWorkBusIngressSourceTests
         var network = new InMemNetwork();
         var services = new ServiceCollection().AddLogging();
         services.Configure<RebusOptions>(o => o.ConfigureTransport = (t, queue) => t.UseInMemoryTransport(network, queue));
-        TestFeature().ConfigureServices(services);
+        TestFeature.Create().ConfigureServices(services);
         services.AddSingleton(received);
         services.AddRebusHandler<PingHandler>();
         return new InMemoryBus(services.BuildServiceProvider(), received);

@@ -30,7 +30,7 @@ public class RebusShellLifecycleHandlerTests
     {
         var services = new ServiceCollection();
 
-        TestFeature().ConfigureServices(services);
+        TestFeature.Create().ConfigureServices(services);
 
         Assert.Contains(services, x => x.ServiceType == typeof(IShellInitializer) && x.ImplementationType == typeof(RebusShellLifecycleHandler));
         Assert.Contains(services, x => x.ServiceType == typeof(IShellTerminator) && x.ImplementationType == typeof(RebusShellLifecycleHandler));
