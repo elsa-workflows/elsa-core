@@ -1,5 +1,7 @@
 using Elsa.Identity.Contracts;
+using Elsa.Identity.Entities;
 using Elsa.Identity.Options;
+using Elsa.Identity.Providers;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -16,7 +18,12 @@ namespace Elsa.Identity.HostedServices;
 /// permission, which requires a role, which requires a user. Elsa answers it declaratively: configure
 /// <see cref="DefaultAdminUserOptions"/> to seed an admin, or <see cref="AdminApiKeyOptions"/> to accept an
 /// out-of-band key. Both work in a deployed environment, and both attach an identity to whatever the caller
-/// then does.
+/// then does. A host can also sign in without either of those and without a row in the user store, when the
+/// active <see cref="IUserProvider"/> is the one that serves them: configuration-backed users
+/// (<see cref="UsersOptions"/>, the elsa-server template's <c>Identity:Users</c>) with a name, a password
+/// hash and a salt, or an explicitly configured admin user provider (<see cref="AdminUserProviderOptions"/>, the server
+/// host's <c>Identity:AdminUser</c> user name and password). Options left behind after selecting the store
+/// provider do not count.
 ///
 /// This replaces the localhost permission grant that used to ride on the SecurityRoot policy. That grant
 /// trusted network position, which is exactly the signal that stops meaning anything behind a reverse proxy,
@@ -44,7 +51,15 @@ public class IdentityBootstrapDiagnostic(
         try
         {
             using var scope = scopeFactory.CreateScope();
-            var userStore = scope.ServiceProvider.GetRequiredService<IUserStore>();
+            var services = scope.ServiceProvider;
+
+            // These identities are not written to the store, and only the provider selected as IUserProvider
+            // can sign a caller in with them. UsersOptions left populated after UseStoreBasedUserProvider,
+            // or a configuration user with no password hash or salt, still leaves the instance unable to sign in.
+            if (HasConfigurationIdentity(services))
+                return;
+
+            var userStore = services.GetRequiredService<IUserStore>();
 
             if ((await userStore.FindManyAsync(new(), cancellationToken)).Any())
                 return;
@@ -69,4 +84,46 @@ public class IdentityBootstrapDiagnostic(
 
     /// <inheritdoc />
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>
+    /// True when the active user provider can sign someone in from configuration rather than from <see cref="IUserStore"/>.
+    /// </summary>
+    private static bool HasConfigurationIdentity(IServiceProvider services)
+    {
+        switch (services.GetService<IUserProvider>())
+        {
+            case ConfigurationBasedUserProvider:
+            {
+                var users = services.GetService<IOptions<UsersOptions>>()?.Value.Users;
+                return FirstConfiguredUserPerNameCanSignIn(users);
+            }
+            case AdminUserProvider:
+            {
+                var adminProvider = services.GetService<IOptions<AdminUserProviderOptions>>()?.Value;
+                return adminProvider != null
+                    && !string.IsNullOrWhiteSpace(adminProvider.UserName)
+                    && !string.IsNullOrWhiteSpace(adminProvider.Password);
+            }
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Login resolves a name to the first configured entry. A later duplicate that could sign in is never
+    /// reached, so it must not hide an empty store.
+    /// </summary>
+    private static bool FirstConfiguredUserPerNameCanSignIn(IEnumerable<User>? users) =>
+        users?
+            .GroupBy(static user => user.Name, StringComparer.Ordinal)
+            .Select(static group => group.First())
+            .Any(static user => CanSignInLocally(user)) == true;
+
+    /// <summary>
+    /// The built-in credentials validator rejects a user with no name or with a missing password hash or salt.
+    /// </summary>
+    private static bool CanSignInLocally(User user) =>
+        !string.IsNullOrWhiteSpace(user.Name)
+        && !string.IsNullOrWhiteSpace(user.HashedPassword)
+        && !string.IsNullOrWhiteSpace(user.HashedPasswordSalt);
 }
