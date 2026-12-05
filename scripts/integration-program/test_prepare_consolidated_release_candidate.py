@@ -268,12 +268,17 @@ class CandidateContractsTests(unittest.TestCase):
         self.assertRegex(workflow, r"(?m)^env:\n(?:  #[^\n]*\n)*  PYTHONDONTWRITEBYTECODE: '1'\n")
         with tempfile.TemporaryDirectory() as temporary:
             checkout = Path(temporary)
+            # Mirror the tooling checkout layout: the proof imports scripts/ci/select_pr_suites.py.
+            scripts = checkout / "scripts/integration-program"
+            scripts.mkdir(parents=True)
+            (checkout / "scripts/ci").mkdir()
             for name in ("prepare_consolidated_release_candidate.py", "prove_consolidated_packages.py",
                          "prove_consolidated_package_consumers.py", "source_frameworks.py", "product_layout.py",
                          "product-layout.json"):
-                shutil.copy2(ROOT / "scripts/integration-program" / name, checkout / name)
-            def execute(command, **kwargs):
-                return subprocess.run(command, cwd=checkout, check=True, capture_output=True, text=True, **kwargs)
+                shutil.copy2(ROOT / "scripts/integration-program" / name, scripts / name)
+            shutil.copy2(ROOT / "scripts/ci/select_pr_suites.py", checkout / "scripts/ci/select_pr_suites.py")
+            def execute(command, cwd=checkout, **kwargs):
+                return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True, **kwargs)
             execute(["git", "init", "--quiet"])
             execute(["git", "add", "."])
             execute(["git", "-c", "user.name=Candidate contract", "-c", "user.email=candidate@example.invalid",
@@ -282,7 +287,7 @@ class CandidateContractsTests(unittest.TestCase):
             execute([sys.executable, "-c", "from pathlib import Path; import prepare_consolidated_release_candidate; "
                      "import prove_consolidated_package_consumers; import prove_consolidated_packages; "
                      "prove_consolidated_packages.clean_head(Path.cwd())"],
-                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                    cwd=scripts, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
             self.assertEqual("", execute(["git", "status", "--porcelain"]).stdout)
             self.assertFalse(list(checkout.rglob("__pycache__")))
 
