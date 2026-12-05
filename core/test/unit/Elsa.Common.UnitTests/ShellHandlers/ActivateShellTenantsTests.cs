@@ -1,4 +1,3 @@
-using System.Reflection;
 using CShells.Lifecycle;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.ShellFeatures;
@@ -20,16 +19,6 @@ public class ActivateShellTenantsTests
         Assert.Contains(services, x => x.ServiceType == typeof(IShellInitializer) && x.ImplementationType == typeof(ActivateShellTenants));
         Assert.Contains(services, x => x.ServiceType == typeof(IShellTerminator) && x.ImplementationType == typeof(ActivateShellTenants));
         Assert.DoesNotContain(services, x => x.ServiceType == typeof(IDrainHandler) && x.ImplementationType == typeof(ActivateShellTenants));
-    }
-
-    [Fact]
-    public void TenantsActivateAtStartZeroBeforeLaterStartHandlers()
-    {
-        var order = typeof(ActivateShellTenants).GetCustomAttribute<LifecycleOrderAttribute>();
-
-        Assert.NotNull(order);
-        Assert.Equal(LifecyclePhase.Start, order.Phase);
-        Assert.Equal(0, order.Order);
     }
 
     [Fact]

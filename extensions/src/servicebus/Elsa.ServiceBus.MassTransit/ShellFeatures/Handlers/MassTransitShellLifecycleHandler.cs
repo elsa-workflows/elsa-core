@@ -19,10 +19,10 @@ namespace Elsa.ServiceBus.MassTransit.ShellFeatures.Handlers;
 /// for shell-scoped MassTransit instances.
 /// </para>
 /// <para>
-/// The bus starts at <see cref="LifecyclePhase.Start"/> 100, after <c>ActivateShellTenants</c> at Start 0. It shares
-/// that Start 100 slot with <c>QuartzShellLifecycleHandler</c>. The tie is intentional: Quartz jobs start or resume
-/// workflows in-process and do not resolve the bus or the MassTransit dispatcher, so neither handler has to start
-/// first. The bus stops in the drain phase, before the shell's tenants are deactivated by their terminator.
+/// The bus starts in <see cref="LifecyclePhase.Start"/>, after the shell's tenants are active, so consumers never
+/// receive messages for tenants that are not active yet. The bus and Quartz are independent, so the tie and the
+/// registration order are not intentional. It stops in the drain phase, before the shell's tenants are deactivated
+/// by their terminator.
 /// </para>
 /// </remarks>
 [LifecycleOrder(LifecyclePhase.Start, 100)]

@@ -2,7 +2,6 @@ using System.Reflection;
 using CShells;
 using CShells.Features;
 using CShells.Lifecycle;
-using Elsa.Common.ShellHandlers;
 using Elsa.ServiceBus.MassTransit.ShellFeatures;
 using Elsa.ServiceBus.MassTransit.ShellFeatures.Handlers;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,19 +11,13 @@ namespace Elsa.ServiceBus.MassTransit.UnitTests.ShellFeatures;
 public class MassTransitShellLifecycleHandlerTests
 {
     [Fact]
-    public void BusStartsAfterTenantsAndTiesWithQuartzByDesign()
+    public void BusStartsInStartPhaseAfterTenantActivation()
     {
-        var busOrder = typeof(MassTransitShellLifecycleHandler).GetCustomAttribute<LifecycleOrderAttribute>();
-        var tenantOrder = typeof(ActivateShellTenants).GetCustomAttribute<LifecycleOrderAttribute>();
+        var order = typeof(MassTransitShellLifecycleHandler).GetCustomAttribute<LifecycleOrderAttribute>();
 
-        Assert.NotNull(busOrder);
-        Assert.NotNull(tenantOrder);
-        Assert.Equal(LifecyclePhase.Start, busOrder.Phase);
-        Assert.Equal(LifecyclePhase.Start, tenantOrder.Phase);
-        Assert.True(busOrder.Order > tenantOrder.Order);
-        // QuartzShellLifecycleHandler is also [LifecycleOrder(LifecyclePhase.Start, 100)]. The shared slot is
-        // intentional: Quartz does not depend on the bus.
-        Assert.Equal(100, busOrder.Order);
+        Assert.NotNull(order);
+        Assert.Equal(LifecyclePhase.Start, order.Phase);
+        Assert.Equal(100, order.Order);
     }
 
     [Fact]
