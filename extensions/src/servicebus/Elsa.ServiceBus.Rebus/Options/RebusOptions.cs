@@ -1,3 +1,4 @@
+using Rebus.Config;
 using Rebus.Transport;
 
 namespace Elsa.ServiceBus.Rebus.Options;
