@@ -577,10 +577,14 @@ jobs:
           import json
           from pathlib import Path
           import subprocess
+          import sys
+
+          sys.path.insert(0, 'scripts/integration-program')
+          from source_frameworks import source_frameworks
 
           project = Path('extensions/src/Elsa.Testing.Extensions/Elsa.Testing.Extensions.csproj')
           package = 'Microsoft.AspNetCore.Mvc.Testing'
-          for framework in ('net8.0', 'net9.0', 'net10.0'):
+          for framework in source_frameworks(Path('.')):
               subprocess.run([
                   'dotnet', 'build', str(project), '--configuration', 'Release',
                   '--framework', framework, '--nologo', '-m:1',
@@ -1365,6 +1369,9 @@ jobs:
           import xml.etree.ElementTree as ET
           from zipfile import ZipFile
 
+          sys.path.insert(0, "scripts/integration-program")
+          from source_frameworks import source_frameworks
+
           directory, version, elsa_version, slacknet_version, source_sha = (
               Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
           )
@@ -1372,7 +1379,7 @@ jobs:
           actual = sorted(path.name for path in directory.iterdir() if path.is_file())
           if actual != [f"{expected}.nupkg", f"{expected}.snupkg"]:
               raise SystemExit(f"Expected only Elsa.Slack artifacts, got {actual}")
-          frameworks = ("net8.0", "net9.0", "net10.0")
+          frameworks = source_frameworks(Path("."))
           with ZipFile(directory / f"{expected}.nupkg") as package:
               names = [name for name in package.namelist() if name.endswith(".nuspec")]
               if len(names) != 1:
