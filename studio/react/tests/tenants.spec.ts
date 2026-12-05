@@ -32,8 +32,12 @@ async function fixture(page: Page, mode: "selection" | "claims" = "selection", t
 }
 
 async function select(page: Page, name: string) {
-  await page.getByLabel("Switch tenant").click();
-  await page.getByRole("option", { name, exact: true }).click();
+  const trigger = page.getByLabel("Switch tenant");
+  await expect(trigger).toBeEnabled();
+  await trigger.click();
+  const option = page.getByRole("option", { name, exact: true });
+  await expect(option).toBeVisible();
+  await option.click();
 }
 
 test("switching tenants clears module state and reloads data/graphs for the same definition ID", async ({ page }) => {
@@ -217,7 +221,10 @@ test("a missing claim between authenticated tenants cannot revive another tenant
     export function register(api) {registerDefinitions(api);api.contribute("routes",{id:"retained-dialog",path:"/retained-dialog",component:Fixture});}
   ` }));
   await page.goto("/studio-preview/retained-dialog");
-  await page.getByRole("button", { name: "Open alteration", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Retained dialog fixture" })).toBeVisible();
+  const openAlteration = page.getByRole("button", { name: "Open alteration", exact: true });
+  await expect(openAlteration).toBeEnabled();
+  await openAlteration.click();
   await expect(page.getByRole("status")).toHaveText("Alter a-instance");
   const changeAccount = (username: string) => page.evaluate(async username => {
     await (window as Window & { changeTenantAccount?: (credentials: { username: string; password: string }) => Promise<void> }).changeTenantAccount?.({ username, password: "fixture" });
@@ -226,14 +233,21 @@ test("a missing claim between authenticated tenants cannot revive another tenant
   await expect(page.getByRole("alert")).toContainText("does not specify a tenant");
   expect(await page.evaluate(() => (window as Window & { retainedTenantTarget?: string }).retainedTenantTarget)).toBe("a-instance");
   // The login function survives the blocked subtree, as it does during token refresh.
+  // Logging in as tenant b remounts Studio via a full navigation to the preview root.
+  const remounted = Promise.all([
+    page.waitForURL(/\/studio-preview\/$/),
+    page.waitForResponse(response => response.url().includes("studio-manifest") && response.ok()),
+  ]);
   await changeAccount("b").catch(error => {
     if (!/Execution context was destroyed/.test(String(error))) throw error;
   });
-  await expect(page).toHaveURL(/\/studio-preview\/$/);
+  await remounted;
+  await expect(page.getByRole("link", { name: "Dashboard", exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as Window & { retainedTenantTarget?: string }).retainedTenantTarget)).toBeUndefined();
   await page.goto("/studio-preview/retained-dialog");
   await expect(page.getByRole("heading", { name: "Retained dialog fixture" })).toBeVisible();
   await expect(page.getByText("Alter a-instance", { exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Open alteration", exact: true }).click();
+  await expect(openAlteration).toBeEnabled();
+  await openAlteration.click();
   await expect(page.getByRole("status")).toHaveText("Alter b-instance");
 });
