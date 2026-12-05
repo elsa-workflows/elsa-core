@@ -278,7 +278,7 @@ public class RebusWorkBusIngressSourceTests
     }
 
     private static RebusWorkBus CreateWorkBus(IWorkersApi workers, int numberOfWorkers = 1) =>
-        new(FakeBus.Create(workers), TestOptions.Create(numberOfWorkers));
+        new(FakeBus.Create(workers), TestOptions.Create(numberOfWorkers), NullLogger<RebusWorkBus>.Instance);
 
     private static RebusWorkBusIngressSource CreateSource(IWorkersApi workers, int numberOfWorkers = 1) =>
         new(CreateWorkBus(workers, numberOfWorkers), NullLogger<RebusWorkBusIngressSource>.Instance);

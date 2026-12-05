@@ -1,4 +1,5 @@
 using Elsa.ServiceBus.Rebus.Options;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Rebus.Bus;
 
@@ -21,7 +22,7 @@ namespace Elsa.ServiceBus.Rebus.Services;
 /// affected by pausing this one.
 /// </para>
 /// </remarks>
-public class RebusWorkBus(IBus bus, IOptions<RebusOptions> options)
+public class RebusWorkBus(IBus bus, IOptions<RebusOptions> options, ILogger<RebusWorkBus> logger)
 {
     /// <summary>Key the work bus is registered under in <c>IBusRegistry</c>.</summary>
     public const string Key = "elsa-work";
@@ -66,17 +67,26 @@ public class RebusWorkBus(IBus bus, IOptions<RebusOptions> options)
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 // Caller returns immediately; dispose once, after the in-flight change finishes.
-                _ = _inFlight.ContinueWith(
-                    _ => bus.Dispose(),
-                    CancellationToken.None,
-                    TaskContinuationOptions.None,
-                    TaskScheduler.Default);
+                _ = DisposeAfterInFlightAsync();
                 throw;
             }
         }
         finally
         {
             _mutex.Release();
+        }
+
+        async Task DisposeAfterInFlightAsync()
+        {
+            try
+            {
+                await Task.WhenAny(_inFlight);
+                bus.Dispose();
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "Failed to dispose the Rebus work bus after a cancelled stop");
+            }
         }
     }
 
