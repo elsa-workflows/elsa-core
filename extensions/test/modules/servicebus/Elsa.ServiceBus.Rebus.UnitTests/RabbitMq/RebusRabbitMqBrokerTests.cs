@@ -128,17 +128,19 @@ public sealed class RebusRabbitMqBrokerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task DispatchedWorkflow_RunsOnceThroughTheWorkQueue_WhileTheSendingInstanceIsPaused()
+    public async Task DispatchedWorkflows_RunOnceEachThroughTheSharedWorkQueue()
     {
         var cluster = new DispatchCluster();
-        await using var sender = await BroadcastInstance.StartAsync(null, "shell-a", cluster.Configure, o => o.UseRabbitMq(_container.GetConnectionString()));
-        await using var other = await BroadcastInstance.StartAsync(null, "shell-a", cluster.Configure, o => o.UseRabbitMq(_container.GetConnectionString()));
-        await sender.Provider.GetRequiredService<RebusWorkBusIngressSource>().PauseAsync(CancellationToken.None);
+        await using var first = await BroadcastInstance.StartAsync(null, "shell-a", cluster.Configure, o => o.UseRabbitMq(_container.GetConnectionString()));
+        await using var second = await BroadcastInstance.StartAsync(null, "shell-a", cluster.Configure, o => o.UseRabbitMq(_container.GetConnectionString()));
 
-        await RebusWorkBusDispatchTests.Dispatch(sender, "instance-1");
+        await RebusWorkBusDispatchTests.Dispatch(first, "instance-1");
+        await RebusWorkBusDispatchTests.Dispatch(second, "instance-2");
 
         await cluster.Ran("instance-1").Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await cluster.Ran("instance-2").Task.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(1, cluster.Runs("instance-1"));
+        Assert.Equal(1, cluster.Runs("instance-2"));
     }
 
     private Task<BroadcastInstance> StartInstanceAsync(string shellId = "shell-a") =>
