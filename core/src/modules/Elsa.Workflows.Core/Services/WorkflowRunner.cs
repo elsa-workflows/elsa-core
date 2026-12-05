@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Activities;
@@ -9,6 +10,7 @@ using Elsa.Workflows.Options;
 using Elsa.Workflows.Pipelines.WorkflowExecution;
 using Elsa.Workflows.State;
 using Elsa.Workflows.Telemetry;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Elsa.Workflows;
@@ -93,6 +95,8 @@ public class WorkflowRunner(
             null,
             triggerActivityId,
             cancellationToken);
+        // This overload always starts a new instance, which belongs to the tenant that creates it.
+        workflowExecutionContext.TenantId = options?.TenantId ?? serviceProvider.GetService<ITenantAccessor>()?.TenantId;
 
         // Schedule the first activity.
         workflowExecutionContext.ScheduleWorkflow(
@@ -141,6 +145,10 @@ public class WorkflowRunner(
             null,
             triggerActivityId,
             cancellationToken);
+        // A new instance belongs to the tenant that creates it; a resumed instance keeps the tenant stored with it.
+        workflowExecutionContext.TenantId = options?.TenantId;
+        if (workflowExecutionContext.TenantId == null && options?.RequireNewInstance == true)
+            workflowExecutionContext.TenantId = serviceProvider.GetService<ITenantAccessor>()?.TenantId;
 
         var bookmarkId = options?.BookmarkId;
         var activityHandle = options?.ActivityHandle;

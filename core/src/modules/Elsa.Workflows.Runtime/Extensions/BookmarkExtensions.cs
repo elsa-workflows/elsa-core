@@ -39,7 +39,7 @@ public static class BookmarkExtensions
             Name = bookmark.Name,
             Hash = bookmark.Hash,
             WorkflowInstanceId = workflowExecutionContext.Id,
-            TenantId = workflowExecutionContext.Workflow.Identity.TenantId,
+            TenantId = workflowExecutionContext.TenantId,
             CreatedAt = bookmark.CreatedAt,
             ActivityInstanceId = bookmark.ActivityInstanceId,
             CorrelationId = workflowExecutionContext.CorrelationId,

@@ -24,6 +24,16 @@ public class RunWorkflowOptions
     public string? ParentWorkflowInstanceId { get; set; }
 
     /// <summary>
+    /// The ID of the tenant that owns the workflow instance.
+    /// </summary>
+    /// <remarks>
+    /// Set when resuming an instance so instance-scoped records, such as bookmarks, keep the owner tenant
+    /// even when the caller runs under a different ambient tenant. When omitted, the instance tenant is unknown
+    /// and the previous behavior is preserved.
+    /// </remarks>
+    public string? TenantId { get; set; }
+
+    /// <summary>
     /// The ID of the activity execution context that scheduled this workflow execution (for cross-workflow call stack tracking).
     /// This is set when a parent workflow invokes this workflow via ExecuteWorkflow or DispatchWorkflow.
     /// </summary>
