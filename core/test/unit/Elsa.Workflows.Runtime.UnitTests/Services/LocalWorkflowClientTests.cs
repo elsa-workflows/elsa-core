@@ -413,6 +413,28 @@ public class LocalWorkflowClientTests
         await _workflowRunner.Received(1).RunAsync(Arg.Any<WorkflowGraph>(), Arg.Any<WorkflowState>(), Arg.Any<RunWorkflowOptions>(), Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task RunInstanceAsync_PassesTheInstanceTenantToTheRunner()
+    {
+        var client = CreateClient();
+        var instance = CreateRunningInstance();
+        instance.TenantId = "tenant-a";
+        _workflowInstanceManager.FindByIdAsync("test-workflow-instance-id", Arg.Any<CancellationToken>()).Returns(instance);
+        SetupWorkflowGraph("test-definition");
+        RunWorkflowOptions? observedOptions = null;
+        _workflowRunner.RunAsync(Arg.Any<WorkflowGraph>(), Arg.Any<WorkflowState>(), Arg.Any<RunWorkflowOptions>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                observedOptions = call.Arg<RunWorkflowOptions>();
+                return new RunWorkflowResult(null!, instance.WorkflowState, new Workflow { Id = "test-definition" }, null, Journal.Empty);
+            });
+
+        await client.RunInstanceAsync(new RunWorkflowInstanceRequest());
+
+        Assert.NotNull(observedOptions);
+        Assert.Equal("tenant-a", observedOptions!.TenantId);
+    }
+
     [Theory]
     [InlineData(WorkflowSubStatus.Suspended)]
     [InlineData(WorkflowSubStatus.Executing)]

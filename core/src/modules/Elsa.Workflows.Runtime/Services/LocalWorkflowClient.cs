@@ -278,6 +278,7 @@ public class LocalWorkflowClient(
             Input = request.Input,
             Variables = request.Variables,
             Properties = request.Properties,
+            TenantId = workflowInstance.TenantId,
             BookmarkId = request.BookmarkId,
             TriggerActivityId = request.TriggerActivityId,
             ActivityHandle = request.ActivityHandle,
