@@ -188,6 +188,9 @@ public class CachingWorkflowDefinitionService(
 
     private async Task<(T? Value, IChangeToken? ChangeToken)> FindFromCacheAsync<T>(string cacheKey, Func<Task<T?>> getObjectFunc, Func<T, string> getChangeTokenKeyFunc, string? knownDefinitionId = null) where T : class
     {
+        if (AmbientTransactionCaching.BypassesCache)
+            return await getObjectFunc();
+
         var cache = cacheManager.Cache;
         IChangeToken? boundToken = null;
         var value = await cache.FindOrCreateAsync(cacheKey, async entry =>
@@ -266,6 +269,9 @@ public class CachingWorkflowDefinitionService(
 
         if (!materializerRegistry.IsMaterializerAvailable(definition.MaterializerName))
             return null;
+
+        if (AmbientTransactionCaching.BypassesCache)
+            return await MaterializeWorkflowAsync(definition, cancellationToken);
 
         var cacheKey = cacheManager.CreateWorkflowVersionCacheKey(definition.Id);
         var cache = cacheManager.Cache;
