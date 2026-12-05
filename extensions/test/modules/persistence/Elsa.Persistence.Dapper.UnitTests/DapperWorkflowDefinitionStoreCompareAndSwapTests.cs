@@ -119,6 +119,75 @@ public sealed class DapperWorkflowDefinitionStoreCompareAndSwapTests : IDisposab
     }
 
     [Fact]
+    public async Task TenantPublicationLeavesTheSharedVersionPublished()
+    {
+        var shared = Definition("definition", "shared", name: "Shared", stringData: "shared");
+        shared.TenantId = Tenant.AgnosticTenantId;
+        shared.IsPublished = true;
+        var ownPublished = Definition("definition", "own-published", name: "Own", stringData: "own-1");
+        ownPublished.TenantId = "tenant-a";
+        ownPublished.IsLatest = false;
+        ownPublished.IsPublished = true;
+        var ownDraft = Definition("definition", "own-draft", name: "Own draft", stringData: "own-2");
+        ownDraft.TenantId = "tenant-a";
+        ownDraft.Version = 2;
+        ownDraft.IsPublished = false;
+        await _store.SaveManyAsync([shared, ownPublished, ownDraft]);
+
+        using var tenant = _tenantAccessor.PushContext(new Tenant { Id = "tenant-a" });
+        var proposed = (await _store.FindAsync(new() { Id = ownDraft.Id }))!;
+        proposed.IsPublished = true;
+        proposed.IsLatest = true;
+
+        Assert.True(await _store.TryPublishAsync(proposed, versions => versions.Count == 2 && versions.All(version => version.TenantId == "tenant-a")));
+
+        var savedShared = (await _store.FindAsync(new() { Id = shared.Id }))!;
+        var savedPublished = (await _store.FindAsync(new() { Id = ownPublished.Id }))!;
+        var savedDraft = (await _store.FindAsync(new() { Id = ownDraft.Id }))!;
+        Assert.True(savedShared.IsPublished);
+        Assert.True(savedShared.IsLatest);
+        Assert.False(savedPublished.IsPublished);
+        Assert.False(savedPublished.IsLatest);
+        Assert.True(savedDraft.IsPublished);
+        Assert.True(savedDraft.IsLatest);
+    }
+
+    [Fact]
+    public async Task SharedPublicationLeavesTenantVersionsPublished()
+    {
+        var sharedPublished = Definition("definition", "shared-published", name: "Shared", stringData: "shared-1");
+        sharedPublished.TenantId = Tenant.AgnosticTenantId;
+        sharedPublished.IsLatest = false;
+        sharedPublished.IsPublished = true;
+        var sharedDraft = Definition("definition", "shared-draft", name: "Shared draft", stringData: "shared-2");
+        sharedDraft.TenantId = Tenant.AgnosticTenantId;
+        sharedDraft.Version = 2;
+        sharedDraft.IsPublished = false;
+        var own = Definition("definition", "own", name: "Own", stringData: "own");
+        own.TenantId = "tenant-a";
+        own.IsPublished = true;
+        await _store.SaveManyAsync([sharedPublished, sharedDraft, own]);
+
+        using var tenant = _tenantAccessor.PushContext(new Tenant { Id = "tenant-a" });
+        using var grant = SharedTenantWriteScope.Enter<WorkflowDefinition>();
+        var proposed = (await _store.FindAsync(new() { Id = sharedDraft.Id }))!;
+        proposed.IsPublished = true;
+        proposed.IsLatest = true;
+
+        Assert.True(await _store.TryPublishAsync(proposed, versions => versions.Count == 2 && versions.All(version => version.TenantId == Tenant.AgnosticTenantId)));
+
+        var savedPublished = (await _store.FindAsync(new() { Id = sharedPublished.Id }))!;
+        var savedDraft = (await _store.FindAsync(new() { Id = sharedDraft.Id }))!;
+        var savedOwn = (await _store.FindAsync(new() { Id = own.Id }))!;
+        Assert.False(savedPublished.IsPublished);
+        Assert.False(savedPublished.IsLatest);
+        Assert.True(savedDraft.IsPublished);
+        Assert.True(savedDraft.IsLatest);
+        Assert.True(savedOwn.IsPublished);
+        Assert.True(savedOwn.IsLatest);
+    }
+
+    [Fact]
     public async Task PromotionPreservesLegacyDefaultTenantIdentifiers()
     {
         var published = Definition("definition", "published", name: "Published", stringData: "graph-1");
