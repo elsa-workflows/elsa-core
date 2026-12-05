@@ -14,9 +14,40 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
 import prove_consolidated_package_consumers as proof  # noqa: E402
+import source_frameworks  # noqa: E402
+
+FRAMEWORKS = ("net8.0", "net9.0", "net10.0")  # a source that still ships net8
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class ConsolidatedPackageConsumerTests(unittest.TestCase):
+    def setUp(self):
+        # The product default comes from the props at the manifest's source commit; the fixture commit is synthetic.
+        patcher = patch.object(source_frameworks, "source_frameworks_at", return_value=FRAMEWORKS)
+        self.source_frameworks_at = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_cli_requires_the_source_root_head_to_be_the_manifest_source_commit(self):
+        import subprocess
+        source = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, source, True)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(source)]
+        subprocess.run(["git", "init", "-q", str(source)], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "s"], check=True)
+        head = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        manifest = source / "manifest.json"
+        argv = ["prove", "--artifacts", str(source), "--manifest", str(manifest), "--output", str(source / "out"),
+                "--source-root", str(source)]
+        manifest.write_text(json.dumps({"source_commit": "0" * 40}))
+        with patch("sys.argv", argv), patch.object(proof, "prove") as prove, \
+                self.assertRaisesRegex(ValueError, "not the manifest source_commit"):
+            proof.main()
+        prove.assert_not_called()
+        manifest.write_text(json.dumps({"source_commit": head}))
+        with patch("sys.argv", argv), patch.object(proof, "prove", return_value={}) as prove:
+            proof.main()
+        self.assertEqual(source.resolve(), prove.call_args.kwargs["source_root"])
+
     def test_parent_import_and_sdk_isolation_files_stop_ancestor_configuration(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -29,7 +60,7 @@ class ConsolidatedPackageConsumerTests(unittest.TestCase):
     def test_consumer_project_disables_sdk_implicit_sources_and_fallback(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary) / "Consumer.csproj"
-            proof._create_project(project, "3.10.0")
+            proof._create_project(project, "3.10.0", FRAMEWORKS)
             properties = ElementTree.parse(project).find("PropertyGroup")
             self.assertEqual("true", properties.findtext("DisableImplicitLibraryPacksFolder"))
             self.assertEqual("true", properties.findtext("DisableImplicitNuGetFallbackFolder"))
@@ -329,13 +360,27 @@ class ConsolidatedPackageConsumerTests(unittest.TestCase):
     def test_generated_consumer_is_package_reference_only_for_all_frameworks(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary) / "Consumer.csproj"
-            proof._create_project(project, "4.0.0-proof.12.1")
+            proof._create_project(project, "4.0.0-proof.12.1", FRAMEWORKS)
             text = project.read_text(encoding="utf-8")
             self.assertIn("<TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>", text)
+            proof._create_project(project, "4.0.0-proof.12.1", ("net9.0", "net10.0"))
+            self.assertIn("<TargetFrameworks>net9.0;net10.0</TargetFrameworks>", project.read_text(encoding="utf-8"))
             self.assertEqual(text.count("<PackageReference "), len(proof.REQUIRED_PACKAGES))
             self.assertNotIn("ProjectReference", text)
             for package_id in proof.REQUIRED_PACKAGES:
                 self.assertIn(f'Include="{package_id}" Version="4.0.0-proof.12.1"', text)
+
+    def test_required_packages_must_ship_every_source_framework(self):
+        manifest = self.valid_manifest()
+        proof._validated_manifest(manifest, source_root=ROOT)
+        manifest["packages"][1]["frameworks"] = ["net9.0", "net10.0"]
+        with self.assertRaisesRegex(ValueError, "expected set"):
+            proof._validated_manifest(manifest, source_root=ROOT)
+        # The expectation follows the source props, not the Elsa row: a source that dropped net8 needs no net8 package.
+        self.source_frameworks_at.return_value = ("net9.0", "net10.0")
+        for row in manifest["packages"]:
+            row["frameworks"] = ["net9.0", "net10.0"]
+        proof._validated_manifest(manifest, source_root=ROOT)
 
     def test_manifest_rejects_omitted_reviewed_exceptions_and_wrong_nupkg_identity(self):
         manifest = self.valid_manifest()
@@ -358,7 +403,7 @@ class ConsolidatedPackageConsumerTests(unittest.TestCase):
                 {
                     "id": package_id,
                     "nupkg": f"{package_id}.{version}.nupkg",
-                    "frameworks": list(proof.FRAMEWORKS),
+                    "frameworks": list(FRAMEWORKS),
                 }
                 for package_id in proof.REQUIRED_PACKAGES
             ],

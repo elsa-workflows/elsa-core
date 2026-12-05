@@ -17,11 +17,19 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+
+from source_frameworks import GUARD_ASSET, expected_package_frameworks, manifest_frameworks, required_guard_assets, source_frameworks
+
+_CI = Path(__file__).resolve().parents[1] / "ci"
+if str(_CI) not in sys.path:
+    sys.path.insert(0, str(_CI))
+from select_pr_suites import matches_path, pattern_regex
 
 CORE_URL = "https://github.com/elsa-workflows/elsa-core"
 RAW_URL = "https://raw.githubusercontent.com/elsa-workflows/elsa-core/"
@@ -161,6 +169,7 @@ def package_row(project: str, properties: dict) -> dict:
 def inventory(root: Path, version: str, commit: str, *, workers: int = 4, mode: str = "proof") -> dict:
     validate_mode(version, mode)
     projects = solution_projects(root)
+    product_frameworks = source_frameworks(root)
 
     def inspect(project: Path) -> tuple[dict | None, dict | None, dict]:
         path = project.relative_to(root).as_posix()
@@ -182,6 +191,10 @@ def inventory(root: Path, version: str, commit: str, *, workers: int = 4, mode: 
                 f"Noncanonical package metadata: {path}")
         row = package_row(path, proof)
         require(all(row["frameworks"]), f"No evaluated frameworks: {path}")
+        try:
+            expected_package_frameworks(row["id"], row["frameworks"], product_frameworks)
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
         row["framework_properties"] = {}
         for framework in row["frameworks"]:
             inner = evaluate(root, project, version, True, framework, mode=mode)
@@ -550,9 +563,11 @@ def verify_metadata(data: ET.Element, row: dict, manifest: dict, *, symbols: boo
     return groups
 
 
-def verify_artifacts(artifacts: Path, manifest: dict, *, require_sdk_metadata: bool = False) -> dict:
+def verify_artifacts(artifacts: Path, manifest: dict, *, source_root: Path | None = None,
+                     pinned_frameworks: tuple[str, ...] | None = None, require_sdk_metadata: bool = False) -> dict:
     """Fresh runs require SDK asset/reference evidence; immutable legacy replay cannot invent it."""
     require(artifacts.is_dir() and not artifacts.is_symlink(), "Artifact directory is missing or symlinked")
+    product_frameworks = manifest_frameworks(manifest, source_root, pinned_frameworks)
     expected = {row[key] for row in manifest["packages"] for key in ("nupkg", "snupkg") if row[key]}
     actual = {path.name for path in artifacts.iterdir()}
     require(actual == expected, f"Artifact inventory mismatch; missing={sorted(expected-actual)}, unexpected={sorted(actual-expected)}")
@@ -579,6 +594,14 @@ def verify_artifacts(artifacts: Path, manifest: dict, *, require_sdk_metadata: b
             require(hashlib.sha256(archive.read(icon)).hexdigest() == manifest["icon_sha256"],
                     f"Package icon differs from canonical Core icon: {row['id']}")
             row["assemblies"] = []
+            # lib/<tfm> coverage is owed for the product set (or the row's reviewed exception), not the row's own list.
+            expected_package_frameworks(row["id"], list(row["framework_properties"]), product_frameworks)
+            guards = required_guard_assets(row["id"], product_frameworks)
+            require(guards <= set(names), f"Missing net10.0 guard asset: {row['id']} {sorted(guards - set(names))}")
+            require(not guards or not any(name.startswith("lib/net10.0/") for name in names),
+                    f"Package with a net10.0 guard must not ship lib/net10.0: {row['id']}")
+            require(guards or GUARD_ASSET.format(package=row["id"]) not in names,
+                    f"Unlisted package carries a net10.0 guard: {row['id']}")
             for framework, properties in row["framework_properties"].items():
                 if not properties["include_build_output"]:
                     continue
@@ -1116,17 +1139,23 @@ def require_empty_package_output(packages: Path) -> None:
             "Canonical packages output must be absent or an empty directory before proof; use an isolated worktree")
 
 
-def source_input_hashes(root: Path) -> dict[str, str]:
+def source_input_hashes(root: Path, *, tooling: Path | None = None) -> dict[str, str]:
     from run_admission_proof import source_hashes, regular
-    result = source_hashes(root)
-    extra_paths = subprocess.check_output([
-        "git", "-C", str(root), "ls-files", "-z", "--", "build.sh", "build.cmd", "build.ps1",
-        ".nuke", ".github/actions", ".github/workflows/pr.yml", "scripts/ci", "icon.png",
-    ], text=True).split("\0")
-    require("build.sh" in extra_paths and ".github/workflows/pr.yml" in extra_paths and "scripts/ci/pr-paths.json" in extra_paths,
+    tooling_root = tooling or Path(__file__).resolve().parents[2]
+    routes_path = tooling_root / "scripts/ci/pr-paths.json"
+    require(routes_path.is_file(), "Package proof requires scripts/ci/pr-paths.json in the tooling checkout")
+    routes = json.loads(routes_path.read_bytes())
+    tracked = [path for path in subprocess.check_output(
+        ["git", "-C", str(root), "ls-files", "-z"], text=True).split("\0") if path]
+    require("build.sh" in tracked and ".github/workflows/pr.yml" in tracked,
             "Package proof source inputs are incomplete")
-    result.update({path: hashlib.sha256(regular(root / path).read_bytes()).hexdigest()
-                   for path in extra_paths if path})
+    result = source_hashes(root)
+    for suite in routes.values():
+        patterns = [(not glob.startswith("!"), pattern_regex(glob.removeprefix("!"))) for glob in suite["paths"]]
+        for path in tracked:
+            if matches_path(path, patterns):
+                result[path] = hashlib.sha256(regular(root / path).read_bytes()).hexdigest()
+    result["tooling:scripts/ci/pr-paths.json"] = hashlib.sha256(routes_path.read_bytes()).hexdigest()
     return dict(sorted(result.items()))
 
 
@@ -1193,12 +1222,12 @@ def main(*, mode: str = "proof") -> None:
     shutil.copytree(packages, artifacts)
     inspector = build_symbol_verifier(root, output)
     stage_sdk_metadata(root, manifest, output, inspector)
-    manifest = verify_artifacts(artifacts, manifest, require_sdk_metadata=True)
+    manifest = verify_artifacts(artifacts, manifest, source_root=root, require_sdk_metadata=True)
     write_json(output / "verified-artifacts.json", manifest)
     sources = provenance(root, artifacts, manifest, output, remote=args.remote_sources, inspector=inspector)
     write_json(output / "source-provenance.json", sources)
     from prove_consolidated_package_consumers import prove
-    consumers = prove(artifacts, manifest, output / "consumers") if mode == "proof" else {"status": "required_downstream_exact_archive"}
+    consumers = prove(artifacts, manifest, output / "consumers", source_root=root) if mode == "proof" else {"status": "required_downstream_exact_archive"}
     from prove_consolidated_admission_consumers import prove as prove_admission
     admission_consumers = (prove_admission(artifacts, manifest, output / "admission-consumers")
                            if mode == "proof" else {"status": "required_downstream_exact_archive"})
