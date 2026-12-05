@@ -9,7 +9,9 @@ using Elsa.ServiceBus.MassTransit.Formatters;
 using Elsa.ServiceBus.MassTransit.Options;
 using Elsa.ServiceBus.MassTransit.Services;
 using Elsa.ServiceBus.MassTransit.ShellFeatures.Handlers;
+using Elsa.ServiceBus.MassTransit.ShellFeatures.IngressSources;
 using Elsa.Workflows.Attributes;
+using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Management.Options;
 using JetBrains.Annotations;
 using MassTransit;
@@ -74,6 +76,13 @@ public class MassTransitFeature(ShellFeatureContext context) : IShellFeature, IP
         // The bus stops as a terminator, after drain (and any late publish) has finished.
         services.AddTransient<IShellInitializer, MassTransitShellLifecycleHandler>();
         services.AddTransient<IShellTerminator, MassTransitShellLifecycleHandler>();
+
+        // Pause receive endpoints at drain start so no new messages are consumed, while the bus
+        // stays up for publishes until the terminator stops it. Same instance is the observer
+        // MassTransit connects at bus create, so PauseAsync can call IReceiveEndpoint.Stop.
+        services.AddSingleton<MassTransitReceiveEndpointIngressSource>();
+        services.AddSingleton<IIngressSource>(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
+        services.AddSingleton<IReceiveEndpointObserver>(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
     }
 
     /// <inheritdoc />
