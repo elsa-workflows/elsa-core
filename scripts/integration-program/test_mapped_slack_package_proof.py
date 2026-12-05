@@ -18,23 +18,59 @@ sys.path.insert(0, str(SCRIPTS))
 
 from package_impact import InventoryGraph
 import run_mapped_slack_package_proof as proof  # noqa: E402
-from source_frameworks import PRODUCT_PROPS, source_frameworks  # noqa: E402
+from source_frameworks import PRODUCT_PROPS  # noqa: E402
 import verify_mapped_slack_consumer_provenance as provenance_recheck  # noqa: E402
 
 
 class MappedSlackPackageProofTests(unittest.TestCase):
-    def test_pinned_tfms_match_the_mapped_source_checkout(self):
-        # Stand-in for the 8e893e02 rehearsal checkout (monorepo layout). That mapped
-        # elsa-core pin ships net8.0;net9.0;net10.0; the release-unit TFMS must match it.
+    def _write_product_props(self, root: Path, tfms: str) -> Path:
+        for relative in PRODUCT_PROPS:
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                f"<Project><PropertyGroup><TargetFrameworks>{tfms}</TargetFrameworks></PropertyGroup></Project>"
+            )
+        return root
+
+    def _main_after_rehearsal_prep(self, rehearsal: Path) -> int:
         with tempfile.TemporaryDirectory() as directory:
-            checkout = Path(directory)
-            for relative in PRODUCT_PROPS:
-                path = checkout / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(
-                    "<Project><PropertyGroup><TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks></PropertyGroup></Project>"
-                )
-            self.assertEqual(proof.TFMS, source_frameworks(checkout), "historical pin, must not track main")
+            root = Path(directory)
+            core, extensions, studio = root / "core", root / "extensions", root / "studio"
+            for path in (core, extensions, studio):
+                path.mkdir()
+            dotnet = root / "dotnet"
+            dotnet.write_text("", encoding="utf-8")
+            argv = [
+                "run_mapped_slack_package_proof.py",
+                "--rehearsal", str(rehearsal.resolve()),
+                "--core-source", str(core),
+                "--extensions-source", str(extensions),
+                "--studio-source", str(studio),
+                "--output-dir", str(root / "output"),
+                "--dotnet", str(dotnet),
+            ]
+            with (
+                patch.object(proof, "require_pinned_source"),
+                patch.object(proof, "require_prepared_rehearsal", return_value=({}, {}, "patch")),
+                patch.object(proof, "compare_mapped_source", side_effect=RuntimeError("reached pack")),
+                patch.object(sys, "argv", argv),
+            ):
+                return proof.main()
+
+    def test_main_accepts_tfms_that_match_the_mapped_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rehearsal = self._write_product_props(Path(directory), "net8.0;net9.0;net10.0")
+            with self.assertRaisesRegex(RuntimeError, "reached pack"):
+                self._main_after_rehearsal_prep(rehearsal)
+
+    def test_main_rejects_tfms_that_drift_from_the_mapped_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rehearsal = self._write_product_props(Path(directory), "net9.0;net10.0")
+            with self.assertRaisesRegex(
+                ValueError,
+                r"historical pin, must not track main: TFMS \('net8.0', 'net9.0', 'net10.0'\) != mapped source \('net9.0', 'net10.0'\)",
+            ):
+                self._main_after_rehearsal_prep(rehearsal)
 
     def test_prepared_source_profile_accepts_only_reviewed_source_commits(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

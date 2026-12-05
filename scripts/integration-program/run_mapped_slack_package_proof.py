@@ -27,6 +27,7 @@ from xml.etree import ElementTree
 
 import run_slack_package_proof as shared
 from product_layout import current_path, map_path
+from source_frameworks import source_frameworks
 import verify_import_source_tip_refresh as source_tip_refresh
 import verify_import_source_tip_refresh_r2 as source_tip_refresh_r2
 import verify_import_source_tip_refresh_r5 as source_tip_refresh_r5
@@ -278,6 +279,12 @@ def require_pinned_source(root: Path, expected_sha: str, name: str) -> None:
     status = git_value(root, "status", "--porcelain", "--untracked-files=all")
     if actual != expected_sha or status:
         raise RuntimeError(f"{name} source must be clean at {expected_sha}: head={actual}, status={status!r}")
+
+
+def require_historical_tfms(rehearsal: Path) -> None:
+    actual = tuple(source_frameworks(rehearsal))
+    if TFMS != actual:
+        raise ValueError(f"historical pin, must not track main: TFMS {TFMS} != mapped source {actual}")
 
 
 def compare_mapped_source(rehearsal: Path, extensions: Path) -> list[dict[str, str]]:
@@ -1062,6 +1069,10 @@ def main() -> int:
         source_link_assembly = None
         source_link_version = None
         source_link_payload_sha256 = None
+
+    # Manifest pin: rehearsal is the mapped 8e893e02 source. TFMS must match it and must not track main.
+    if source_commits == SOURCE_COMMITS:
+        require_historical_tfms(rehearsal)
 
     output_argument = args.output_dir.expanduser().absolute()
     reject_symlink_ancestors(output_argument)
