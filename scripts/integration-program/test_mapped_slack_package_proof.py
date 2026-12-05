@@ -18,13 +18,19 @@ sys.path.insert(0, str(SCRIPTS))
 
 from package_impact import InventoryGraph
 import run_mapped_slack_package_proof as proof  # noqa: E402
-from source_frameworks import PRODUCT_PROPS  # noqa: E402
 import verify_mapped_slack_consumer_provenance as provenance_recheck  # noqa: E402
+
+# The prepared 8e893e02 rehearsal uses this historical layout, not core/src, extensions/src, studio/src.
+_HISTORICAL_PRODUCT_PROPS = (
+    "src/Directory.Build.props",
+    "src/extensions/Directory.Build.props",
+    "src/studio/Directory.Build.props",
+)
 
 
 class MappedSlackPackageProofTests(unittest.TestCase):
     def _write_product_props(self, root: Path, tfms: str) -> Path:
-        for relative in PRODUCT_PROPS:
+        for relative in _HISTORICAL_PRODUCT_PROPS:
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(

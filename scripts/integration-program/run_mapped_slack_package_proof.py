@@ -27,7 +27,7 @@ from xml.etree import ElementTree
 
 import run_slack_package_proof as shared
 from product_layout import current_path, map_path
-from source_frameworks import source_frameworks
+from source_frameworks import props_frameworks
 import verify_import_source_tip_refresh as source_tip_refresh
 import verify_import_source_tip_refresh_r2 as source_tip_refresh_r2
 import verify_import_source_tip_refresh_r5 as source_tip_refresh_r5
@@ -281,8 +281,23 @@ def require_pinned_source(root: Path, expected_sha: str, name: str) -> None:
         raise RuntimeError(f"{name} source must be clean at {expected_sha}: head={actual}, status={status!r}")
 
 
+# Historical product props in the prepared 8e893e02 rehearsal. current_path maps them
+# to core/src, extensions/src and studio/src when the root is a current monorepo.
+_HISTORICAL_PRODUCT_PROPS = (
+    "src/Directory.Build.props",
+    "src/extensions/Directory.Build.props",
+    "src/studio/Directory.Build.props",
+)
+
+
 def require_historical_tfms(rehearsal: Path) -> None:
-    actual = tuple(source_frameworks(rehearsal))
+    found = {
+        relative: props_frameworks(current_path(rehearsal, relative))
+        for relative in _HISTORICAL_PRODUCT_PROPS
+    }
+    if len(set(found.values())) != 1:
+        raise ValueError(f"Product Directory.Build.props disagree on TargetFrameworks: {found}")
+    actual = next(iter(found.values()))
     if TFMS != actual:
         raise ValueError(f"historical pin, must not track main: TFMS {TFMS} != mapped source {actual}")
 
