@@ -1,5 +1,6 @@
 using CShells;
 using CShells.Features;
+using CShells.Lifecycle;
 using Elsa.ServiceBus.Rebus.Options;
 using Elsa.ServiceBus.Rebus.Services;
 using Elsa.ServiceBus.Rebus.ShellFeatures.Handlers;
@@ -29,6 +30,7 @@ public class RebusFeature(ShellFeatureContext context) : IShellFeature
     /// <inheritdoc />
     public void ConfigureServices(IServiceCollection services)
     {
+        _ = context;
         services.Configure<RebusOptions>(_ => { });
         services.AddSingleton(new InMemNetwork());
         services.AddRebus((configure, provider) =>
