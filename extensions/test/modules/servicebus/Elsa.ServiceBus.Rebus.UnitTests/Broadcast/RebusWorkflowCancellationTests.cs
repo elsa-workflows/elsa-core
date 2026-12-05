@@ -1,14 +1,17 @@
 using System.Collections.Concurrent;
 using Elsa.Common;
 using Elsa.ServiceBus.Rebus.Handlers;
+using Elsa.ServiceBus.Rebus.Messages;
 using Elsa.ServiceBus.Rebus.Options;
 using Elsa.ServiceBus.Rebus.Services;
 using Elsa.ServiceBus.Rebus.ShellFeatures;
 using Elsa.ServiceBus.Rebus.ShellFeatures.IngressSources;
+using Elsa.ServiceBus.Rebus.UnitTests.ShellFeatures;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Requests;
+using Elsa.Workflows.Runtime.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -72,6 +75,61 @@ public class RebusWorkflowCancellationTests
         Assert.Null(secondException);
         Assert.Equal(2, cluster.Attempts("instance-1"));
         Assert.Equal(1, cluster.Cancellations("instance-1"));
+    }
+
+    [Fact]
+    public async Task Cancel_WhileAnotherInstanceRunsTheWorkflow_StopsThatRun_AndTheWorkflowStaysCancelledAfterItCommits()
+    {
+        var network = new InMemNetwork();
+        var cluster = new Cluster();
+        var hostCycles = NewExecutionCycleRegistry();
+        await using var host = await BroadcastInstance.StartAsync(network, configureServices: services => cluster.Configure(services, hostCycles));
+        await using var receiver = await BroadcastInstance.StartAsync(network, configureServices: cluster.Configure);
+
+        // The host takes no work, so the receiver handles the cancel while the host runs the workflow.
+        await host.Provider.GetRequiredService<RebusWorkBusIngressSource>().PauseAsync(CancellationToken.None);
+        var run = new RunningWorkflow(cluster, "instance-1");
+        using var cycle = hostCycles.BeginCycle("instance-1", null, CancellationToken.None, run.Cancel);
+
+        await Dispatch(host, "instance-1");
+
+        await run.Cancelled.Task.WaitAsync(Timeout);
+        await cluster.Signal("instance-1").Task.WaitAsync(Timeout);
+        await run.CommitAsync();
+
+        var options = host.Provider.GetRequiredService<IOptions<RebusOptions>>().Value;
+        Assert.True(cycle.CancellationToken.IsCancellationRequested);
+        Assert.Equal(WorkflowSubStatus.Cancelled, cluster.PersistedSubStatus("instance-1"));
+        Assert.Equal(1, cluster.Attempts("instance-1"));
+        Assert.Equal(0, network.Count(options.ResolveQueueName(options.ErrorQueueName, "shell-a")));
+        Assert.Equal(0, network.Count(options.ResolveQueueName(options.InputQueueName, "shell-a")));
+    }
+
+    [Fact]
+    public async Task RunSignal_CancelsOnlyTheRunOfThatWorkflowInstance()
+    {
+        var cycles = NewExecutionCycleRegistry();
+        using var target = cycles.BeginCycle("instance-1", null, CancellationToken.None);
+        using var other = cycles.BeginCycle("instance-2", null, CancellationToken.None);
+        var handler = new CancelRunningWorkflowHandler(cycles, NullLogger<CancelRunningWorkflowHandler>.Instance);
+
+        await handler.Handle(new CancelRunningWorkflowMessage("instance-1"));
+
+        Assert.True(target.CancellationToken.IsCancellationRequested);
+        Assert.False(other.CancellationToken.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task RunSignal_WhenTheWorkflowInstanceIsNotRunningHere_DoesNothingAndDoesNotThrow()
+    {
+        var cycles = NewExecutionCycleRegistry();
+        using var other = cycles.BeginCycle("instance-2", null, CancellationToken.None);
+        var handler = new CancelRunningWorkflowHandler(cycles, NullLogger<CancelRunningWorkflowHandler>.Instance);
+
+        var exception = await Record.ExceptionAsync(() => handler.Handle(new CancelRunningWorkflowMessage("instance-1")));
+
+        Assert.Null(exception);
+        Assert.False(other.CancellationToken.IsCancellationRequested);
     }
 
     private static async Task Dispatch(BroadcastInstance instance, string workflowInstanceId)
@@ -155,7 +213,34 @@ public class RebusWorkflowCancellationTests
     {
         var clock = Substitute.For<ISystemClock>();
         clock.UtcNow.Returns(CancellingAt.AddSeconds(5));
-        return new CancelWorkflowHandler(runtime, store ?? Substitute.For<IWorkflowInstanceStore>(), clock, NullLogger<CancelWorkflowHandler>.Instance);
+        // The broadcast bus is not started, so the run signal cannot be published and the handler goes on without it.
+        return new CancelWorkflowHandler(runtime, store ?? Substitute.For<IWorkflowInstanceStore>(), clock, TestBroadcast.Create(), NullLogger<CancelWorkflowHandler>.Instance);
+    }
+
+    private static ExecutionCycleRegistry NewExecutionCycleRegistry() =>
+        new(Substitute.For<IIngressSourceRegistry>(), Substitute.For<ISystemClock>(), null);
+
+    /// <summary>
+    /// A workflow run held in memory by one instance. Cancelling it cancels its execution context, like the execution-cycle
+    /// handle does in the runtime, so its next commit records the workflow instance as cancelled.
+    /// </summary>
+    private sealed class RunningWorkflow(Cluster cluster, string workflowInstanceId)
+    {
+        private volatile bool _cancelled;
+
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Cancel()
+        {
+            _cancelled = true;
+            Cancelled.TrySetResult();
+        }
+
+        public Task CommitAsync()
+        {
+            cluster.Persist(workflowInstanceId, _cancelled ? WorkflowSubStatus.Cancelled : WorkflowSubStatus.Executing);
+            return Task.CompletedTask;
+        }
     }
 
     /// <summary>A workflow runtime whose client records the cancellation, or fails it.</summary>
@@ -188,6 +273,7 @@ public class RebusWorkflowCancellationTests
         private readonly ConcurrentDictionary<string, int> _attempts = new();
         private readonly ConcurrentDictionary<string, bool> _cancelled = new();
         private readonly ConcurrentDictionary<string, TaskCompletionSource> _signals = new();
+        private readonly ConcurrentDictionary<string, WorkflowSubStatus> _persisted = new();
 
         public Cluster()
         {
@@ -200,7 +286,10 @@ public class RebusWorkflowCancellationTests
                 {
                     _attempts.AddOrUpdate(id, 1, (key, count) => count + 1);
                     if (_cancelled.TryAdd(id, true))
+                    {
+                        Persist(id, WorkflowSubStatus.Cancelled);
                         Signal(id).TrySetResult();
+                    }
                     return Task.CompletedTask;
                 });
                 return new ValueTask<IWorkflowClient>(client);
@@ -213,10 +302,17 @@ public class RebusWorkflowCancellationTests
 
         public int Cancellations(string id) => _cancelled.ContainsKey(id) ? 1 : 0;
 
+        public WorkflowSubStatus? PersistedSubStatus(string id) => _persisted.TryGetValue(id, out var subStatus) ? subStatus : null;
+
+        public void Persist(string id, WorkflowSubStatus subStatus) => _persisted[id] = subStatus;
+
         public TaskCompletionSource Signal(string id) => _signals.GetOrAdd(id, key => new(TaskCreationOptions.RunContinuationsAsynchronously));
 
-        public void Configure(IServiceCollection services)
+        public void Configure(IServiceCollection services) => Configure(services, NewExecutionCycleRegistry());
+
+        public void Configure(IServiceCollection services, IExecutionCycleRegistry executionCycles)
         {
+            services.AddSingleton(executionCycles);
             services.AddSingleton(Runtime);
             services.AddSingleton(Substitute.For<IWorkflowInstanceStore>());
             services.AddSingleton(Substitute.For<ISystemClock>());

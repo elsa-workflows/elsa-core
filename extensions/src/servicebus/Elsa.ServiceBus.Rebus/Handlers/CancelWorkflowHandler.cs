@@ -1,4 +1,6 @@
 using Elsa.Common;
+using Elsa.ServiceBus.Rebus.Messages;
+using Elsa.ServiceBus.Rebus.Services;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Runtime;
@@ -16,17 +18,25 @@ namespace Elsa.ServiceBus.Rebus.Handlers;
 /// Exactly one instance receives each request. Delivery is at-least-once, so a redelivered request finds the workflow instance
 /// already finished, which cancelling treats as nothing to do and does not throw. A genuine failure restores the Cancelling
 /// mark and rethrows, so Rebus retries the request and finally moves it to the error queue, which can be replayed.
+/// <para>
+/// Before cancelling, the handler broadcasts a <see cref="CancelRunningWorkflowMessage"/>, so an instance that is running the
+/// workflow instance stops the run in memory (see <see cref="CancelRunningWorkflowHandler"/>). The broadcast is best effort:
+/// if it cannot be published, the failure is logged and the cancellation is still persisted.
+/// </para>
 /// </remarks>
 [UsedImplicitly]
 public class CancelWorkflowHandler(
     IWorkflowRuntime workflowRuntime,
     IWorkflowInstanceStore workflowInstanceStore,
     ISystemClock systemClock,
+    RebusBroadcastBus broadcastBus,
     ILogger<CancelWorkflowHandler> logger) : IHandleMessages<DispatchCancelWorkflowRequest>
 {
     /// <inheritdoc />
     public async Task Handle(DispatchCancelWorkflowRequest request)
     {
+        await SignalRunningInstanceAsync(request.WorkflowInstanceId);
+
         try
         {
             var client = await workflowRuntime.CreateClientAsync(request.WorkflowInstanceId);
@@ -42,6 +52,21 @@ public class CancelWorkflowHandler(
             // in Cancelling.
             await RestoreIfMarkedAsync(request, exception);
             throw;
+        }
+    }
+
+    private async Task SignalRunningInstanceAsync(string workflowInstanceId)
+    {
+        try
+        {
+            await broadcastBus.PublishAsync(new CancelRunningWorkflowMessage(workflowInstanceId));
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(
+                exception,
+                "Could not broadcast the cancellation of workflow instance {WorkflowInstanceId}. An instance that is running it is not told to stop the run.",
+                workflowInstanceId);
         }
     }
 

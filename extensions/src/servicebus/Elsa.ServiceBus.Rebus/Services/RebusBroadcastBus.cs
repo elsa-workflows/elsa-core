@@ -59,14 +59,13 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
         }
 
         var queue = rebusOptions.ResolveBroadcastQueueName(shellId);
-        var errorQueue = rebusOptions.ResolveQueueName(rebusOptions.ErrorQueueName, shellId);
 
         // Start blocks while the transport declares its queue, so keep it off the caller's thread.
         var bus = await Task.Run(() => Configure.With(new BroadcastHandlerActivator(provider))
             .Transport(t => configureTransport(t, queue))
             .Options(o =>
             {
-                o.RetryStrategy(errorQueueName: errorQueue, maxDeliveryAttempts: rebusOptions.MaxDeliveryAttempts);
+                o.RetryStrategy(maxDeliveryAttempts: rebusOptions.MaxDeliveryAttempts);
                 o.Register<IErrorHandler>(_ => new LogAndDropErrorHandler(logger, rebusOptions.MaxDeliveryAttempts));
             })
             .Start(), CancellationToken.None);
