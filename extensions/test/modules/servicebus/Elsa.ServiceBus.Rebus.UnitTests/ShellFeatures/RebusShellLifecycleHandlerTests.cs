@@ -30,7 +30,7 @@ public class RebusShellLifecycleHandlerTests
     {
         var services = new ServiceCollection();
 
-        new RebusFeature().ConfigureServices(services);
+        TestFeature().ConfigureServices(services);
 
         Assert.Contains(services, x => x.ServiceType == typeof(IShellInitializer) && x.ImplementationType == typeof(RebusShellLifecycleHandler));
         Assert.Contains(services, x => x.ServiceType == typeof(IShellTerminator) && x.ImplementationType == typeof(RebusShellLifecycleHandler));
@@ -54,7 +54,7 @@ public class RebusShellLifecycleHandlerTests
         var bus = FakeBus.Create(new RecordingWorkersApi());
         var handler = CreateHandler(bus);
 
-        await handler.TerminateAsync();
+        await handler.TerminateAsync(CancellationToken.None);
 
         bus.Received(1).Dispose();
     }
@@ -91,6 +91,51 @@ public class RebusShellLifecycleHandlerTests
         await terminate.WaitAsync(TimeSpan.FromSeconds(5));
         await pause;
         bus.Received(1).Dispose();
+    }
+
+    [Fact]
+    public async Task TerminateAsync_DisposesTheBusWhenTheWaitIsCancelled()
+    {
+        var workers = new BlockingWorkersApi();
+        var bus = FakeBus.Create(workers);
+        var workBus = new RebusWorkBus(bus, TestOptions.Create());
+        var handler = new RebusShellLifecycleHandler(workBus, NullLogger<RebusShellLifecycleHandler>.Instance);
+
+        using var pauseCts = new CancellationTokenSource();
+        var pause = workBus.PauseAsync(pauseCts.Token);
+        await workers.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await pauseCts.CancelAsync();
+        await Record.ExceptionAsync(() => pause);
+
+        using var stopCts = new CancellationTokenSource();
+        await stopCts.CancelAsync();
+        var exception = await Record.ExceptionAsync(() => handler.TerminateAsync(stopCts.Token));
+
+        Assert.Null(exception);
+        bus.Received(1).Dispose();
+
+        workers.Release.SetResult();
+    }
+
+    [Fact]
+    public async Task StartAsync_AfterStop_ThrowsObjectDisposedException()
+    {
+        var workBus = new RebusWorkBus(FakeBus.Create(new RecordingWorkersApi()), TestOptions.Create());
+        await workBus.StopAsync(CancellationToken.None);
+
+        var exception = await Record.ExceptionAsync(() => workBus.StartAsync(CancellationToken.None));
+
+        Assert.IsType<ObjectDisposedException>(exception);
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenNumberOfWorkersIsLessThanOne_Throws()
+    {
+        var workBus = new RebusWorkBus(FakeBus.Create(new RecordingWorkersApi()), TestOptions.Create(numberOfWorkers: 0));
+
+        var exception = await Record.ExceptionAsync(() => workBus.StartAsync(CancellationToken.None));
+
+        Assert.IsType<ArgumentOutOfRangeException>(exception);
     }
 
     private static RebusShellLifecycleHandler CreateHandler(IBus bus, int numberOfWorkers = 1)

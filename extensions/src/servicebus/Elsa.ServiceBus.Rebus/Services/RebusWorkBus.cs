@@ -28,21 +28,43 @@ public class RebusWorkBus(IBus bus, IOptions<RebusOptions> options)
 
     private readonly SemaphoreSlim _mutex = new(1, 1);
     private Task _inFlight = Task.CompletedTask;
+    private bool _disposed;
 
     /// <summary>Starts consuming with <see cref="RebusOptions.NumberOfWorkers"/> workers. Also used to resume after a pause.</summary>
-    public Task StartAsync(CancellationToken cancellationToken) => SetNumberOfWorkersAsync(options.Value.NumberOfWorkers, cancellationToken);
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        var count = options.Value.NumberOfWorkers;
+        if (count < 1)
+            throw new ArgumentOutOfRangeException(nameof(RebusOptions.NumberOfWorkers), count, $"{nameof(RebusOptions.NumberOfWorkers)} must be at least 1.");
+
+        return SetNumberOfWorkersAsync(count, cancellationToken);
+    }
 
     /// <summary>Stops consuming, waiting for in-flight handlers.</summary>
     public Task PauseAsync(CancellationToken cancellationToken) => SetNumberOfWorkersAsync(0, cancellationToken);
 
-    /// <summary>Waits for any in-flight worker-count change, then disposes the bus.</summary>
-    public async Task DisposeAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Waits for any in-flight worker-count change, then disposes the bus. If the token fires during the wait, the bus
+    /// is still disposed.
+    /// </summary>
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
-        await _mutex.WaitAsync(cancellationToken);
+        // Do not pass the token to WaitAsync: a cancelled terminator must still enter and dispose the bus.
+        await _mutex.WaitAsync(CancellationToken.None);
         try
         {
-            await WaitForInFlightAsync(cancellationToken);
-            bus.Dispose();
+            if (_disposed)
+                return;
+
+            try
+            {
+                await WaitForInFlightAsync(cancellationToken);
+            }
+            finally
+            {
+                _disposed = true;
+                bus.Dispose();
+            }
         }
         finally
         {
@@ -55,6 +77,7 @@ public class RebusWorkBus(IBus bus, IOptions<RebusOptions> options)
         await _mutex.WaitAsync(cancellationToken);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             await WaitForInFlightAsync(cancellationToken);
             var task = Task.Run(() => bus.Advanced.Workers.SetNumberOfWorkers(numberOfWorkers), CancellationToken.None);
             _inFlight = task;

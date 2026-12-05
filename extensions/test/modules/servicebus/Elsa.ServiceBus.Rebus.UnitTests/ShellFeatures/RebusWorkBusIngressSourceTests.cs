@@ -8,6 +8,7 @@ using Elsa.Workflows.Runtime;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Rebus.Bus;
 using Rebus.Bus.Advanced;
 using Rebus.Config;
@@ -23,7 +24,7 @@ public class RebusWorkBusIngressSourceTests
     {
         var services = new ServiceCollection();
 
-        new RebusFeature().ConfigureServices(services);
+        TestFeature().ConfigureServices(services);
 
         Assert.Contains(services, x => x.ServiceType == typeof(RebusWorkBusIngressSource) && x.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, x => x.ServiceType == typeof(IIngressSource) && x.Lifetime == ServiceLifetime.Singleton);
@@ -118,7 +119,7 @@ public class RebusWorkBusIngressSourceTests
     public async Task BusStart_WithoutTransport_FailsWithAClearMessage()
     {
         var services = new ServiceCollection().AddLogging();
-        new RebusFeature().ConfigureServices(services);
+        TestFeature().ConfigureServices(services);
         await using var provider = services.BuildServiceProvider();
 
         var exception = Record.Exception(() => provider.GetRequiredService<RebusWorkBus>());
@@ -164,13 +165,113 @@ public class RebusWorkBusIngressSourceTests
         Assert.Equal("during-pause", message.Label);
     }
 
+    [Fact]
+    public async Task TwoShells_WithTheSameOptions_GetDistinctQueueNames()
+    {
+        var names = new List<(string Input, string Error)>();
+
+        foreach (var shellId in new[] { "shell-a", "shell-b" })
+        {
+            string? input = null;
+            var services = new ServiceCollection().AddLogging();
+            services.Configure<RebusOptions>(o =>
+            {
+                o.QueueNamePrefix = "shared";
+                o.InputQueueName = "work";
+                o.ErrorQueueName = "errors";
+                o.ConfigureTransport = (t, queue) =>
+                {
+                    input = queue;
+                    t.UseInMemoryTransport(new InMemNetwork(), queue);
+                };
+            });
+            TestFeature(shellId).ConfigureServices(services);
+
+            await using var provider = services.BuildServiceProvider();
+            _ = provider.GetRequiredService<RebusWorkBus>();
+
+            var options = provider.GetRequiredService<IOptions<RebusOptions>>().Value;
+            names.Add((input!, options.ResolveQueueName(options.ErrorQueueName, shellId)));
+        }
+
+        Assert.Equal("shared.shell-a.work", names[0].Input);
+        Assert.Equal("shared.shell-b.work", names[1].Input);
+        Assert.Equal("shared.shell-a.errors", names[0].Error);
+        Assert.Equal("shared.shell-b.errors", names[1].Error);
+        Assert.NotEqual(names[0].Input, names[1].Input);
+        Assert.NotEqual(names[0].Error, names[1].Error);
+    }
+
+    [Fact]
+    public async Task FailedMessage_IsMovedToThePrefixedErrorQueue_AfterConfiguredAttempts()
+    {
+        const int attempts = 2;
+        const string shellId = "shell-a";
+        var network = new InMemNetwork();
+        var counter = new AttemptCounter();
+        var services = new ServiceCollection().AddLogging();
+        services.AddSingleton(counter);
+        services.Configure<RebusOptions>(o =>
+        {
+            o.QueueNamePrefix = "shared";
+            o.InputQueueName = "work";
+            o.ErrorQueueName = "errors";
+            o.MaxDeliveryAttempts = attempts;
+            o.ConfigureTransport = (t, queue) => t.UseInMemoryTransport(network, queue);
+        });
+        TestFeature(shellId).ConfigureServices(services);
+        services.AddRebusHandler<FailingHandler>();
+
+        await using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<RebusOptions>>().Value;
+        var errorQueue = options.ResolveQueueName(options.ErrorQueueName, shellId);
+        var bus = provider.GetRequiredService<IBus>();
+        var workBus = provider.GetRequiredService<RebusWorkBus>();
+        var handler = new RebusShellLifecycleHandler(workBus, NullLogger<RebusShellLifecycleHandler>.Instance);
+
+        try
+        {
+            await handler.InitializeAsync();
+            await bus.SendLocal(new Boom());
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!timeout.Token.IsCancellationRequested && network.GetCount(errorQueue) == 0)
+                await Task.Delay(50, timeout.Token);
+
+            Assert.Equal(1, network.GetCount(errorQueue));
+            Assert.Equal(attempts, counter.Count);
+        }
+        finally
+        {
+            await handler.TerminateAsync();
+        }
+    }
+
+    public record Boom;
+
+    public sealed class FailingHandler(AttemptCounter counter) : IHandleMessages<Boom>
+    {
+        public Task Handle(Boom message)
+        {
+            counter.Increment();
+            throw new InvalidOperationException("handler failed");
+        }
+    }
+
+    public sealed class AttemptCounter
+    {
+        private int _count;
+        public int Count => Volatile.Read(ref _count);
+        public void Increment() => Interlocked.Increment(ref _count);
+    }
+
     private static InMemoryBus CreateInMemoryBus()
     {
         var received = new TaskCompletionSource<Ping>(TaskCreationOptions.RunContinuationsAsynchronously);
         var network = new InMemNetwork();
         var services = new ServiceCollection().AddLogging();
-        services.Configure<RebusOptions>(o => o.ConfigureTransport = t => t.UseInMemoryTransport(network, "elsa-rebus-drain-test"));
-        new RebusFeature().ConfigureServices(services);
+        services.Configure<RebusOptions>(o => o.ConfigureTransport = (t, queue) => t.UseInMemoryTransport(network, queue));
+        TestFeature().ConfigureServices(services);
         services.AddSingleton(received);
         services.AddRebusHandler<PingHandler>();
         return new InMemoryBus(services.BuildServiceProvider(), received);

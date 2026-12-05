@@ -1,10 +1,15 @@
+using CShells;
 using Elsa.ServiceBus.Rebus.Options;
+using Elsa.ServiceBus.Rebus.ShellFeatures;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Rebus.Bus;
 using Rebus.Bus.Advanced;
 
 namespace Elsa.ServiceBus.Rebus.UnitTests.ShellFeatures;
+
+internal static RebusFeature TestFeature(string shellId = "test") =>
+    new(new ShellSettings { Id = shellId });
 
 internal static class TestOptions
 {

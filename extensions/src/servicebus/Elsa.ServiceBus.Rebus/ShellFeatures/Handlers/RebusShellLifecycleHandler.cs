@@ -46,7 +46,7 @@ public class RebusShellLifecycleHandler(RebusWorkBus workBus, ILogger<RebusShell
         try
         {
             logger.LogInformation("Stopping Rebus work bus for shell");
-            await workBus.DisposeAsync(cancellationToken);
+            await workBus.StopAsync(cancellationToken);
             logger.LogInformation("Rebus work bus stopped successfully");
         }
         catch (Exception ex)
