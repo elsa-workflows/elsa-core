@@ -50,6 +50,46 @@ public class RebusRabbitMqTransportConfiguratorTests
     }
 
     [Fact]
+    public void ConfigureBroadcast_RegistersTheTransportWithoutConnecting()
+    {
+        var options = new RebusRabbitMqOptions { ConnectionString = ConnectionString };
+        using var activator = new BuiltinHandlerActivator();
+
+        var exception = Record.Exception(() => Configure.With(activator)
+            .Transport(t => RebusRabbitMqTransportConfigurator.ConfigureBroadcast(t, "shared.shell-a.broadcast.instance", options)));
+
+        Assert.Null(exception);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void ConfigureBroadcast_WithoutConnectionString_ThrowsWithAClearMessage(string? connectionString)
+    {
+        var options = new RebusRabbitMqOptions { ConnectionString = connectionString };
+        using var activator = new BuiltinHandlerActivator();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => Configure.With(activator)
+            .Transport(t => RebusRabbitMqTransportConfigurator.ConfigureBroadcast(t, "broadcast", options)));
+
+        Assert.Contains(nameof(RebusRabbitMqOptions.ConnectionString), exception.Message);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void ConfigureBroadcast_WithoutQueueName_Throws(string? queueName)
+    {
+        var options = new RebusRabbitMqOptions { ConnectionString = ConnectionString };
+        using var activator = new BuiltinHandlerActivator();
+
+        Assert.ThrowsAny<ArgumentException>(() => Configure.With(activator)
+            .Transport(t => RebusRabbitMqTransportConfigurator.ConfigureBroadcast(t, queueName!, options)));
+    }
+
+    [Fact]
     public void QuorumQueueArguments_OnlyDeclareTheQueueType()
     {
         var arguments = RebusRabbitMqTransportConfigurator.QuorumQueueArguments();

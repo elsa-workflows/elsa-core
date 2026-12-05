@@ -217,7 +217,7 @@ public class RebusWorkBusIngressSourceTests
             o.InputQueueName = "work";
             o.ErrorQueueName = "errors";
             o.MaxDeliveryAttempts = attempts;
-            o.ConfigureTransport = (t, queue) => t.UseInMemoryTransport(network, queue);
+            o.UseInMemory(network);
         });
         TestFeature.Create(shellId).ConfigureServices(services);
         services.AddRebusHandler<FailingHandler>();
@@ -227,7 +227,7 @@ public class RebusWorkBusIngressSourceTests
         var errorQueue = options.ResolveQueueName(options.ErrorQueueName, shellId);
         var bus = provider.GetRequiredService<IBus>();
         var workBus = provider.GetRequiredService<RebusWorkBus>();
-        var handler = new RebusShellLifecycleHandler(workBus, NullLogger<RebusShellLifecycleHandler>.Instance);
+        var handler = new RebusShellLifecycleHandler(workBus, provider.GetRequiredService<RebusBroadcastBus>(), NullLogger<RebusShellLifecycleHandler>.Instance);
 
         // A second bus consumes the error queue, so arrival there is signalled instead of polled for.
         using var errorQueueActivator = new BuiltinHandlerActivator();
@@ -278,7 +278,7 @@ public class RebusWorkBusIngressSourceTests
         var received = new TaskCompletionSource<Ping>(TaskCreationOptions.RunContinuationsAsynchronously);
         var network = new InMemNetwork();
         var services = new ServiceCollection().AddLogging();
-        services.Configure<RebusOptions>(o => o.ConfigureTransport = (t, queue) => t.UseInMemoryTransport(network, queue));
+        services.Configure<RebusOptions>(o => o.UseInMemory(network));
         TestFeature.Create().ConfigureServices(services);
         services.AddSingleton(received);
         services.AddRebusHandler<PingHandler>();
@@ -315,7 +315,7 @@ public class RebusWorkBusIngressSourceTests
         public TaskCompletionSource<Ping> Received { get; } = received;
         public IBus Bus { get; } = provider.GetRequiredService<IBus>();
         public RebusWorkBusIngressSource Source { get; } = provider.GetRequiredService<RebusWorkBusIngressSource>();
-        public RebusShellLifecycleHandler Handler { get; } = new(provider.GetRequiredService<RebusWorkBus>(), NullLogger<RebusShellLifecycleHandler>.Instance);
+        public RebusShellLifecycleHandler Handler { get; } = new(provider.GetRequiredService<RebusWorkBus>(), provider.GetRequiredService<RebusBroadcastBus>(), NullLogger<RebusShellLifecycleHandler>.Instance);
 
         public async ValueTask DisposeAsync()
         {

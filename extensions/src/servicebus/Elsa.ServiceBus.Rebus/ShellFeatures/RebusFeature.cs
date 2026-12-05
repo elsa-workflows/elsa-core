@@ -20,6 +20,8 @@ namespace Elsa.ServiceBus.Rebus.ShellFeatures;
 /// <summary>
 /// Shell feature that adds the Rebus work bus: it is started when the shell activates, paused at drain start and disposed
 /// after drain. The host must set <see cref="RebusOptions.ConfigureTransport"/>; without a transport the bus fails to start.
+/// It also adds the per-instance broadcast bus (<see cref="RebusBroadcastBus"/>), which needs
+/// <see cref="RebusOptions.ConfigureBroadcastTransport"/> and is not paused at drain start.
 /// Queue names are resolved by <see cref="RebusOptions"/> from an optional prefix, this shell's id, and the configured
 /// unprefixed names, and the resolved input queue name is passed to the transport. Retry uses
 /// <see cref="RebusOptions.MaxDeliveryAttempts"/> and the resolved error queue, set explicitly rather than left to library defaults.
@@ -37,7 +39,9 @@ public class RebusFeature(ShellSettings settings) : IShellFeature
             .Validate(o => o.NumberOfWorkers >= 1, $"{nameof(RebusOptions)}.{nameof(RebusOptions.NumberOfWorkers)} must be at least 1.")
             .Validate(o => o.MaxDeliveryAttempts >= 1, $"{nameof(RebusOptions)}.{nameof(RebusOptions.MaxDeliveryAttempts)} must be at least 1.")
             .Validate(o => !string.IsNullOrWhiteSpace(o.InputQueueName), $"{nameof(RebusOptions)}.{nameof(RebusOptions.InputQueueName)} is required.")
-            .Validate(o => !string.IsNullOrWhiteSpace(o.ErrorQueueName), $"{nameof(RebusOptions)}.{nameof(RebusOptions.ErrorQueueName)} is required.");
+            .Validate(o => !string.IsNullOrWhiteSpace(o.ErrorQueueName), $"{nameof(RebusOptions)}.{nameof(RebusOptions.ErrorQueueName)} is required.")
+            .Validate(o => !string.IsNullOrWhiteSpace(o.BroadcastQueueName), $"{nameof(RebusOptions)}.{nameof(RebusOptions.BroadcastQueueName)} is required.")
+            .Validate(o => !string.IsNullOrWhiteSpace(o.InstanceId), $"{nameof(RebusOptions)}.{nameof(RebusOptions.InstanceId)} is required.");
 
         // Rebus.ServiceProvider creates the bus with zero workers when startAutomatically is false, and registers it under the key.
         services.AddRebus(
@@ -77,6 +81,11 @@ public class RebusFeature(ShellSettings settings) : IShellFeature
             var bus = sp.GetRequiredService<IBusRegistry>().GetBus(RebusWorkBus.Key);
             return new RebusWorkBus(bus, sp.GetRequiredService<IOptions<RebusOptions>>(), sp.GetRequiredService<ILogger<RebusWorkBus>>());
         });
+        services.AddSingleton(sp => new RebusBroadcastBus(
+            settings.Id.Name,
+            sp,
+            sp.GetRequiredService<IOptions<RebusOptions>>(),
+            sp.GetRequiredService<ILogger<RebusBroadcastBus>>()));
         services.AddSingleton<RebusWorkBusIngressSource>();
         services.AddSingleton<IIngressSource>(sp => sp.GetRequiredService<RebusWorkBusIngressSource>());
 

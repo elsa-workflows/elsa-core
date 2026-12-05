@@ -37,6 +37,25 @@ public static class RebusRabbitMqTransportConfigurator
             .InputQueueOptions(queue => queue.SetArguments(QuorumQueueArguments()));
     }
 
+    /// <summary>
+    /// Configures the broadcast queue of one host instance as an exclusive, auto-delete, non-durable classic queue. The broker
+    /// removes it when the instance's connection closes, so queues of instances that are gone do not pile up. Only the broadcast
+    /// bus uses this; the work queue stays a quorum queue. Exclusive and auto-delete queues cannot be quorum queues, and nothing
+    /// is lost by that: a broadcast that is sent while an instance is down is not meant for it.
+    /// </summary>
+    public static void ConfigureBroadcast(StandardConfigurer<ITransport> transport, string broadcastQueueName, RebusRabbitMqOptions options)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(broadcastQueueName);
+
+        transport
+            .UseRabbitMq(options.GetConnectionString(), broadcastQueueName)
+            .InputQueueOptions(queue => queue
+                .SetDurable(false)
+                .SetExclusive(true)
+                .SetAutoDelete(true)
+                .SetArguments(new Dictionary<string, object>()));
+    }
+
     // These replace the library defaults, which include a classic-queue mirroring argument that does not apply to quorum queues.
     internal static Dictionary<string, object> QuorumQueueArguments() => new() { ["x-queue-type"] = "quorum" };
 }

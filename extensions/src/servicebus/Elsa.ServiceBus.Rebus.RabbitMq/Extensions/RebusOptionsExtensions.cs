@@ -6,12 +6,14 @@ using Elsa.ServiceBus.Rebus.RabbitMq.Options;
 namespace Elsa.Extensions;
 
 /// <summary>
-/// Configures the Rebus work bus to use RabbitMQ.
+/// Configures the Rebus work bus and broadcast bus to use RabbitMQ.
 /// </summary>
 public static class RebusOptionsExtensions
 {
     /// <summary>
-    /// Uses RabbitMQ as the Rebus transport. The work queue name is the one <see cref="RebusOptions"/> resolves for the shell.
+    /// Uses RabbitMQ as the Rebus transport. The work queue and the per-instance broadcast queue names are the ones
+    /// <see cref="RebusOptions"/> resolves for the shell. The work queue is a quorum queue; the broadcast queue is exclusive and
+    /// auto-delete.
     /// </summary>
     public static RebusOptions UseRabbitMq(this RebusOptions options, string connectionString) =>
         options.UseRabbitMq(new RebusRabbitMqOptions { ConnectionString = connectionString });
@@ -24,6 +26,8 @@ public static class RebusOptionsExtensions
     {
         options.ConfigureTransport = (transport, inputQueueName) =>
             RebusRabbitMqTransportConfigurator.Configure(transport, inputQueueName, rabbitMq);
+        options.ConfigureBroadcastTransport = (transport, broadcastQueueName) =>
+            RebusRabbitMqTransportConfigurator.ConfigureBroadcast(transport, broadcastQueueName, rabbitMq);
 
         return options;
     }

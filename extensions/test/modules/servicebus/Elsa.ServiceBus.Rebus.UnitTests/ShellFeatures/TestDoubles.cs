@@ -1,11 +1,16 @@
 using CShells;
 using Elsa.ServiceBus.Rebus.Options;
+using Elsa.ServiceBus.Rebus.Services;
 using Elsa.ServiceBus.Rebus.ShellFeatures;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Rebus.Bus;
 using Rebus.Bus.Advanced;
+using Rebus.Config;
+using Rebus.Transport.InMem;
 
 namespace Elsa.ServiceBus.Rebus.UnitTests.ShellFeatures;
 
@@ -17,9 +22,28 @@ internal static class TestFeature
 
 internal static class TestOptions
 {
+    /// <summary>Uses one in-memory network for both the work bus and the broadcast bus.</summary>
+    public static RebusOptions UseInMemory(this RebusOptions options, InMemNetwork network)
+    {
+        options.ConfigureTransport = (t, queue) => t.UseInMemoryTransport(network, queue);
+        options.ConfigureBroadcastTransport = (t, queue) => t.UseInMemoryTransport(network, queue);
+        return options;
+    }
+
     // Elsa.ServiceBus.Rebus.Options (the namespace) hides Microsoft.Extensions.Options.Options inside this namespace.
     public static IOptions<RebusOptions> Create(int numberOfWorkers = 1) =>
         Microsoft.Extensions.Options.Options.Create(new RebusOptions { NumberOfWorkers = numberOfWorkers });
+}
+
+internal static class TestBroadcast
+{
+    /// <summary>A broadcast bus on its own in-memory network, with no subscriptions unless the provider registers some.</summary>
+    public static RebusBroadcastBus Create(string shellId = "test", IServiceProvider? provider = null, RebusOptions? options = null) =>
+        new(
+            shellId,
+            provider ?? new ServiceCollection().BuildServiceProvider(),
+            Microsoft.Extensions.Options.Options.Create(options ?? new RebusOptions().UseInMemory(new InMemNetwork())),
+            NullLogger<RebusBroadcastBus>.Instance);
 }
 
 internal static class FakeBus

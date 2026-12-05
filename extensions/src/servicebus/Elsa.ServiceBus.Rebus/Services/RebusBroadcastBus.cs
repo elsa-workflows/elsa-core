@@ -1,0 +1,136 @@
+using Elsa.ServiceBus.Rebus.Options;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Rebus.Bus;
+using Rebus.Config;
+using Rebus.Retry.Simple;
+
+namespace Elsa.ServiceBus.Rebus.Services;
+
+/// <summary>
+/// The shell's per-instance broadcast bus: every running instance of the shell has its own queue and receives every
+/// broadcast. It is separate from the work bus, so pausing the work bus during drain does not pause it.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The bus is created in <see cref="StartAsync"/> and disposed in <see cref="StopAsync"/>, both called by
+/// <c>RebusShellLifecycleHandler</c>. It is not registered with Rebus.ServiceProvider: a bus that is not the default one is
+/// created by a hosted service, and shells do not start hosted services. The bus returned by <c>Start</c> is disposed here,
+/// since an injected <c>IBus</c> ignores <c>Dispose</c>.
+/// </para>
+/// <para>
+/// Broadcasts are published to a topic that carries the prefix and shell id, and each instance binds its queue to the topics
+/// of the message types registered with <c>AddRebusBroadcastHandler</c>. Delivery is at-least-once, and a broadcast sent while
+/// an instance is not running is not delivered to it.
+/// </para>
+/// </remarks>
+public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptions<RebusOptions> options, ILogger<RebusBroadcastBus> logger)
+{
+    private readonly object _gate = new();
+    private volatile IBus? _bus;
+    private bool _started;
+    private bool _stopped;
+
+    /// <summary>Creates the bus, starts it and subscribes it to the registered broadcast message types.</summary>
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var rebusOptions = options.Value;
+        var configureTransport = rebusOptions.ConfigureBroadcastTransport
+                                 ?? throw new InvalidOperationException(
+                                     $"No Rebus broadcast transport is configured. Set {nameof(RebusOptions)}.{nameof(RebusOptions.ConfigureBroadcastTransport)} to configure RabbitMQ, Azure Service Bus or, for tests, the in-memory transport.");
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_stopped, this);
+            if (_started)
+                throw new InvalidOperationException("The Rebus broadcast bus has already been started.");
+
+            _started = true;
+        }
+
+        var queue = rebusOptions.ResolveBroadcastQueueName(shellId);
+        var errorQueue = rebusOptions.ResolveQueueName(rebusOptions.ErrorQueueName, shellId);
+
+        // Start blocks while the transport declares its queue, so keep it off the caller's thread.
+        var bus = await Task.Run(() => Configure.With(new BroadcastHandlerActivator(provider))
+            .Transport(t => configureTransport(t, queue))
+            .Options(o => o.RetryStrategy(errorQueueName: errorQueue, maxDeliveryAttempts: rebusOptions.MaxDeliveryAttempts))
+            .Start(), CancellationToken.None);
+
+        try
+        {
+            foreach (var messageType in provider.GetServices<BroadcastSubscription>().Select(x => x.MessageType).Distinct())
+                await bus.Advanced.Topics.Subscribe(rebusOptions.ResolveBroadcastTopic(messageType, shellId));
+        }
+        catch
+        {
+            bus.Dispose();
+            throw;
+        }
+
+        lock (_gate)
+        {
+            if (!_stopped)
+            {
+                _bus = bus;
+                return;
+            }
+        }
+
+        // Stopped while starting.
+        bus.Dispose();
+        throw new ObjectDisposedException(GetType().Name);
+    }
+
+    /// <summary>Publishes <paramref name="message"/> to every running instance of this shell, including this one.</summary>
+    public Task PublishAsync<TMessage>(TMessage message, CancellationToken cancellationToken = default) where TMessage : notnull
+    {
+        var bus = _bus ?? throw new InvalidOperationException("The Rebus broadcast bus is not running.");
+        var topic = options.Value.ResolveBroadcastTopic(typeof(TMessage), shellId);
+        return bus.Advanced.Topics.Publish(topic, message).WaitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Disposes the bus, which waits for in-flight handlers. If the token fires first, the caller is cancelled immediately and
+    /// the bus is still disposed once that wait finishes.
+    /// </summary>
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        IBus? bus;
+        lock (_gate)
+        {
+            _stopped = true;
+            bus = _bus;
+            _bus = null;
+        }
+
+        if (bus is null)
+            return;
+
+        var dispose = Task.Run(bus.Dispose, CancellationToken.None);
+        try
+        {
+            await dispose.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _ = LogFailureAsync(dispose);
+            throw;
+        }
+    }
+
+    private async Task LogFailureAsync(Task dispose)
+    {
+        try
+        {
+            await dispose;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Failed to dispose the Rebus broadcast bus after a cancelled stop");
+        }
+    }
+}

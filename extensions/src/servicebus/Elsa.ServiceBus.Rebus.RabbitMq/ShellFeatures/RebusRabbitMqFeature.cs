@@ -13,12 +13,12 @@ using Microsoft.Extensions.Options;
 namespace Elsa.ServiceBus.Rebus.RabbitMq.ShellFeatures;
 
 /// <summary>
-/// Configures the Rebus work bus to use RabbitMQ as the transport.
+/// Configures the Rebus work bus and broadcast bus to use RabbitMQ as the transport.
 /// </summary>
 /// <remarks>
 /// Binds <see cref="RebusRabbitMqOptions"/> from the <c>RebusRabbitMq</c> shell configuration section and sets
-/// <see cref="RebusOptions.ConfigureTransport"/>, which <see cref="RebusFeature"/> calls with the queue name it resolved for the
-/// shell. A missing connection string fails when the bus is created.
+/// <see cref="RebusOptions.ConfigureTransport"/> and <see cref="RebusOptions.ConfigureBroadcastTransport"/>, which
+/// <see cref="RebusFeature"/> calls with the queue names it resolved for the shell. A missing connection string fails when the bus is created.
 /// </remarks>
 [ShellFeature(
     DisplayName = "Rebus RabbitMQ Transport",
