@@ -1,7 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <ItemGroup>
+        <PackageReference Include="Testcontainers.RabbitMq" />
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.Rebus/Elsa.ServiceBus.Rebus.csproj" />
+        <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.Rebus.RabbitMq/Elsa.ServiceBus.Rebus.RabbitMq.csproj" />
     </ItemGroup>
 
 </Project>

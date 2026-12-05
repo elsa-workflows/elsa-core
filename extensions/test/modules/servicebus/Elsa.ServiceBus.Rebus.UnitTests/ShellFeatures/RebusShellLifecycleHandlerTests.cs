@@ -80,18 +80,21 @@ public class RebusShellLifecycleHandlerTests
         var workBus = new RebusWorkBus(bus, TestOptions.Create(), NullLogger<RebusWorkBus>.Instance);
         var handler = new RebusShellLifecycleHandler(workBus, NullLogger<RebusShellLifecycleHandler>.Instance);
 
+        var inFlightFinishedAtDispose = false;
+        bus.When(x => x.Dispose()).Do(_ => inFlightFinishedAtDispose = workers.Completed);
+
         var pause = workBus.PauseAsync(CancellationToken.None);
         await workers.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var terminate = handler.TerminateAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(300));
-
-        bus.DidNotReceive().Dispose();
+        Assert.False(terminate.IsCompleted);
 
         workers.Release.SetResult();
         await terminate.WaitAsync(TimeSpan.FromSeconds(5));
         await pause;
+
         bus.Received(1).Dispose();
+        Assert.True(inFlightFinishedAtDispose);
     }
 
     [Fact]

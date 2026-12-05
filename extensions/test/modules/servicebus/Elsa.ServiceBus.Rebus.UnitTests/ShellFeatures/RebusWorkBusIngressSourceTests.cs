@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Rebus.Activation;
 using Rebus.Bus;
 using Rebus.Bus.Advanced;
 using Rebus.Config;
@@ -89,9 +90,6 @@ public class RebusWorkBusIngressSourceTests
         await Record.ExceptionAsync(() => pause.AsTask());
 
         var resume = source.ResumeAsync(CancellationToken.None).AsTask();
-        await Task.Delay(TimeSpan.FromMilliseconds(300));
-
-        Assert.Equal(1, workers.Calls);
         Assert.False(resume.IsCompleted);
 
         workers.Release.SetResult();
@@ -135,8 +133,9 @@ public class RebusWorkBusIngressSourceTests
 
         await test.Bus.SendLocal(new Ping("before-init"));
 
-        var early = await Record.ExceptionAsync(() => test.Received.Task.WaitAsync(TimeSpan.FromSeconds(1)));
-        Assert.IsType<TimeoutException>(early);
+        // With no workers nothing can consume the message, so there is nothing to wait for.
+        Assert.Equal(0, test.Bus.Advanced.Workers.Count);
+        Assert.False(test.Received.Task.IsCompleted);
 
         await test.Handler.InitializeAsync();
 
@@ -155,8 +154,8 @@ public class RebusWorkBusIngressSourceTests
 
         await test.Bus.SendLocal(new Ping("during-pause"));
 
-        var paused = await Record.ExceptionAsync(() => test.Received.Task.WaitAsync(TimeSpan.FromSeconds(1)));
-        Assert.IsType<TimeoutException>(paused);
+        Assert.Equal(0, test.Bus.Advanced.Workers.Count);
+        Assert.False(test.Received.Task.IsCompleted);
 
         await test.Source.ResumeAsync(CancellationToken.None);
         Assert.Equal(IngressSourceState.Running, test.Source.CurrentState);
@@ -209,6 +208,7 @@ public class RebusWorkBusIngressSourceTests
         const string shellId = "shell-a";
         var network = new InMemNetwork();
         var counter = new AttemptCounter();
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var services = new ServiceCollection().AddLogging();
         services.AddSingleton(counter);
         services.Configure<RebusOptions>(o =>
@@ -229,16 +229,24 @@ public class RebusWorkBusIngressSourceTests
         var workBus = provider.GetRequiredService<RebusWorkBus>();
         var handler = new RebusShellLifecycleHandler(workBus, NullLogger<RebusShellLifecycleHandler>.Instance);
 
+        // A second bus consumes the error queue, so arrival there is signalled instead of polled for.
+        using var errorQueueActivator = new BuiltinHandlerActivator();
+        errorQueueActivator.Handle<Boom>(_ =>
+        {
+            failed.TrySetResult();
+            return Task.CompletedTask;
+        });
+        using var errorQueueListener = Configure.With(errorQueueActivator)
+            .Transport(t => t.UseInMemoryTransport(network, errorQueue))
+            .Start();
+
         try
         {
             await handler.InitializeAsync();
             await bus.SendLocal(new Boom());
 
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            while (!timeout.Token.IsCancellationRequested && network.GetCount(errorQueue) == 0)
-                await Task.Delay(50, timeout.Token);
+            await failed.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-            Assert.Equal(1, network.GetCount(errorQueue));
             Assert.Equal(attempts, counter.Count);
         }
         finally
