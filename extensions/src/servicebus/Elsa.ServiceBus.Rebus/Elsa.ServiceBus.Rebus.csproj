@@ -2,7 +2,7 @@
 
     <PropertyGroup>
         <Description>
-            Provides a Rebus shell bus with drain-aware receive pause and a terminator that stops the bus after drain.
+            Provides a Rebus shell work bus with drain-aware receive pause and a terminator that stops the bus after drain, and a per-instance broadcast bus for messages that every instance of the shell must receive.
         </Description>
         <PackageTags>elsa extension module service-bus rebus</PackageTags>
     </PropertyGroup>

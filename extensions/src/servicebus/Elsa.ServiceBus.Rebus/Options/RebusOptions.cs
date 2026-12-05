@@ -61,6 +61,49 @@ public class RebusOptions
     /// </summary>
     public Action<StandardConfigurer<ITransport>, string>? ConfigureTransport { get; set; }
 
+    /// <summary>Default unprefixed name of the per-instance broadcast queue.</summary>
+    public const string DefaultBroadcastQueueName = "broadcast";
+
+    /// <summary>
+    /// Unprefixed name of the broadcast queue. The resolved name is
+    /// <c>{QueueNamePrefix}.{shellId}.{BroadcastQueueName}.{InstanceId}</c>, omitting a missing prefix.
+    /// </summary>
+    public string BroadcastQueueName { get; set; } = DefaultBroadcastQueueName;
+
+    /// <summary>
+    /// Identifies this host instance in its broadcast queue name, so every running instance has a queue of its own and
+    /// receives every broadcast. Defaults to a new GUID for each <see cref="RebusOptions"/> instance, which is created once
+    /// when the shell starts. Do not default it to a host or pod name: those repeat across restarts and can be shared. An
+    /// override must be unique among the instances that run at the same time.
+    /// </summary>
+    public string InstanceId { get; set; } = Guid.NewGuid().ToString("N");
+
+    /// <summary>
+    /// Configures the transport of the broadcast bus. Required, like <see cref="ConfigureTransport"/>. The second argument is
+    /// the resolved broadcast queue name, which is unique to this instance; the transport must use it and must not choose its
+    /// own. The queue should be exclusive and auto-delete, so the broker removes it when the instance goes away.
+    /// A broadcast that fails <see cref="MaxDeliveryAttempts"/> times is logged and dropped, not moved to the error queue, because
+    /// it could not be replayed to this instance's queue.
+    /// </summary>
+    public Action<StandardConfigurer<ITransport>, string>? ConfigureBroadcastTransport { get; set; }
+
+    /// <summary>
+    /// Builds the broadcast queue name that this instance of the shell will use:
+    /// <c>{QueueNamePrefix}.{shellId}.{BroadcastQueueName}.{InstanceId}</c>.
+    /// </summary>
+    public string ResolveBroadcastQueueName(string shellId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(InstanceId);
+        return ResolveQueueName($"{BroadcastQueueName}.{InstanceId}", shellId);
+    }
+
+    /// <summary>
+    /// Builds the topic that broadcasts of <paramref name="messageType"/> are published to. It carries the prefix and shell id,
+    /// so a broadcast reaches only the instances of the same shell, and not the instance id, so it reaches all of them.
+    /// </summary>
+    public string ResolveBroadcastTopic(Type messageType, string shellId) =>
+        ResolveQueueName($"{BroadcastQueueName}.{messageType.FullName}", shellId);
+
     /// <summary>
     /// Builds the queue name that this shell will use: an optional <see cref="QueueNamePrefix"/>, the shell id, then
     /// <paramref name="queueName"/>.

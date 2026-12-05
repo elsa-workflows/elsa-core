@@ -45,6 +45,7 @@ public class RebusShellLifecycleHandlerTests
         var handler = CreateHandler(FakeBus.Create(workers), numberOfWorkers: 3);
 
         await handler.InitializeAsync();
+        await handler.TerminateAsync();
 
         Assert.Equal([3], workers.Sets);
     }
@@ -78,7 +79,7 @@ public class RebusShellLifecycleHandlerTests
         var workers = new BlockingWorkersApi();
         var bus = FakeBus.Create(workers);
         var workBus = new RebusWorkBus(bus, TestOptions.Create(), NullLogger<RebusWorkBus>.Instance);
-        var handler = new RebusShellLifecycleHandler(workBus, NullLogger<RebusShellLifecycleHandler>.Instance);
+        var handler = new RebusShellLifecycleHandler(workBus, TestBroadcast.Create(), NullLogger<RebusShellLifecycleHandler>.Instance);
 
         var inFlightFinishedAtDispose = false;
         bus.When(x => x.Dispose()).Do(_ => inFlightFinishedAtDispose = workers.Completed);
@@ -172,7 +173,7 @@ public class RebusShellLifecycleHandlerTests
         var bus = FakeBus.Create(workers);
         var workBus = new RebusWorkBus(bus, TestOptions.Create(), NullLogger<RebusWorkBus>.Instance);
         var logger = new RecordingLogger<RebusShellLifecycleHandler>();
-        var handler = new RebusShellLifecycleHandler(workBus, logger);
+        var handler = new RebusShellLifecycleHandler(workBus, TestBroadcast.Create(), logger);
         var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var inFlightFinishedAtDispose = false;
         bus.When(x => x.Dispose()).Do(_ =>
@@ -226,6 +227,6 @@ public class RebusShellLifecycleHandlerTests
     private static RebusShellLifecycleHandler CreateHandler(IBus bus, int numberOfWorkers = 1)
     {
         var workBus = new RebusWorkBus(bus, TestOptions.Create(numberOfWorkers), NullLogger<RebusWorkBus>.Instance);
-        return new RebusShellLifecycleHandler(workBus, NullLogger<RebusShellLifecycleHandler>.Instance);
+        return new RebusShellLifecycleHandler(workBus, TestBroadcast.Create(), NullLogger<RebusShellLifecycleHandler>.Instance);
     }
 }

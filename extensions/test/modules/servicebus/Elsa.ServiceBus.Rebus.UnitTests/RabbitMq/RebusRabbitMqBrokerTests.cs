@@ -1,7 +1,13 @@
 using Elsa.Extensions;
 using Elsa.ServiceBus.Rebus.Options;
 using Elsa.ServiceBus.Rebus.RabbitMq.Options;
+using Elsa.ServiceBus.Rebus.Services;
+using Elsa.ServiceBus.Rebus.ShellFeatures.IngressSources;
+using Elsa.ServiceBus.Rebus.UnitTests.Broadcast;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 using Rebus.Activation;
 using Rebus.Bus;
 using Rebus.Config;
@@ -43,6 +49,104 @@ public sealed class RebusRabbitMqBrokerTests : IAsyncLifetime
 
         Assert.Null(exception);
         await AssertQueueExistsAsync(queue);
+    }
+
+    [Fact]
+    public async Task TwoInstances_GetDistinctBroadcastQueuesThatOnlyTheirOwnConnectionCanUse()
+    {
+        await using var first = await StartInstanceAsync();
+        await using var second = await StartInstanceAsync();
+
+        var firstQueue = BroadcastQueue(first);
+        var secondQueue = BroadcastQueue(second);
+
+        Assert.NotEqual(firstQueue, secondQueue);
+        // Passive declaration from another connection is refused with RESOURCE_LOCKED (405) for an exclusive queue that
+        // exists, and with NOT_FOUND (404) for one that does not.
+        Assert.Equal(405, await PassiveDeclareReplyCodeAsync(firstQueue));
+        Assert.Equal(405, await PassiveDeclareReplyCodeAsync(secondQueue));
+    }
+
+    [Fact]
+    public async Task BroadcastQueue_IsRemovedWhenTheInstanceStops()
+    {
+        var instance = await StartInstanceAsync();
+        var queue = BroadcastQueue(instance);
+        Assert.Equal(405, await PassiveDeclareReplyCodeAsync(queue));
+
+        await instance.DisposeAsync();
+
+        // The broker removes the queue when it sees the connection close, which is not signalled to the client.
+        var replyCode = await PassiveDeclareReplyCodeAsync(queue);
+        for (var attempt = 0; attempt < 100 && replyCode != 404; attempt++)
+        {
+            await Task.Delay(100);
+            replyCode = await PassiveDeclareReplyCodeAsync(queue);
+        }
+
+        Assert.Equal(404, replyCode);
+    }
+
+    [Fact]
+    public async Task Broadcast_ReachesEveryInstance()
+    {
+        await using var first = await StartInstanceAsync();
+        await using var second = await StartInstanceAsync();
+
+        await first.Broadcast.PublishAsync(new Note("hello"));
+
+        Assert.Equal("hello", await first.NextAsync());
+        Assert.Equal("hello", await second.NextAsync());
+    }
+
+    [Fact]
+    public async Task PausingTheWorkBus_LeavesTheBroadcastBusReceiving()
+    {
+        await using var first = await StartInstanceAsync();
+        await using var second = await StartInstanceAsync();
+
+        await first.Provider.GetRequiredService<RebusWorkBusIngressSource>().PauseAsync(CancellationToken.None);
+        await first.Broadcast.PublishAsync(new Note("during-pause"));
+
+        Assert.Equal("during-pause", await first.NextAsync());
+        Assert.Equal("during-pause", await second.NextAsync());
+    }
+
+    [Fact]
+    public async Task Broadcast_DoesNotReachAnotherShell()
+    {
+        await using var shellA = await StartInstanceAsync("shell-a");
+        await using var shellB = await StartInstanceAsync("shell-b");
+
+        await shellA.Broadcast.PublishAsync(new Note("for-a"));
+        await shellB.Broadcast.PublishAsync(new Note("for-b"));
+
+        Assert.Equal("for-a", await shellA.NextAsync());
+        // The broadcast queue is first in, first out with one worker, so a leaked broadcast of shell A would come first.
+        Assert.Equal("for-b", await shellB.NextAsync());
+    }
+
+    private Task<BroadcastInstance> StartInstanceAsync(string shellId = "shell-a") =>
+        BroadcastInstance.StartAsync(null, shellId, Notes.Add, o => o.UseRabbitMq(_container.GetConnectionString()));
+
+    private static string BroadcastQueue(BroadcastInstance instance) =>
+        instance.Provider.GetRequiredService<IOptions<RebusOptions>>().Value.ResolveBroadcastQueueName("shell-a");
+
+    private async Task<int> PassiveDeclareReplyCodeAsync(string queue)
+    {
+        var factory = new ConnectionFactory { Uri = new Uri(_container.GetConnectionString()) };
+        await using var connection = await factory.CreateConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync();
+
+        try
+        {
+            await channel.QueueDeclarePassiveAsync(queue);
+            return 200;
+        }
+        catch (OperationInterruptedException exception)
+        {
+            return exception.ShutdownReason!.ReplyCode;
+        }
     }
 
     private IBus StartBus(string queue, int maxDeliveryAttempts)

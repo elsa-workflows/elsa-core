@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 namespace Elsa.ServiceBus.Rebus.ShellFeatures.Handlers;
 
 /// <summary>
-/// Starts the Rebus work bus when a shell activates and stops it after drain, as a terminator.
+/// Starts the Rebus work bus and broadcast bus when a shell activates and stops them after drain, as a terminator.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -29,13 +29,28 @@ namespace Elsa.ServiceBus.Rebus.ShellFeatures.Handlers;
 /// The injected <c>IBus</c> from Rebus.ServiceProvider ignores <c>Dispose</c>, so <see cref="RebusWorkBus"/> holds and
 /// disposes the underlying bus.
 /// </para>
+/// <para>
+/// The broadcast bus is owned by <see cref="RebusBroadcastBus"/> and started and stopped through the same two methods. It is not
+/// an ingress source, so pausing the work bus at drain start leaves it receiving. It starts first, so work handlers can publish
+/// broadcasts from the moment the work bus consumes, and stops after the work bus, so handlers that are still finishing on the
+/// work bus can still publish.
+/// </para>
+/// <para>
+/// That ordering holds when the terminator runs to completion. When the stop token has already fired, the work bus stop returns at
+/// once and disposes later, and the broadcast bus stop, which gets the same token, also returns at once and disposes its bus in
+/// the background. A work handler that is still finishing may then find the broadcast bus gone and fail to publish; redelivery of
+/// its message covers that.
+/// </para>
 /// </remarks>
 [LifecycleOrder(LifecyclePhase.Start, 100)]
-public class RebusShellLifecycleHandler(RebusWorkBus workBus, ILogger<RebusShellLifecycleHandler> logger) : IShellInitializer, IShellTerminator
+public class RebusShellLifecycleHandler(RebusWorkBus workBus, RebusBroadcastBus broadcastBus, ILogger<RebusShellLifecycleHandler> logger) : IShellInitializer, IShellTerminator
 {
     /// <inheritdoc />
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
+        await broadcastBus.StartAsync(cancellationToken);
+        logger.LogInformation("Rebus broadcast bus started");
+
         await workBus.StartAsync(cancellationToken);
         logger.LogInformation("Rebus work bus started");
     }
@@ -43,19 +58,25 @@ public class RebusShellLifecycleHandler(RebusWorkBus workBus, ILogger<RebusShell
     /// <inheritdoc />
     public async Task TerminateAsync(CancellationToken cancellationToken = default)
     {
+        await StopAsync("work", workBus.StopAsync, cancellationToken);
+        await StopAsync("broadcast", broadcastBus.StopAsync, cancellationToken);
+    }
+
+    private async Task StopAsync(string name, Func<CancellationToken, Task> stop, CancellationToken cancellationToken)
+    {
         try
         {
-            logger.LogInformation("Stopping Rebus work bus for shell");
-            await workBus.StopAsync(cancellationToken);
-            logger.LogInformation("Rebus work bus stopped successfully");
+            logger.LogInformation("Stopping Rebus {BusName} bus for shell", name);
+            await stop(cancellationToken);
+            logger.LogInformation("Rebus {BusName} bus stopped successfully", name);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            logger.LogInformation("Rebus work bus stop was cancelled; the bus will be disposed after in-flight work finishes");
+            logger.LogInformation("Rebus {BusName} bus stop was cancelled; the bus will be disposed after in-flight work finishes", name);
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to stop Rebus work bus for shell");
+            logger.LogError(ex, "Failed to stop Rebus {BusName} bus for shell", name);
         }
     }
 }

@@ -23,6 +23,7 @@ public class RebusRabbitMqFeatureTests
 
         Assert.Same(options, returned);
         Assert.NotNull(options.ConfigureTransport);
+        Assert.NotNull(options.ConfigureBroadcastTransport);
     }
 
     [Fact]
@@ -33,6 +34,18 @@ public class RebusRabbitMqFeatureTests
 
         var exception = Assert.Throws<InvalidOperationException>(() => Configure.With(activator)
             .Transport(t => options.ConfigureTransport!(t, "work")));
+
+        Assert.Contains(nameof(RebusRabbitMqOptions.ConnectionString), exception.Message);
+    }
+
+    [Fact]
+    public void UseRabbitMq_WithoutConnectionString_FailsWhenTheBroadcastTransportIsConfigured()
+    {
+        var options = new RebusOptions().UseRabbitMq(new RebusRabbitMqOptions());
+        using var activator = new BuiltinHandlerActivator();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => Configure.With(activator)
+            .Transport(t => options.ConfigureBroadcastTransport!(t, "broadcast")));
 
         Assert.Contains(nameof(RebusRabbitMqOptions.ConnectionString), exception.Message);
     }
@@ -55,6 +68,7 @@ public class RebusRabbitMqFeatureTests
         var rebus = provider.GetRequiredService<IOptions<RebusOptions>>().Value;
 
         Assert.NotNull(rebus.ConfigureTransport);
+        Assert.NotNull(rebus.ConfigureBroadcastTransport);
     }
 
     [Fact]
