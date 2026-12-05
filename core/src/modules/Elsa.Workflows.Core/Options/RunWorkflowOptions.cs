@@ -29,7 +29,8 @@ public class RunWorkflowOptions
     /// <remarks>
     /// Set when resuming an instance so instance-scoped records, such as bookmarks, keep the owner tenant
     /// even when the caller runs under a different ambient tenant. When omitted, the instance tenant is unknown
-    /// and the previous behavior is preserved.
+    /// and the previous behavior is preserved. Ignored when starting a new instance; a new instance belongs to
+    /// the tenant that creates it.
     /// </remarks>
     public string? TenantId { get; set; }
 
