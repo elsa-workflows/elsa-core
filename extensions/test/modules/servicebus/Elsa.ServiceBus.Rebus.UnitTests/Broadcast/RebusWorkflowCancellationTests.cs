@@ -78,7 +78,7 @@ public class RebusWorkflowCancellationTests
         var probe = new RuntimeProbe(failure: new InvalidOperationException("cancel failed"));
         var store = Substitute.For<IWorkflowInstanceStore>();
         store.TryTransitionSubStatusAsync(default!, default, default, default, default, default)
-            .ReturnsForAnyArgs(_ => throw new InvalidOperationException("restore failed"));
+            .ReturnsForAnyArgs<bool>(_ => throw new InvalidOperationException("restore failed"));
         var handler = CreateHandler(probe.Runtime, store);
         var request = new DispatchCancelWorkflowRequest
         {
