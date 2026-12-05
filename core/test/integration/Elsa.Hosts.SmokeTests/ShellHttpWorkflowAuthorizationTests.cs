@@ -116,8 +116,13 @@ public class ShellHttpWorkflowHostFixture : WebApplicationFactory<ModularServerH
             ["CShells:Shells:Open:Features:Resilience"] = "true",
             ["CShells:Shells:Open:Features:Http"] = "true",
             ["CShells:Shells:Open:Features:SqliteWorkflowPersistence:ConnectionString"] = "Data Source=elsa_smoke_open.db;Cache=Shared",
-            ["CShells:Shells:Open:Features:SqliteExternalAuthenticationPersistence:ConnectionString"] = "Data Source=elsa_smoke_open.db;Cache=Shared",
-            [$"CShells:Shells:Open:Features:{SmokeHttpWorkflowsFeature.Name}"] = "true"
+            [$"CShells:Shells:Open:Features:{SmokeHttpWorkflowsFeature.Name}"] = "true",
+            // ConfigureAllShells enables OpenID Connect and Elsa Secrets external authentication on every
+            // shell. Those pull in ExternalAuthentication, which needs Identity's IUserProvider. This shell
+            // is the no-authentication case, so turn them off.
+            ["CShells:Shells:Open:Features:OpenIdConnectExternalAuthentication"] = "false",
+            ["CShells:Shells:Open:Features:ElsaSecretsExternalAuthentication"] = "false",
+            ["CShells:Shells:Open:Features:ExternalAuthentication"] = "false"
         }));
     }
 }
