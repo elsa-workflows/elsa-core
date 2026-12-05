@@ -104,14 +104,14 @@ internal sealed class WorkflowInstanceTestHarness : IAsyncDisposable
         return new(workflow, root, [root]);
     }
 
-    public void SetupExistingInstance(WorkflowState state) => WorkflowInstanceManager
+    public void SetupExistingInstance(WorkflowState state, string? tenantId = null) => WorkflowInstanceManager
         .Setup(x => x.FindByIdAsync(_instanceId, It.IsAny<CancellationToken>()))
-        .ReturnsAsync(CreateWorkflowInstance(state));
+        .ReturnsAsync(CreateWorkflowInstance(state, tenantId));
 
-    public void SetupNewInstance(WorkflowState state) => WorkflowInstanceManager
+    public void SetupNewInstance(WorkflowState state, string? tenantId = null) => WorkflowInstanceManager
         .Setup(x => x.CreateAndCommitWorkflowInstanceAsync(WorkflowGraph.Workflow,
             It.Is<WorkflowInstanceOptions>(options => options.WorkflowInstanceId == state.Id), It.IsAny<CancellationToken>()))
-        .ReturnsAsync(CreateWorkflowInstance(state));
+        .ReturnsAsync(CreateWorkflowInstance(state, tenantId));
 
     public Task<object> CreateAsync(CancellationToken cancellationToken) => RequestAsync(
         CreateMethodIndex,
@@ -180,7 +180,7 @@ internal sealed class WorkflowInstanceTestHarness : IAsyncDisposable
         return await future.GetTask(cancellationToken);
     }
 
-    public static WorkflowInstanceEntity CreateWorkflowInstance(WorkflowState state) => new()
+    public static WorkflowInstanceEntity CreateWorkflowInstance(WorkflowState state, string? tenantId = null) => new()
     {
         Id = state.Id,
         DefinitionId = state.DefinitionId,
@@ -188,7 +188,8 @@ internal sealed class WorkflowInstanceTestHarness : IAsyncDisposable
         Version = state.DefinitionVersion,
         WorkflowState = state,
         Status = state.Status,
-        SubStatus = state.SubStatus
+        SubStatus = state.SubStatus,
+        TenantId = tenantId
     };
 
     // Override only services resolved by the actor itself. The real runner/canceler resolve their dependencies
