@@ -45,10 +45,9 @@ public class MultitenancyFeature : IShellFeature
             .AddBackgroundTask<TenantBackgroundWorkQueueWorker>()
             .AddScoped(_tenantsProviderFactory)
             
-            // Transient per CShells 0.0.15 convention — the registry resolves IEnumerable<IShellInitializer> and
-            // IEnumerable<IDrainHandler> on demand from the shell's IServiceProvider during activation/draining.
+            // Tenants activate when the shell starts and deactivate after all drain handlers have finished.
             .AddTransient<IShellInitializer, ActivateShellTenants>()
-            .AddTransient<IDrainHandler, ActivateShellTenants>()
+            .AddTransient<IShellTerminator, ActivateShellTenants>()
             ;
 
         services

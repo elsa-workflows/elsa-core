@@ -6,16 +6,15 @@ namespace Elsa.Common.ShellHandlers;
 
 /// <summary>
 /// Activates the shell's tenants when the shell becomes <see cref="ShellLifecycleState.Active"/> and deactivates
-/// them when the shell enters <see cref="ShellLifecycleState.Draining"/>.
+/// them when the shell terminates.
 /// </summary>
 /// <remarks>
-/// Migrated from the pre-0.0.15 CShells lifecycle API
-/// (<c>IShellActivatedHandler</c>/<c>IShellDeactivatingHandler</c>) to the current
-/// <see cref="IShellInitializer"/>/<see cref="IDrainHandler"/> primitives. Both register as transient via
-/// <c>MultitenancyFeature</c>.
+/// Deactivation runs as an <see cref="IShellTerminator"/>, not an <see cref="IDrainHandler"/>. Drain handlers run in
+/// parallel, so tenants could be deactivated while the workflow drain and the service bus were still using them.
+/// Terminators run after every drain handler has completed, while the shell's services are still available.
 /// </remarks>
 [UsedImplicitly]
-public sealed class ActivateShellTenants(ITenantService tenantService) : IShellInitializer, IDrainHandler
+public sealed class ActivateShellTenants(ITenantService tenantService) : IShellInitializer, IShellTerminator
 {
     /// <inheritdoc />
     public Task InitializeAsync(CancellationToken cancellationToken = default)
@@ -24,7 +23,7 @@ public sealed class ActivateShellTenants(ITenantService tenantService) : IShellI
     }
 
     /// <inheritdoc />
-    public Task DrainAsync(IDrainExtensionHandle extensionHandle, CancellationToken cancellationToken)
+    public Task TerminateAsync(CancellationToken cancellationToken = default)
     {
         return tenantService.DeactivateTenantsAsync(cancellationToken);
     }

@@ -18,7 +18,13 @@ namespace Elsa.ServiceBus.MassTransit.ShellFeatures.Handlers;
 /// and stopping it when the shell deactivates, providing proper lifecycle management
 /// for shell-scoped MassTransit instances.
 /// </para>
+/// <para>
+/// The bus starts in <see cref="LifecyclePhase.Start"/>, after the shell's tenants are active, so consumers never
+/// receive messages for tenants that are not active yet. It stops in the drain phase, before the shell's tenants are
+/// deactivated by their terminator.
+/// </para>
 /// </remarks>
+[LifecycleOrder(LifecyclePhase.Start, 100)]
 public class MassTransitShellLifecycleHandler(IBus bus, ILogger<MassTransitShellLifecycleHandler> logger) : IShellInitializer, IDrainHandler
 {
     private readonly IBusControl _busControl = (IBusControl)bus;
