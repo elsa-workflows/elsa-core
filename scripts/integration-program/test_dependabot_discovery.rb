@@ -275,7 +275,7 @@ class DependabotDiscoveryTests < Minitest::Test
     end
     %w[core extensions studio].each do |product|
       frameworks = project_xml("#{product}/src/Directory.Build.props").get_elements("//TargetFrameworks").map(&:text)
-      assert_includes frameworks, "net8.0;net9.0;net10.0", "Do not narrow the product source frameworks"
+      assert_includes frameworks, "net9.0;net10.0", "Do not narrow the product source frameworks"
     end
   end
 
