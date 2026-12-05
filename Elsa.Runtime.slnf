@@ -101,6 +101,7 @@
       "extensions/src/servicebus/Elsa.ServiceBus.MassTransit.AzureServiceBus/Elsa.ServiceBus.MassTransit.AzureServiceBus.csproj",
       "extensions/src/servicebus/Elsa.ServiceBus.MassTransit.RabbitMq/Elsa.ServiceBus.MassTransit.RabbitMq.csproj",
       "extensions/src/servicebus/Elsa.ServiceBus.MassTransit/Elsa.ServiceBus.MassTransit.csproj",
+      "extensions/src/servicebus/Elsa.ServiceBus.Rebus.RabbitMq/Elsa.ServiceBus.Rebus.RabbitMq.csproj",
       "extensions/src/servicebus/Elsa.ServiceBus.Rebus/Elsa.ServiceBus.Rebus.csproj",
       "extensions/test/modules/actors/Elsa.Actors.ProtoActor.UnitTests/Elsa.Actors.ProtoActor.UnitTests.csproj",
       "extensions/test/modules/caching/Elsa.Caching.Distributed.ProtoActor.IntegrationTests/Elsa.Caching.Distributed.ProtoActor.IntegrationTests.csproj",
