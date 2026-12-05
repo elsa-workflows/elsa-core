@@ -9,11 +9,14 @@ namespace Elsa.Common.ShellHandlers;
 /// them when the shell terminates.
 /// </summary>
 /// <remarks>
-/// Deactivation runs as an <see cref="IShellTerminator"/>, not an <see cref="IDrainHandler"/>. Drain handlers run in
-/// parallel, so tenants could be deactivated while the workflow drain and the service bus were still using them.
-/// Terminators run after every drain handler has completed, while the shell's services are still available.
+/// Ordered at <see cref="LifecyclePhase.Start"/> 0 so tenants are active before later Start-phase work, including
+/// the MassTransit bus at Start 50. Deactivation runs as an <see cref="IShellTerminator"/>, not an
+/// <see cref="IDrainHandler"/>. Drain handlers run in parallel, so tenants could be deactivated while the workflow
+/// drain and the service bus were still using them. Terminators run after every drain handler has completed, while
+/// the shell's services are still available.
 /// </remarks>
 [UsedImplicitly]
+[LifecycleOrder(LifecyclePhase.Start, 0)]
 public sealed class ActivateShellTenants(ITenantService tenantService) : IShellInitializer, IShellTerminator
 {
     /// <inheritdoc />

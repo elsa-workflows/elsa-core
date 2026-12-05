@@ -19,12 +19,13 @@ namespace Elsa.ServiceBus.MassTransit.ShellFeatures.Handlers;
 /// for shell-scoped MassTransit instances.
 /// </para>
 /// <para>
-/// The bus starts in <see cref="LifecyclePhase.Start"/>, after the shell's tenants are active, so consumers never
-/// receive messages for tenants that are not active yet. It stops in the drain phase, before the shell's tenants are
-/// deactivated by their terminator.
+/// The bus starts at <see cref="LifecyclePhase.Start"/> 50: after <c>ActivateShellTenants</c> at Start 0, and before
+/// <c>QuartzShellLifecycleHandler</c> at Start 100. Quartz jobs start or resume workflows in-process, and those
+/// workflows can dispatch or publish through MassTransit, so the bus has to be up before the scheduler starts firing
+/// jobs. The bus stops in the drain phase, before the shell's tenants are deactivated by their terminator.
 /// </para>
 /// </remarks>
-[LifecycleOrder(LifecyclePhase.Start, 100)]
+[LifecycleOrder(LifecyclePhase.Start, 50)]
 public class MassTransitShellLifecycleHandler(IBus bus, ILogger<MassTransitShellLifecycleHandler> logger) : IShellInitializer, IDrainHandler
 {
     private readonly IBusControl _busControl = (IBusControl)bus;

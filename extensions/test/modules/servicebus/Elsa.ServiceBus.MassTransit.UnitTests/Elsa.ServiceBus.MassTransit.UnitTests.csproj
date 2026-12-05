@@ -2,6 +2,7 @@
 
     <ItemGroup>
         <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.MassTransit/Elsa.ServiceBus.MassTransit.csproj" />
+        <ProjectReference Include="../../../../../core/src/modules/Elsa.Common/Elsa.Common.csproj" />
     </ItemGroup>
 
 </Project>

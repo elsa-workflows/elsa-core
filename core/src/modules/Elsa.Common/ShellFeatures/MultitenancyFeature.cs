@@ -45,7 +45,7 @@ public class MultitenancyFeature : IShellFeature
             .AddBackgroundTask<TenantBackgroundWorkQueueWorker>()
             .AddScoped(_tenantsProviderFactory)
             
-            // Tenants activate when the shell starts and deactivate after all drain handlers have finished.
+            // Tenants activate at Start 0, before the bus, and deactivate after all drain handlers have finished.
             .AddTransient<IShellInitializer, ActivateShellTenants>()
             .AddTransient<IShellTerminator, ActivateShellTenants>()
             ;
