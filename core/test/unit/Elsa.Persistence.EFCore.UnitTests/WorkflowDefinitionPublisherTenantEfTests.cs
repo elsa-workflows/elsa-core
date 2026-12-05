@@ -159,6 +159,75 @@ public class WorkflowDefinitionPublisherTenantEfTests
         }
     }
 
+    [Fact]
+    public async Task SaveDraftAndRetractUseTheTenantRowWhenTheSharedRowIsOlder()
+    {
+        var databasePath = Path.Join(Path.GetTempPath(), $"elsa-definition-draft-{Guid.NewGuid():N}.db");
+        var tenantAccessor = new DefaultTenantAccessor();
+        var serializer = Substitute.For<IPayloadSerializer>();
+        serializer.Serialize(Arg.Any<object>()).Returns("{}");
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton<ITenantAccessor>(tenantAccessor)
+            .Configure<TenantsOptions>(options => options.IsEnabled = true)
+            .AddScoped<IEntitySavingHandler, ApplyTenantId>()
+            .AddScoped<IEntityModelCreatingHandler, SetTenantIdFilter>()
+            .AddSqliteEntityModelCreatingHandlers()
+            .AddDbContextFactory<ManagementElsaDbContext>((_, builder) => builder.UseElsaSqlite(typeof(ManagementDbContextFactory).Assembly, $"Data Source={databasePath}").EnableServiceProviderCaching(false))
+            .Decorate<IDbContextFactory<ManagementElsaDbContext>, TenantAwareDbContextFactory<ManagementElsaDbContext>>()
+            .AddScoped<EntityStore<ManagementElsaDbContext, WorkflowDefinition>>()
+            .BuildServiceProvider();
+
+        try
+        {
+            await using (var dbContext = await services.GetRequiredService<IDbContextFactory<ManagementElsaDbContext>>().CreateDbContextAsync())
+                await dbContext.Database.EnsureCreatedAsync();
+
+            using var scope = services.CreateScope();
+            var store = new EFCoreWorkflowDefinitionStore(
+                scope.ServiceProvider.GetRequiredService<EntityStore<ManagementElsaDbContext, WorkflowDefinition>>(),
+                serializer,
+                NullLogger<EFCoreWorkflowDefinitionStore>.Instance);
+            var shared = Definition("shared-v1", Tenant.AgnosticTenantId, published: true);
+            shared.CreatedAt = DateTimeOffset.UnixEpoch;
+            var own = Definition("own-v2", "tenant-a", published: true);
+            own.Version = 2;
+            own.CreatedAt = DateTimeOffset.UnixEpoch.AddDays(1);
+            using (SharedTenantWriteScope.Enter<WorkflowDefinition>())
+                await store.SaveAsync(shared);
+            using (tenantAccessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+                await store.SaveAsync(own);
+
+            using (tenantAccessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            {
+                var publisher = CreatePublisher(store, tenantAccessor);
+                var draft = await publisher.GetDraftAsync("definition", VersionOptions.Latest);
+                Assert.NotNull(draft);
+                draft.Name = "Next draft";
+                var saved = await publisher.SaveDraftAsync(draft);
+                Assert.Equal("tenant-a", saved.TenantId);
+
+                var retracted = await publisher.RetractAsync("definition");
+                Assert.NotNull(retracted);
+                Assert.Equal("own-v2", retracted.Id);
+            }
+
+            var savedShared = await store.FindAsync(new WorkflowDefinitionFilter { Id = "shared-v1", TenantAgnostic = true });
+            var savedOwn = await store.FindAsync(new WorkflowDefinitionFilter { Id = "own-v2", TenantAgnostic = true });
+            Assert.NotNull(savedShared);
+            Assert.NotNull(savedOwn);
+            Assert.True(savedShared.IsPublished);
+            Assert.True(savedShared.IsLatest);
+            Assert.False(savedOwn.IsPublished);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (File.Exists(databasePath))
+                File.Delete(databasePath);
+        }
+    }
+
     private static WorkflowDefinitionPublisher CreatePublisher(EFCoreWorkflowDefinitionStore store, ITenantAccessor tenantAccessor)
     {
         var root = new Sequence { Id = "root" };

@@ -245,8 +245,13 @@ public class WorkflowDefinitionPublisher(
     /// <inheritdoc />
     public async Task<WorkflowDefinition?> RetractAsync(string definitionId, CancellationToken cancellationToken = default)
     {
-        var filter = WorkflowDefinitionHandle.ByDefinitionId(definitionId, VersionOptions.Published).ToFilter();
-        var definition = await workflowDefinitionStore.FindAsync(filter, cancellationToken);
+        // Published is visible for both the tenant and the shared definition. FindAsync returns the
+        // oldest CreatedAt, which can be the shared row. Retract only a row this tenant can write.
+        var definition = SelectPublicationVersion(await workflowDefinitionStore.FindManyAsync(new WorkflowDefinitionFilter
+        {
+            DefinitionId = definitionId,
+            VersionOptions = VersionOptions.Published
+        }, cancellationToken));
 
         if (definition == null)
             return null;
@@ -344,11 +349,14 @@ public class WorkflowDefinitionPublisher(
             DefinitionId = definitionId
         };
         var highestVersion = await workflowDefinitionStore.FindLastVersionAsync(filter, cancellationToken);
-        var latestVersion = await workflowDefinitionStore.FindAsync(new()
+        // Latest is per tenant, and a shared row stays latest after a tenant publish. FindAsync orders by
+        // CreatedAt, so the older shared row would become the compare-and-swap target and the save would
+        // conflict. Select only a row this tenant can write, and leave the shared row untouched.
+        var latestVersion = SelectPublicationVersion(await workflowDefinitionStore.FindManyAsync(new()
         {
             DefinitionId = definitionId,
             VersionOptions = VersionOptions.Latest
-        }, cancellationToken);
+        }, cancellationToken));
 
         if (latestVersion == null)
         {
@@ -431,6 +439,9 @@ public class WorkflowDefinitionPublisher(
                 !version.IsReadonly && !version.IsSystem && expected.TryGetValue(version.Id, out var value) &&
                 string.Equals(value, activitySerializer.Serialize(version), StringComparison.Ordinal));
     }
+
+    private WorkflowDefinition? SelectPublicationVersion(IEnumerable<WorkflowDefinition> versions) =>
+        versions.Where(IsPublicationTenant).OrderByDescending(version => version.Version).FirstOrDefault();
 
     private bool IsPublicationTenant(WorkflowDefinition version) =>
         TenantVisibility.IsPublicationTenant(version.TenantId, AmbientTenantId, SharedWriteGranted);

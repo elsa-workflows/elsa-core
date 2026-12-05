@@ -138,6 +138,101 @@ public class WorkflowDefinitionPublisherTenantTests
     }
 
     [Fact]
+    public async Task SaveDraftUsesTheTenantLatestAndLeavesTheSharedLatest()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var store = new MemoryWorkflowDefinitionStore(new MemoryStore<WorkflowDefinition>(), accessor);
+        var shared = Version("shared-v1", Tenant.AgnosticTenantId, version: 1, published: true, latest: true);
+        shared.CreatedAt = DateTimeOffset.UnixEpoch;
+        var own = Version("own-v2", "tenant-a", version: 2, published: true, latest: true);
+        own.CreatedAt = DateTimeOffset.UnixEpoch.AddDays(1);
+        await store.SaveManyAsync([shared, own]);
+        var publisher = CreatePublisher(store, accessor, []);
+
+        using (accessor.PushContext(TenantOf("tenant-a")))
+        {
+            var draft = await publisher.GetDraftAsync(DefinitionId, VersionOptions.Latest);
+            Assert.NotNull(draft);
+            draft.Name = "Next draft";
+            var saved = await publisher.SaveDraftAsync(draft);
+            Assert.Equal("tenant-a", saved.TenantId);
+            Assert.True(saved.IsLatest);
+            Assert.False(saved.IsPublished);
+        }
+
+        var savedShared = await ReloadAsync(store, "shared-v1");
+        var savedOwn = await ReloadAsync(store, "own-v2");
+        Assert.True(savedShared.IsPublished);
+        Assert.True(savedShared.IsLatest);
+        Assert.True(savedOwn.IsPublished);
+        Assert.False(savedOwn.IsLatest);
+    }
+
+    [Fact]
+    public async Task SaveDraftDoesNotTargetASharedLatestWhenTheTenantHasNoOverride()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var store = new MemoryWorkflowDefinitionStore(new MemoryStore<WorkflowDefinition>(), accessor);
+        var shared = Version("shared-v1", Tenant.AgnosticTenantId, version: 1, published: true, latest: true);
+        await store.SaveAsync(shared);
+        var publisher = CreatePublisher(store, accessor, []);
+
+        using (accessor.PushContext(TenantOf("tenant-a")))
+        {
+            var draft = await publisher.GetDraftAsync(DefinitionId, VersionOptions.Latest);
+            Assert.NotNull(draft);
+            await Assert.ThrowsAsync<WorkflowDefinitionEditConflictException>(() => publisher.SaveDraftAsync(draft));
+        }
+
+        var savedShared = await ReloadAsync(store, "shared-v1");
+        Assert.True(savedShared.IsPublished);
+        Assert.True(savedShared.IsLatest);
+    }
+
+    [Fact]
+    public async Task RetractByIdRetractsTheTenantPublicationAndLeavesTheSharedOne()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var store = new MemoryWorkflowDefinitionStore(new MemoryStore<WorkflowDefinition>(), accessor);
+        var shared = Version("shared-v1", Tenant.AgnosticTenantId, version: 1, published: true, latest: true);
+        shared.CreatedAt = DateTimeOffset.UnixEpoch;
+        var own = Version("own-v2", "tenant-a", version: 2, published: true, latest: true);
+        own.CreatedAt = DateTimeOffset.UnixEpoch.AddDays(1);
+        await store.SaveManyAsync([shared, own]);
+        var publisher = CreatePublisher(store, accessor, []);
+
+        WorkflowDefinition? retracted;
+        using (accessor.PushContext(TenantOf("tenant-a")))
+            retracted = await publisher.RetractAsync(DefinitionId);
+
+        Assert.NotNull(retracted);
+        Assert.Equal("own-v2", retracted.Id);
+        Assert.False(retracted.IsPublished);
+        var savedShared = await ReloadAsync(store, "shared-v1");
+        var savedOwn = await ReloadAsync(store, "own-v2");
+        Assert.True(savedShared.IsPublished);
+        Assert.False(savedOwn.IsPublished);
+    }
+
+    [Fact]
+    public async Task RetractByIdRetractsATenantPublicationWhenNothingIsShared()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var store = new MemoryWorkflowDefinitionStore(new MemoryStore<WorkflowDefinition>(), accessor);
+        var own = Version("own-v1", "tenant-a", version: 1, published: true, latest: true);
+        await store.SaveAsync(own);
+        var publisher = CreatePublisher(store, accessor, []);
+
+        WorkflowDefinition? retracted;
+        using (accessor.PushContext(TenantOf("tenant-a")))
+            retracted = await publisher.RetractAsync(DefinitionId);
+
+        Assert.NotNull(retracted);
+        Assert.Equal("own-v1", retracted.Id);
+        Assert.False((await ReloadAsync(store, "own-v1")).IsPublished);
+    }
+
+    [Fact]
     public async Task PublishingAsTheSharedTenantWithoutAGrantDoesNotSave()
     {
         var accessor = new DefaultTenantAccessor();
