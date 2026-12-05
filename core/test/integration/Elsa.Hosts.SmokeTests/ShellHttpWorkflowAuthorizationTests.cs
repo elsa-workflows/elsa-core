@@ -111,13 +111,13 @@ public class ShellHttpWorkflowHostFixture : WebApplicationFactory<ModularServerH
         builder.UseSetting("Nuplane:Setup:UseInMemoryStore", "true");
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
-            [$"CShells:Shells:Default:Features:{SmokeHttpWorkflowsFeature.Name}"] = "",
+            [$"CShells:Shells:Default:Features:{SmokeHttpWorkflowsFeature.Name}"] = "true",
             ["CShells:Shells:Open:Configuration:WebRouting:Path"] = SmokeHttpWorkflows.ShellWithoutAuthenticationPath,
-            ["CShells:Shells:Open:Features:Resilience"] = "",
-            ["CShells:Shells:Open:Features:Http"] = "",
+            ["CShells:Shells:Open:Features:Resilience"] = "true",
+            ["CShells:Shells:Open:Features:Http"] = "true",
             ["CShells:Shells:Open:Features:SqliteWorkflowPersistence:ConnectionString"] = "Data Source=elsa_smoke_open.db;Cache=Shared",
             ["CShells:Shells:Open:Features:SqliteExternalAuthenticationPersistence:ConnectionString"] = "Data Source=elsa_smoke_open.db;Cache=Shared",
-            [$"CShells:Shells:Open:Features:{SmokeHttpWorkflowsFeature.Name}"] = ""
+            [$"CShells:Shells:Open:Features:{SmokeHttpWorkflowsFeature.Name}"] = "true"
         }));
     }
 }
