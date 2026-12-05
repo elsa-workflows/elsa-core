@@ -38,12 +38,12 @@ internal static class TestOptions
 internal static class TestBroadcast
 {
     /// <summary>A broadcast bus on its own in-memory network, with no subscriptions unless the provider registers some.</summary>
-    public static RebusBroadcastBus Create(string shellId = "test", IServiceProvider? provider = null, RebusOptions? options = null) =>
+    public static RebusBroadcastBus Create(string shellId = "test", IServiceProvider? provider = null, RebusOptions? options = null, ILogger<RebusBroadcastBus>? logger = null) =>
         new(
             shellId,
             provider ?? new ServiceCollection().BuildServiceProvider(),
             Microsoft.Extensions.Options.Options.Create(options ?? new RebusOptions().UseInMemory(new InMemNetwork())),
-            NullLogger<RebusBroadcastBus>.Instance);
+            logger ?? NullLogger<RebusBroadcastBus>.Instance);
 }
 
 internal static class FakeBus

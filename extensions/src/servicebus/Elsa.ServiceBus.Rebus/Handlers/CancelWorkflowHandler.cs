@@ -10,11 +10,12 @@ using Rebus.Handlers;
 namespace Elsa.ServiceBus.Rebus.Handlers;
 
 /// <summary>
-/// Handles a broadcast <see cref="DispatchCancelWorkflowRequest"/> by cancelling the workflow instance.
+/// Handles a <see cref="DispatchCancelWorkflowRequest"/> from the work queue by cancelling the workflow instance.
 /// </summary>
 /// <remarks>
-/// The request reaches every instance of the shell. Cancelling is idempotent and the runtime decides which instance can do it,
-/// so an instance that cannot cancel the workflow instance does nothing harmful.
+/// Exactly one instance receives each request. Delivery is at-least-once, so a redelivered request finds the workflow instance
+/// already finished, which cancelling treats as nothing to do and does not throw. A genuine failure restores the Cancelling
+/// mark and rethrows, so Rebus retries the request and finally moves it to the error queue, which can be replayed.
 /// </remarks>
 [UsedImplicitly]
 public class CancelWorkflowHandler(

@@ -5,6 +5,7 @@ using Elsa.ServiceBus.Rebus.Services;
 using Elsa.ServiceBus.Rebus.ShellFeatures.IngressSources;
 using Elsa.ServiceBus.Rebus.UnitTests.ShellFeatures;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Rebus.Bus;
 using Rebus.Handlers;
 using Rebus.Transport.InMem;
@@ -216,6 +217,58 @@ public class RebusBroadcastBusTests
         finally
         {
             gate.Release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task FailedBroadcast_IsLoggedAndDropped_AfterTheConfiguredAttempts_WithoutUsingTheErrorQueue()
+    {
+        const int attempts = 2;
+        var network = new InMemNetwork();
+        var counter = new AttemptCounter();
+        var logger = new RecordingLogger<RebusBroadcastBus>();
+        var services = new ServiceCollection();
+        services.AddSingleton(counter);
+        services.AddRebusBroadcastHandler<Explode, ExplodingHandler>();
+        using var provider = services.BuildServiceProvider();
+        var options = new RebusOptions { QueueNamePrefix = "shared", MaxDeliveryAttempts = attempts }.UseInMemory(network);
+        var bus = TestBroadcast.Create("shell-a", provider, options, logger);
+        await bus.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await bus.PublishAsync(new Explode());
+            await logger.Logged.Task.WaitAsync(Timeout);
+
+            var entry = Assert.Single(logger.Entries);
+            Assert.Equal(LogLevel.Error, entry.Level);
+            Assert.Contains("Dropping broadcast", entry.Message);
+            Assert.Contains(nameof(Explode), entry.Message);
+            Assert.Contains("handler failed", entry.Message);
+            Assert.Equal(attempts, counter.Count);
+            Assert.Equal(0, network.Count(options.ResolveQueueName(options.ErrorQueueName, "shell-a")));
+        }
+        finally
+        {
+            await bus.StopAsync(CancellationToken.None);
+        }
+    }
+
+    public record Explode;
+
+    public sealed class AttemptCounter
+    {
+        private int _count;
+        public int Count => Volatile.Read(ref _count);
+        public void Increment() => Interlocked.Increment(ref _count);
+    }
+
+    public sealed class ExplodingHandler(AttemptCounter counter) : IHandleMessages<Explode>
+    {
+        public Task Handle(Explode message)
+        {
+            counter.Increment();
+            throw new InvalidOperationException("handler failed");
         }
     }
 

@@ -32,8 +32,14 @@ namespace Elsa.ServiceBus.Rebus.ShellFeatures.Handlers;
 /// <para>
 /// The broadcast bus is owned by <see cref="RebusBroadcastBus"/> and started and stopped through the same two methods. It is not
 /// an ingress source, so pausing the work bus at drain start leaves it receiving. It starts first, so work handlers can publish
-/// broadcasts from the moment the work bus consumes, and stops last, so handlers that are still finishing on the work bus can
-/// still publish.
+/// broadcasts from the moment the work bus consumes, and stops after the work bus, so handlers that are still finishing on the
+/// work bus can still publish.
+/// </para>
+/// <para>
+/// That ordering holds when the terminator runs to completion. When the stop token has already fired, the work bus stop returns at
+/// once and disposes later, and the broadcast bus stop, which gets the same token, also returns at once and disposes its bus in
+/// the background. A work handler that is still finishing may then find the broadcast bus gone and fail to publish; redelivery of
+/// its message covers that.
 /// </para>
 /// </remarks>
 [LifecycleOrder(LifecyclePhase.Start, 100)]

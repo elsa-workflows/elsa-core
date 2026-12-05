@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Rebus.Bus;
 using Rebus.Config;
+using Rebus.Retry;
 using Rebus.Retry.Simple;
 
 namespace Elsa.ServiceBus.Rebus.Services;
@@ -23,6 +24,12 @@ namespace Elsa.ServiceBus.Rebus.Services;
 /// Broadcasts are published to a topic that carries the prefix and shell id, and each instance binds its queue to the topics
 /// of the message types registered with <c>AddRebusBroadcastHandler</c>. Delivery is at-least-once, and a broadcast sent while
 /// an instance is not running is not delivered to it.
+/// </para>
+/// <para>
+/// A broadcast that still fails after <see cref="RebusOptions.MaxDeliveryAttempts"/> is logged and dropped. It is not moved to
+/// the shell's error queue: its source queue belongs to one instance and goes away with it, so it could not be replayed to
+/// that instance. Handlers must therefore be idempotent, and must treat a failure as lost for this instance. Work that cannot
+/// be lost belongs on the work bus, whose error queue can be replayed.
 /// </para>
 /// </remarks>
 public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptions<RebusOptions> options, ILogger<RebusBroadcastBus> logger)
@@ -57,7 +64,11 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
         // Start blocks while the transport declares its queue, so keep it off the caller's thread.
         var bus = await Task.Run(() => Configure.With(new BroadcastHandlerActivator(provider))
             .Transport(t => configureTransport(t, queue))
-            .Options(o => o.RetryStrategy(errorQueueName: errorQueue, maxDeliveryAttempts: rebusOptions.MaxDeliveryAttempts))
+            .Options(o =>
+            {
+                o.RetryStrategy(errorQueueName: errorQueue, maxDeliveryAttempts: rebusOptions.MaxDeliveryAttempts);
+                o.Register<IErrorHandler>(_ => new LogAndDropErrorHandler(logger, rebusOptions.MaxDeliveryAttempts));
+            })
             .Start(), CancellationToken.None);
 
         try

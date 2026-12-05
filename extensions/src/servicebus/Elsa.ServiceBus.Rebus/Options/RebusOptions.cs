@@ -82,6 +82,8 @@ public class RebusOptions
     /// Configures the transport of the broadcast bus. Required, like <see cref="ConfigureTransport"/>. The second argument is
     /// the resolved broadcast queue name, which is unique to this instance; the transport must use it and must not choose its
     /// own. The queue should be exclusive and auto-delete, so the broker removes it when the instance goes away.
+    /// A broadcast that fails <see cref="MaxDeliveryAttempts"/> times is logged and dropped, not moved to the error queue, because
+    /// it could not be replayed to this instance's queue.
     /// </summary>
     public Action<StandardConfigurer<ITransport>, string>? ConfigureBroadcastTransport { get; set; }
 
