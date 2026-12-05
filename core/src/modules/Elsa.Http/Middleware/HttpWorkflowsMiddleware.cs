@@ -223,6 +223,7 @@ public class HttpWorkflowsMiddleware(RequestDelegate next)
         var runWorkflowParams = new RunWorkflowOptions
         {
             WorkflowInstanceId = workflowInstance.Id,
+            TenantId = workflowInstance.TenantId,
             Input = input,
             CorrelationId = correlationId,
             ActivityHandle = bookmark.ActivityInstanceId != null ? ActivityHandle.FromActivityInstanceId(bookmark.ActivityInstanceId) : null,

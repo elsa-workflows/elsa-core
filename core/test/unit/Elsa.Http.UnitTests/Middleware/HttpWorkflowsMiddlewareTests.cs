@@ -362,6 +362,25 @@ public class HttpWorkflowsMiddlewareTests
     }
 
     [Fact]
+    public async Task InvokeAsync_WhenResuming_PassesTheInstanceTenantToTheRunner()
+    {
+        // Arrange
+        var resume = new ResumeScenario();
+        resume.Instance.TenantId = "tenant-b";
+        RunWorkflowOptions? runOptions = null;
+        resume.WorkflowRunner
+            .When(x => x.RunAsync(Arg.Any<Workflow>(), Arg.Any<WorkflowState>(), Arg.Any<RunWorkflowOptions?>(), Arg.Any<CancellationToken>()))
+            .Do(call => runOptions = call.Arg<RunWorkflowOptions?>());
+
+        // Act
+        await resume.InvokeAsync(_middleware);
+
+        // Assert
+        Assert.NotNull(runOptions);
+        Assert.Equal("tenant-b", runOptions!.TenantId);
+    }
+
+    [Fact]
     public async Task ExecuteWithinTimeoutAsync_WhenActionThrows_RestoresRequestAborted()
     {
         var httpContext = new DefaultHttpContext();

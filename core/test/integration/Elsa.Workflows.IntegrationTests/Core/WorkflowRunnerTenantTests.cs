@@ -3,6 +3,7 @@ using Elsa.Testing.Shared;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Options;
+using Elsa.Workflows.Runtime;
 using Elsa.Workflows.State;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
@@ -50,6 +51,13 @@ public class WorkflowRunnerTenantTests(ITestOutputHelper testOutputHelper)
 
         // Assert
         Assert.Equal("tenant-b", result.WorkflowExecutionContext.TenantId);
+        var bookmark = new Bookmark
+        {
+            Id = "bookmark-1",
+            Name = "test-bookmark",
+            Hash = "test-bookmark-hash"
+        };
+        Assert.Equal("tenant-b", result.WorkflowExecutionContext.MapBookmark(bookmark).TenantId);
     }
 
     private async Task<(WorkflowGraph, WorkflowState)> CreatePendingWorkflowAsync(string instanceId)
