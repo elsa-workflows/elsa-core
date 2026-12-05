@@ -1,4 +1,3 @@
-using CShells;
 using CShells.Features;
 using CShells.Lifecycle;
 using Elsa.ServiceBus.Rebus.Options;
@@ -10,44 +9,55 @@ using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Rebus.Bus;
-using Rebus.Bus.Advanced;
 using Rebus.Config;
-using Rebus.Transport.InMem;
+using Rebus.ServiceProvider;
 
 namespace Elsa.ServiceBus.Rebus.ShellFeatures;
 
 /// <summary>
-/// Shell feature for enabling a Rebus service bus. The default transport is in-memory so tests and local
-/// shells can start without a broker. Production RabbitMQ and Azure Service Bus transports belong in follow-up
-/// features that replace this default configurator.
+/// Shell feature that adds the Rebus work bus: it is started when the shell activates, paused at drain start and disposed
+/// after drain. The host must set <see cref="RebusOptions.ConfigureTransport"/>; without a transport the bus fails to start.
 /// </summary>
 [ShellFeature(
     DisplayName = "Rebus Service Bus",
-    Description = "Enables a Rebus bus for the shell, pauses receiving at drain start, and stops the bus after drain")]
+    Description = "Enables a Rebus work bus for the shell, pauses receiving at drain start, and stops the bus after drain")]
 [UsedImplicitly]
-public class RebusFeature(ShellFeatureContext context) : IShellFeature
+public class RebusFeature : IShellFeature
 {
     /// <inheritdoc />
     public void ConfigureServices(IServiceCollection services)
     {
-        _ = context;
-        services.Configure<RebusOptions>(_ => { });
-        services.AddSingleton(new InMemNetwork());
-        services.AddRebus((configure, provider) =>
+        services.AddOptions<RebusOptions>();
+
+        // Rebus.ServiceProvider creates the bus with zero workers when startAutomatically is false, and registers it under the key.
+        services.AddRebus(
+            (configure, provider) =>
+            {
+                var options = provider.GetRequiredService<IOptions<RebusOptions>>().Value;
+                var configureTransport = options.ConfigureTransport
+                                         ?? throw new InvalidOperationException(
+                                             $"No Rebus transport is configured. Set {nameof(RebusOptions)}.{nameof(RebusOptions.ConfigureTransport)} to configure RabbitMQ, Azure Service Bus or, for tests, the in-memory transport.");
+
+                // Rebus caps the worker count at MaxParallelism (default 5); raise it so a higher configured count is honored on resume.
+                return configure
+                    .Transport(configureTransport)
+                    .Options(o => o.SetMaxParallelism(Math.Max(options.NumberOfWorkers, global::Rebus.Config.Options.DefaultMaxParallelism)));
+            },
+            isDefaultBus: true,
+            key: RebusWorkBus.Key,
+            startAutomatically: false);
+
+        services.AddSingleton(sp =>
         {
-            var options = provider.GetRequiredService<IOptions<RebusOptions>>().Value;
-            var network = provider.GetRequiredService<InMemNetwork>();
-            return configure
-                .Transport(t => t.UseInMemoryTransport(network, options.InputQueueName))
-                .Options(o => o.SetNumberOfWorkers(options.NumberOfWorkers));
+            // Resolving the default bus creates it, which registers it in IBusRegistry under the work-bus key.
+            _ = sp.GetRequiredService<IBus>();
+            var bus = sp.GetRequiredService<IBusRegistry>().GetBus(RebusWorkBus.Key);
+            return new RebusWorkBus(bus, sp.GetRequiredService<IOptions<RebusOptions>>());
         });
+        services.AddSingleton<RebusWorkBusIngressSource>();
+        services.AddSingleton<IIngressSource>(sp => sp.GetRequiredService<RebusWorkBusIngressSource>());
 
-        services.AddSingleton<IWorkersApi>(sp => sp.GetRequiredService<IBus>().Advanced.Workers);
-        services.AddSingleton<RebusWorkerCountController>();
-        services.AddSingleton<RebusReceiveIngressSource>();
-        services.AddSingleton<IIngressSource>(sp => sp.GetRequiredService<RebusReceiveIngressSource>());
-
-        // The bus stops as a terminator, after drain (and any late publish) has finished.
+        // The bus starts in the initializer and stops in the terminator, after drain (and any late publish) has finished.
         services.AddTransient<IShellInitializer, RebusShellLifecycleHandler>();
         services.AddTransient<IShellTerminator, RebusShellLifecycleHandler>();
     }

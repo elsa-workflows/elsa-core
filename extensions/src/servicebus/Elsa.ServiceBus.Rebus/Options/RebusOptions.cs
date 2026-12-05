@@ -1,17 +1,21 @@
+using Rebus.Config;
+using Rebus.Transport;
+
 namespace Elsa.ServiceBus.Rebus.Options;
 
 /// <summary>
-/// Configures the shell-scoped Rebus bus.
+/// Configures the shell-scoped Rebus work bus.
 /// </summary>
 public class RebusOptions
 {
     /// <summary>
-    /// Number of Rebus workers to start, and to restore on resume. Defaults to Rebus's own default.
+    /// Number of Rebus workers started when the shell activates and restored when receiving resumes after a pause.
     /// </summary>
-    public int NumberOfWorkers { get; set; } = Rebus.Config.Options.DefaultNumberOfWorkers;
+    public int NumberOfWorkers { get; set; } = global::Rebus.Config.Options.DefaultNumberOfWorkers;
 
     /// <summary>
-    /// Input queue name used by the default in-memory transport.
+    /// Configures the Rebus transport. Required: there is no default transport, and the bus fails to start without one.
+    /// RabbitMQ and Azure Service Bus transports are configured by their own packages; an in-memory transport is meant for tests only.
     /// </summary>
-    public string InputQueueName { get; set; } = "elsa";
+    public Action<StandardConfigurer<ITransport>>? ConfigureTransport { get; set; }
 }

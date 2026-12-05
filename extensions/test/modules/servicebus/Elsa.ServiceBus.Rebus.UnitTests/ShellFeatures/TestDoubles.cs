@@ -1,0 +1,71 @@
+using Elsa.ServiceBus.Rebus.Options;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+using Rebus.Bus;
+using Rebus.Bus.Advanced;
+
+namespace Elsa.ServiceBus.Rebus.UnitTests.ShellFeatures;
+
+internal static class TestOptions
+{
+    // Elsa.ServiceBus.Rebus.Options (the namespace) hides Microsoft.Extensions.Options.Options inside this namespace.
+    public static IOptions<RebusOptions> Create(int numberOfWorkers = 1) =>
+        Microsoft.Extensions.Options.Options.Create(new RebusOptions { NumberOfWorkers = numberOfWorkers });
+}
+
+internal static class FakeBus
+{
+    public static IBus Create(IWorkersApi workers)
+    {
+        var advanced = Substitute.For<IAdvancedApi>();
+        advanced.Workers.Returns(workers);
+        var bus = Substitute.For<IBus>();
+        bus.Advanced.Returns(advanced);
+        return bus;
+    }
+}
+
+/// <summary>Records every requested worker count and returns immediately.</summary>
+internal sealed class RecordingWorkersApi : IWorkersApi
+{
+    public int Count { get; private set; }
+    public List<int> Sets { get; } = [];
+
+    public void SetNumberOfWorkers(int numberOfWorkers)
+    {
+        Sets.Add(numberOfWorkers);
+        Count = numberOfWorkers;
+    }
+}
+
+/// <summary>Blocks inside the first call until <see cref="Release"/> is set, like Rebus waiting for an in-flight handler.</summary>
+internal sealed class BlockingWorkersApi : IWorkersApi
+{
+    private int _calls;
+    private int _active;
+
+    public int Count { get; private set; }
+    public int Calls => Volatile.Read(ref _calls);
+    public int MaxActive { get; private set; }
+    public List<int> Sets { get; } = [];
+    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void SetNumberOfWorkers(int numberOfWorkers)
+    {
+        var active = Interlocked.Increment(ref _active);
+        MaxActive = Math.Max(MaxActive, active);
+        lock (Sets) Sets.Add(numberOfWorkers);
+        Interlocked.Increment(ref _calls);
+        Entered.TrySetResult();
+        Release.Task.GetAwaiter().GetResult();
+        Count = numberOfWorkers;
+        Interlocked.Decrement(ref _active);
+    }
+}
+
+internal sealed class ThrowingWorkersApi : IWorkersApi
+{
+    public int Count => 0;
+    public void SetNumberOfWorkers(int numberOfWorkers) => throw new InvalidOperationException("worker stop failed");
+}

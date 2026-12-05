@@ -1,0 +1,229 @@
+using CShells.Lifecycle;
+using Elsa.ServiceBus.Rebus.Options;
+using Elsa.ServiceBus.Rebus.Services;
+using Elsa.ServiceBus.Rebus.ShellFeatures;
+using Elsa.ServiceBus.Rebus.ShellFeatures.Handlers;
+using Elsa.ServiceBus.Rebus.ShellFeatures.IngressSources;
+using Elsa.Workflows.Runtime;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Rebus.Bus;
+using Rebus.Bus.Advanced;
+using Rebus.Config;
+using Rebus.Handlers;
+using Rebus.Transport.InMem;
+
+namespace Elsa.ServiceBus.Rebus.UnitTests.ShellFeatures;
+
+public class RebusWorkBusIngressSourceTests
+{
+    [Fact]
+    public void FeatureRegistersIngressSourceAndDoesNotRegisterADrainHandler()
+    {
+        var services = new ServiceCollection();
+
+        new RebusFeature().ConfigureServices(services);
+
+        Assert.Contains(services, x => x.ServiceType == typeof(RebusWorkBusIngressSource) && x.Lifetime == ServiceLifetime.Singleton);
+        Assert.Contains(services, x => x.ServiceType == typeof(IIngressSource) && x.Lifetime == ServiceLifetime.Singleton);
+        Assert.DoesNotContain(services, x => x.ServiceType == typeof(IDrainHandler) && x.ImplementationType == typeof(RebusWorkBusIngressSource));
+        Assert.Equal(TimeSpan.MaxValue, CreateSource(new RecordingWorkersApi()).PauseTimeout);
+    }
+
+    [Fact]
+    public async Task PauseAsync_SetsZeroWorkers()
+    {
+        var workers = new RecordingWorkersApi();
+        var source = CreateSource(workers);
+
+        await source.PauseAsync(CancellationToken.None);
+
+        Assert.Equal([0], workers.Sets);
+        Assert.Equal(IngressSourceState.Paused, source.CurrentState);
+    }
+
+    [Fact]
+    public async Task PauseAsync_PropagatesCancellation_AndDoesNotRecordPaused()
+    {
+        var workers = new BlockingWorkersApi();
+        var source = CreateSource(workers);
+        using var cts = new CancellationTokenSource();
+
+        var pause = source.PauseAsync(cts.Token);
+        await workers.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cts.CancelAsync();
+
+        var exception = await Record.ExceptionAsync(() => pause.AsTask());
+
+        Assert.IsAssignableFrom<OperationCanceledException>(exception);
+        Assert.Equal(IngressSourceState.PauseFailed, source.CurrentState);
+
+        workers.Release.SetResult();
+    }
+
+    [Fact]
+    public async Task PauseAsync_LogsFailuresAndPropagates()
+    {
+        var logger = new TestLogger();
+        var source = new RebusWorkBusIngressSource(CreateWorkBus(new ThrowingWorkersApi()), logger);
+
+        var exception = await Record.ExceptionAsync(() => source.PauseAsync(CancellationToken.None).AsTask());
+
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.Equal(IngressSourceState.PauseFailed, source.CurrentState);
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Exception is InvalidOperationException);
+    }
+
+    [Fact]
+    public async Task ResumeAsync_WhileAnEarlierCallIsStillRunning_WaitsForItBeforeSettingTheCount()
+    {
+        var workers = new BlockingWorkersApi();
+        var source = CreateSource(workers, numberOfWorkers: 4);
+        using var cts = new CancellationTokenSource();
+
+        var pause = source.PauseAsync(cts.Token);
+        await workers.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cts.CancelAsync();
+        await Record.ExceptionAsync(() => pause.AsTask());
+
+        var resume = source.ResumeAsync(CancellationToken.None).AsTask();
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+
+        Assert.Equal(1, workers.Calls);
+        Assert.False(resume.IsCompleted);
+
+        workers.Release.SetResult();
+        await resume.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal([0, 4], workers.Sets);
+        Assert.Equal(1, workers.MaxActive);
+        Assert.Equal(IngressSourceState.Running, source.CurrentState);
+    }
+
+    [Fact]
+    public async Task ResumeAsync_RestoresConfiguredWorkerCount()
+    {
+        var workers = new RecordingWorkersApi();
+        var source = CreateSource(workers, numberOfWorkers: 4);
+
+        await source.PauseAsync(CancellationToken.None);
+        await source.ResumeAsync(CancellationToken.None);
+
+        Assert.Equal([0, 4], workers.Sets);
+        Assert.Equal(IngressSourceState.Running, source.CurrentState);
+    }
+
+    [Fact]
+    public async Task BusStart_WithoutTransport_FailsWithAClearMessage()
+    {
+        var services = new ServiceCollection().AddLogging();
+        new RebusFeature().ConfigureServices(services);
+        await using var provider = services.BuildServiceProvider();
+
+        var exception = Record.Exception(() => provider.GetRequiredService<RebusWorkBus>());
+
+        Assert.NotNull(exception);
+        Assert.Contains(nameof(RebusOptions.ConfigureTransport), Messages(exception));
+    }
+
+    [Fact]
+    public async Task BusConsumesNothingUntilInitialized()
+    {
+        await using var test = CreateInMemoryBus();
+
+        await test.Bus.SendLocal(new Ping("before-init"));
+
+        var early = await Record.ExceptionAsync(() => test.Received.Task.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.IsType<TimeoutException>(early);
+
+        await test.Handler.InitializeAsync();
+
+        var message = await test.Received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("before-init", message.Label);
+    }
+
+    [Fact]
+    public async Task PauseAsync_AfterBusStart_StopsConsumptionUntilResume()
+    {
+        await using var test = CreateInMemoryBus();
+        await test.Handler.InitializeAsync();
+
+        await test.Source.PauseAsync(CancellationToken.None);
+        Assert.Equal(IngressSourceState.Paused, test.Source.CurrentState);
+
+        await test.Bus.SendLocal(new Ping("during-pause"));
+
+        var paused = await Record.ExceptionAsync(() => test.Received.Task.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.IsType<TimeoutException>(paused);
+
+        await test.Source.ResumeAsync(CancellationToken.None);
+        Assert.Equal(IngressSourceState.Running, test.Source.CurrentState);
+
+        var message = await test.Received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("during-pause", message.Label);
+    }
+
+    private static InMemoryBus CreateInMemoryBus()
+    {
+        var received = new TaskCompletionSource<Ping>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var network = new InMemNetwork();
+        var services = new ServiceCollection().AddLogging();
+        services.Configure<RebusOptions>(o => o.ConfigureTransport = t => t.UseInMemoryTransport(network, "elsa-rebus-drain-test"));
+        new RebusFeature().ConfigureServices(services);
+        services.AddSingleton(received);
+        services.AddRebusHandler<PingHandler>();
+        return new InMemoryBus(services.BuildServiceProvider(), received);
+    }
+
+    private static RebusWorkBus CreateWorkBus(IWorkersApi workers, int numberOfWorkers = 1) =>
+        new(FakeBus.Create(workers), TestOptions.Create(numberOfWorkers));
+
+    private static RebusWorkBusIngressSource CreateSource(IWorkersApi workers, int numberOfWorkers = 1) =>
+        new(CreateWorkBus(workers, numberOfWorkers), NullLogger<RebusWorkBusIngressSource>.Instance);
+
+    private static string Messages(Exception exception)
+    {
+        var messages = new List<string>();
+        for (var current = exception; current != null; current = current.InnerException)
+            messages.Add(current.Message);
+        return string.Join(" | ", messages);
+    }
+
+    public record Ping(string Label);
+
+    public sealed class PingHandler(TaskCompletionSource<Ping> received) : IHandleMessages<Ping>
+    {
+        public Task Handle(Ping message)
+        {
+            received.TrySetResult(message);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class InMemoryBus(ServiceProvider provider, TaskCompletionSource<Ping> received) : IAsyncDisposable
+    {
+        public TaskCompletionSource<Ping> Received { get; } = received;
+        public IBus Bus { get; } = provider.GetRequiredService<IBus>();
+        public RebusWorkBusIngressSource Source { get; } = provider.GetRequiredService<RebusWorkBusIngressSource>();
+        public RebusShellLifecycleHandler Handler { get; } = new(provider.GetRequiredService<RebusWorkBus>(), NullLogger<RebusShellLifecycleHandler>.Instance);
+
+        public async ValueTask DisposeAsync()
+        {
+            await Handler.TerminateAsync();
+            await provider.DisposeAsync();
+        }
+    }
+
+    private sealed class TestLogger : ILogger<RebusWorkBusIngressSource>
+    {
+        public List<(LogLevel Level, Exception? Exception, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Entries.Add((logLevel, exception, formatter(state, exception)));
+    }
+}
