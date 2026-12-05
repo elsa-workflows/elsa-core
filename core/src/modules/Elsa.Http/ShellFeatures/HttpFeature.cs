@@ -53,6 +53,15 @@ public class HttpFeature : IMiddlewareShellFeature
     public HttpActivityOptions HttpActivityOptions { get; set; } = new();
 
     /// <summary>
+    /// The order of the HTTP workflows middleware in the shell pipeline.
+    /// </summary>
+    // Must stay above any shell authentication step (the modular server's runs at -1000) so HTTP endpoints see the user.
+    public const int MiddlewareOrder = 0;
+
+    /// <inheritdoc />
+    public int Order => MiddlewareOrder;
+
+    /// <summary>
     /// A delegate to configure <see cref="HttpFileCacheOptions"/>.
     /// </summary>
     public Action<HttpFileCacheOptions>? ConfigureHttpFileCacheOptions { get; set; }

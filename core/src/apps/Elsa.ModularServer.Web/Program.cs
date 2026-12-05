@@ -11,6 +11,7 @@ using Elsa.UserTasks.Persistence.EFCore.Sqlite.ShellFeatures;
 using Elsa.UserTasks.ShellFeatures;
 using Elsa.ModularServer.Web;
 using Elsa.ModularServer.Web.Catalog;
+using Elsa.ModularServer.Web.ShellFeatures;
 using Elsa.Platform.Integration.ShellFeatures;
 using Elsa.ShellFeatures;
 using Elsa.Workflows.Api.ShellFeatures;
@@ -78,6 +79,8 @@ builder.AddShells(shells => shells
     .ConfigureAllShells(shell =>
     {
         shell.WithFeatures(
+            // Authenticates inside each shell's pipeline until CShells composes it there itself; see ShellAuthenticationFeature.
+            typeof(ShellAuthenticationFeature),
             typeof(ElsaFeature),
             typeof(WorkflowManagementFeature),
             typeof(WorkflowRuntimeFeature),
