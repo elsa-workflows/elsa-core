@@ -26,6 +26,10 @@ namespace Elsa.ServiceBus.Rebus.ShellFeatures;
 /// unprefixed names, and the resolved input queue name is passed to the transport. Retry uses
 /// <see cref="RebusOptions.MaxDeliveryAttempts"/> and the resolved error queue, set explicitly rather than left to library defaults.
 /// </summary>
+/// <remarks>
+/// In a cluster, this feature assumes the distributed workflow runtime (<c>DistributedRuntimeFeature</c>), because cancelling a
+/// workflow instance relies on that runtime's per-workflow-instance run lock.
+/// </remarks>
 [ShellFeature(
     DisplayName = "Rebus Service Bus",
     Description = "Enables a Rebus work bus for the shell, pauses receiving at drain start, and stops the bus after drain")]

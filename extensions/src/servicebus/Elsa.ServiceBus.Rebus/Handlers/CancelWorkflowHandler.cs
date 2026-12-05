@@ -4,6 +4,7 @@ using Elsa.ServiceBus.Rebus.Messages;
 using Elsa.ServiceBus.Rebus.Services;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Requests;
 using JetBrains.Annotations;
@@ -32,7 +33,8 @@ namespace Elsa.ServiceBus.Rebus.Handlers;
 /// first, and then cancels from what that run left behind, so the run's commits cannot overwrite Cancelled. This holds even if
 /// the broadcast signal never reaches the running instance. It relies on the distributed workflow runtime: the local runtime
 /// takes no such lock, and then the lock only serializes cancellations. The lock is acquired before the workflow client
-/// cancels, and the client does not take it itself.
+/// cancels, and the client does not take it itself. If the workflow instance is already <see cref="WorkflowStatus.Finished"/>,
+/// the handler returns without waiting for the lock or cancelling, and logs that at Debug.
 /// </para>
 /// </remarks>
 [UsedImplicitly]
@@ -52,9 +54,12 @@ public class CancelWorkflowHandler(
 
         try
         {
+            if (await IsAlreadyFinishedAsync(request.WorkflowInstanceId))
+                return;
+
             // The key and provider are the ones the distributed workflow runtime uses around a run.
             await using var runLock = await distributedLockProvider.AcquireLockAsync(
-                $"workflow-instance:{request.WorkflowInstanceId}",
+                WorkflowInstanceLock.GetKey(request.WorkflowInstanceId),
                 distributedLockingOptions.Value.LockAcquisitionTimeout);
 
             var client = await workflowRuntime.CreateClientAsync(request.WorkflowInstanceId);
@@ -71,6 +76,20 @@ public class CancelWorkflowHandler(
             await RestoreIfMarkedAsync(request, exception);
             throw;
         }
+    }
+
+    private async Task<bool> IsAlreadyFinishedAsync(string workflowInstanceId)
+    {
+        var instance = await workflowInstanceStore.FindAsync(new WorkflowInstanceFilter { Id = workflowInstanceId });
+        if (instance is not { Status: WorkflowStatus.Finished })
+            return false;
+
+        logger.LogDebug(
+            "Workflow instance {WorkflowInstanceId} is already {Status} ({SubStatus}). Skipping cancellation.",
+            workflowInstanceId,
+            instance.Status,
+            instance.SubStatus);
+        return true;
     }
 
     private async Task SignalRunningInstanceAsync(string workflowInstanceId)
