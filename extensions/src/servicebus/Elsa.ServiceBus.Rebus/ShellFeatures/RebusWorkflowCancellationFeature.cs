@@ -5,7 +5,7 @@ using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.ShellFeatures;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
-using Rebus.ServiceProvider;
+using Rebus.Config;
 
 namespace Elsa.ServiceBus.Rebus.ShellFeatures;
 
