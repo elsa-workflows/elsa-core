@@ -10,6 +10,8 @@ using Elsa.ServiceBus.Rebus.ShellFeatures.IngressSources;
 using Elsa.ServiceBus.Rebus.UnitTests.ShellFeatures;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Requests;
 using Elsa.Workflows.Runtime.Services;
@@ -163,7 +165,7 @@ public class RebusWorkflowCancellationTests
         Assert.False(other.CancellationToken.IsCancellationRequested);
     }
 
-    private static string RunLockKey(string workflowInstanceId) => $"workflow-instance:{workflowInstanceId}";
+    private static string RunLockKey(string workflowInstanceId) => WorkflowInstanceLock.GetKey(workflowInstanceId);
 
     private static async Task Dispatch(BroadcastInstance instance, string workflowInstanceId)
     {
@@ -227,6 +229,28 @@ public class RebusWorkflowCancellationTests
         var exception = await Record.ExceptionAsync(() => handler.Handle(request));
 
         Assert.Equal("cancel failed", exception?.Message);
+    }
+
+    [Fact]
+    public async Task Handle_WhenTheWorkflowInstanceIsAlreadyFinished_SkipsTheLockAndTheCancel()
+    {
+        var probe = new RuntimeProbe();
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.FindAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<WorkflowInstance?>(new WorkflowInstance
+            {
+                Id = "instance-1",
+                Status = WorkflowStatus.Finished,
+                SubStatus = WorkflowSubStatus.Cancelled
+            }));
+        var locks = Substitute.For<IDistributedLockProvider>();
+        var handler = CreateHandler(probe.Runtime, store, locks);
+
+        await handler.Handle(new DispatchCancelWorkflowRequest { WorkflowInstanceId = "instance-1" });
+
+        locks.DidNotReceiveWithAnyArgs().CreateLock(default!);
+        await probe.Runtime.DidNotReceive().CreateClientAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>());
+        Assert.False(probe.Cancelled.Task.IsCompleted);
     }
 
     [Fact]
