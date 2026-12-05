@@ -83,6 +83,10 @@ public class TenantVisibilityTests
     public void IsPublicationTenant_ResetsOnlyTheTenantBeingPublished(string? versionTenantId, string ambientTenantId, bool sharedWriteGranted, bool expected)
     {
         Assert.Equal(expected, TenantVisibility.IsPublicationTenant(versionTenantId, ambientTenantId, sharedWriteGranted));
+        var matched = new[] { Entity(versionTenantId) }.AsQueryable()
+            .WherePublicationTenant(ambientTenantId, sharedWriteGranted)
+            .Any();
+        Assert.Equal(expected, matched);
     }
 
     [Theory]

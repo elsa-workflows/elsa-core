@@ -153,6 +153,62 @@ public sealed class MongoWorkflowDefinitionStoreCompareAndSwapTests : IDisposabl
     }
 
     [Fact]
+    public async Task TenantPublicationLeavesTheSharedVersionPublished()
+    {
+        var shared = Definition("shared", Tenant.AgnosticTenantId);
+        shared.IsPublished = true;
+        var ownPublished = Definition("own-published", "tenant-a");
+        ownPublished.Version = 2;
+        ownPublished.IsLatest = false;
+        ownPublished.IsPublished = true;
+        var ownDraft = Definition("own-draft", "tenant-a");
+        ownDraft.Version = 3;
+        ownDraft.IsLatest = true;
+        ownDraft.IsPublished = false;
+        await _collection.InsertManyAsync([shared, ownPublished, ownDraft]);
+
+        using var tenant = _tenantAccessor.PushContext(new Tenant { Id = "tenant-a" });
+        var proposed = ownDraft.ShallowClone();
+        proposed.IsPublished = true;
+
+        Assert.True(await _store.TryPublishAsync(proposed, versions => versions.Count == 2 && versions.All(version => version.TenantId == "tenant-a")));
+
+        var saved = await _collection.Find(Builders<WorkflowDefinition>.Filter.Empty).ToListAsync();
+        Assert.True(saved.Single(version => version.Id == shared.Id).IsPublished);
+        Assert.False(saved.Single(version => version.Id == ownPublished.Id).IsPublished);
+        Assert.True(saved.Single(version => version.Id == ownDraft.Id).IsPublished);
+    }
+
+    [Fact]
+    public async Task SharedPublicationLeavesTenantVersionsPublished()
+    {
+        var sharedPublished = Definition("shared-published", Tenant.AgnosticTenantId);
+        sharedPublished.IsLatest = false;
+        sharedPublished.IsPublished = true;
+        var sharedDraft = Definition("shared-draft", Tenant.AgnosticTenantId);
+        sharedDraft.Version = 2;
+        sharedDraft.IsLatest = true;
+        sharedDraft.IsPublished = false;
+        var own = Definition("own", "tenant-a");
+        own.Version = 3;
+        own.IsPublished = true;
+        await _collection.InsertManyAsync([sharedPublished, sharedDraft, own]);
+
+        using var tenant = _tenantAccessor.PushContext(new Tenant { Id = "tenant-a" });
+        using var grant = SharedTenantWriteScope.Enter<WorkflowDefinition>();
+        var proposed = sharedDraft.ShallowClone();
+        proposed.IsPublished = true;
+
+        Assert.True(await _store.TryPublishAsync(proposed, versions => versions.Count == 2 && versions.All(version => version.TenantId == Tenant.AgnosticTenantId)));
+
+        var saved = await _collection.Find(Builders<WorkflowDefinition>.Filter.Empty).ToListAsync();
+        Assert.False(saved.Single(version => version.Id == sharedPublished.Id).IsPublished);
+        Assert.True(saved.Single(version => version.Id == sharedDraft.Id).IsPublished);
+        Assert.True(saved.Single(version => version.Id == own.Id).IsPublished);
+        Assert.True(saved.Single(version => version.Id == own.Id).IsLatest);
+    }
+
+    [Fact]
     public async Task TryUpdateLatestAsync_WhenNothingMatchesTheFilter_ReturnsNotFound()
     {
         using var tenant = _tenantAccessor.PushContext(new Tenant { Id = "tenant-a" });

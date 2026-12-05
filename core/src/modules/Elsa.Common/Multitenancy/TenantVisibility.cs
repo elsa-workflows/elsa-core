@@ -31,8 +31,19 @@ public static class TenantVisibility
     /// Under a shared-write grant that tenant is <see cref="Tenant.AgnosticTenantId"/>.
     /// Otherwise it is <paramref name="ambientTenantId"/>, and shared rows stay as they are.
     /// </summary>
-    public static bool IsPublicationTenant(string? versionTenantId, string ambientTenantId, bool sharedWriteGranted) =>
-        new[] { new PublicationProbe(versionTenantId) }.AsQueryable().WherePublicationTenant(ambientTenantId, sharedWriteGranted).Any();
+    public static bool IsPublicationTenant(string? versionTenantId, string ambientTenantId, bool sharedWriteGranted)
+    {
+        if (sharedWriteGranted)
+            return versionTenantId == Tenant.AgnosticTenantId;
+
+        if (ambientTenantId == Tenant.AgnosticTenantId)
+            return false;
+
+        if (string.IsNullOrEmpty(ambientTenantId))
+            return versionTenantId == Tenant.DefaultTenantId || versionTenantId is null;
+
+        return versionTenantId == ambientTenantId;
+    }
 
     /// <summary>
     /// Query form of <see cref="IsPublicationTenant"/>. EF Core can translate it; in-memory callers use the bool.
@@ -50,11 +61,6 @@ public static class TenantVisibility
             return query.Where(entity => entity.TenantId == Tenant.DefaultTenantId || entity.TenantId == null);
 
         return query.Where(entity => entity.TenantId == ambientTenantId);
-    }
-
-    private sealed class PublicationProbe : Entity
-    {
-        public PublicationProbe(string? tenantId) => TenantId = tenantId;
     }
 
     /// <summary>

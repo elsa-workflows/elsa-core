@@ -29,6 +29,23 @@ public class WorkflowDefinitionPublisher(
     ITenantAccessor tenantAccessor)
     : IWorkflowDefinitionPublisher
 {
+    /// <summary>
+    /// Constructs a publisher that treats the ambient tenant as the default tenant.
+    /// </summary>
+    [Obsolete("Use the constructor that takes ITenantAccessor. Removed in the next major version.")]
+    public WorkflowDefinitionPublisher(
+        IWorkflowDefinitionService workflowDefinitionService,
+        IWorkflowDefinitionStore workflowDefinitionStore,
+        IWorkflowValidator workflowValidator,
+        IIdentityGenerator identityGenerator,
+        IActivitySerializer activitySerializer,
+        IMediator mediator,
+        ISystemClock systemClock,
+        IOptions<ManagementOptions> options)
+        : this(workflowDefinitionService, workflowDefinitionStore, workflowValidator, identityGenerator, activitySerializer, mediator, systemClock, options, new DefaultTenantAccessor())
+    {
+    }
+
     /// <inheritdoc />
     public async Task<PublishWorkflowDefinitionResult> CreateInitialAsync(WorkflowDefinition definition, bool publish, CancellationToken cancellationToken = default)
     {
@@ -74,6 +91,7 @@ public class WorkflowDefinitionPublisher(
     {
         // The caller's set is the ambient view, which includes shared versions. Compare and retract only the
         // tenant this publish owns, so a tenant override does not unpublish the "*" definition.
+        // A set that contains only other tenants' rows is not one this publish can write.
         var publicationVersions = expectedVersions.Where(IsPublicationTenant).ToArray();
         if (publicationVersions.Length == 0 || string.IsNullOrWhiteSpace(definition.Id) || string.IsNullOrWhiteSpace(definition.DefinitionId) || definition.Version <= 0 || !CanPublish(definition))
             throw new WorkflowDefinitionEditConflictException();
