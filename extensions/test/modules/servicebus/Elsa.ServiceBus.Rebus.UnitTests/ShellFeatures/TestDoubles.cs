@@ -51,9 +51,11 @@ internal sealed class BlockingWorkersApi : IWorkersApi
 {
     private int _calls;
     private int _active;
+    private bool _completed;
 
     public int Count { get; private set; }
     public int Calls => Volatile.Read(ref _calls);
+    public bool Completed => Volatile.Read(ref _completed);
     public int MaxActive { get; private set; }
     public List<int> Sets { get; } = [];
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -69,6 +71,7 @@ internal sealed class BlockingWorkersApi : IWorkersApi
         Release.Task.GetAwaiter().GetResult();
         Count = numberOfWorkers;
         Interlocked.Decrement(ref _active);
+        Volatile.Write(ref _completed, true);
     }
 }
 
