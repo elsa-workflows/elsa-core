@@ -974,12 +974,13 @@ def source_link_test_label(url_count: int, embedded_count: int) -> str:
 
 
 def verify_imported_source_link(
-    output: Path, head: str, source_link_assembly: Path, dotnet: Path, env: dict[str, str], *, require_url_fetch: bool
+    output: Path, head: str, source_link_assembly: Path, dotnet: Path, env: dict[str, str], *,
+    frameworks: tuple[str, ...] | list[str], require_url_fetch: bool
 ) -> list[dict]:
     """SourceLink 3.1.1 `test` skips embedded documents yet still reports a pass, so count URL-fetched documents."""
     expected_url = f"https://raw.githubusercontent.com/elsa-workflows/elsa-core/{head}/*"
     results = []
-    for framework in TFMS:
+    for framework in frameworks:
         pdb = output / "pdb" / f"Elsa.Slack.{framework}.pdb"
         json_log = output / "logs" / f"imported-sourcelink-{framework}-json.log"
         run([str(dotnet), str(source_link_assembly), "print-json", str(pdb)], cwd=output, env=env, log=json_log)
@@ -1147,7 +1148,8 @@ def main() -> int:
     embedded_sources = verify_embedded_sources(output, snupkgs[0], extensions, env, pack_config, dotnet)
     # The mapped pack embeds all sources (verified byte-for-byte above), so SourceLink only checks URL mapping here.
     source_link = verify_imported_source_link(
-        output, imported_head, source_link_assembly, dotnet, env, require_url_fetch=False
+        output, imported_head, source_link_assembly, dotnet, env,
+        frameworks=TFMS, require_url_fetch=False
     ) if imported_head and source_link_assembly else []
 
     # Recheck the source and preparation receipt after all builds. Ignored bin/obj

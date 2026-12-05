@@ -91,9 +91,11 @@ class MappedSlackPackageProofTests(unittest.TestCase):
                     log.write_text("command\nsourcelink test passed\n")
 
             def verify(side_effect, commit=head, *, require_url_fetch=True):
-                with patch.object(proof, "TFMS", ("net10.0",)), patch.object(proof, "run", side_effect=side_effect):
+                # Pass the current-source list explicitly; the pinned release-unit TFMS still include net8.0.
+                with patch.object(proof, "run", side_effect=side_effect):
                     return proof.verify_imported_source_link(
-                        output, commit, Path("/sourcelink.dll"), Path("/dotnet"), {}, require_url_fetch=require_url_fetch
+                        output, commit, Path("/sourcelink.dll"), Path("/dotnet"), {},
+                        frameworks=("net10.0",), require_url_fetch=require_url_fetch
                     )
 
             def with_url_target(target):
@@ -104,6 +106,8 @@ class MappedSlackPackageProofTests(unittest.TestCase):
                 return fake
 
             result = verify(fake_run)
+            self.assertEqual(["net10.0"], [row["framework"] for row in result])
+            self.assertIn("net8.0", proof.TFMS)
             self.assertEqual("passed", result[0]["urlAndChecksumTest"])
             self.assertEqual((1, 1, 0), (result[0]["sourceDocumentCount"], result[0]["urlFetchedDocumentCount"],
                                          result[0]["embeddedDocumentCount"]))
