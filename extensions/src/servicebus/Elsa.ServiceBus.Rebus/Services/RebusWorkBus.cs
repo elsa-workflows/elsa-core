@@ -1,4 +1,5 @@
 using Elsa.ServiceBus.Rebus.Options;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Rebus.Bus;
 
@@ -21,7 +22,7 @@ namespace Elsa.ServiceBus.Rebus.Services;
 /// affected by pausing this one.
 /// </para>
 /// </remarks>
-public class RebusWorkBus(IBus bus, IOptions<RebusOptions> options)
+public class RebusWorkBus(IBus bus, IOptions<RebusOptions> options, ILogger<RebusWorkBus> logger)
 {
     /// <summary>Key the work bus is registered under in <c>IBusRegistry</c>.</summary>
     public const string Key = "elsa-work";
@@ -44,31 +45,48 @@ public class RebusWorkBus(IBus bus, IOptions<RebusOptions> options)
     public Task PauseAsync(CancellationToken cancellationToken) => SetNumberOfWorkersAsync(0, cancellationToken);
 
     /// <summary>
-    /// Waits for any in-flight worker-count change, then disposes the bus. If the token fires during the wait, the bus
-    /// is still disposed.
+    /// Waits for any in-flight worker-count change, then disposes the bus. If the token fires during the wait, the caller
+    /// is cancelled immediately and the bus is still disposed once the in-flight change has finished.
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        // Do not pass the token to WaitAsync: a cancelled terminator must still enter and dispose the bus.
+        // Do not pass the token to WaitAsync: a cancelled terminator must still enter and arrange disposal.
         await _mutex.WaitAsync(CancellationToken.None);
         try
         {
             if (_disposed)
                 return;
 
+            _disposed = true;
+
             try
             {
                 await WaitForInFlightAsync(cancellationToken);
-            }
-            finally
-            {
-                _disposed = true;
                 bus.Dispose();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Caller returns immediately; dispose once, after the in-flight change finishes.
+                _ = DisposeAfterInFlightAsync();
+                throw;
             }
         }
         finally
         {
             _mutex.Release();
+        }
+
+        async Task DisposeAfterInFlightAsync()
+        {
+            try
+            {
+                await Task.WhenAny(_inFlight);
+                bus.Dispose();
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "Failed to dispose the Rebus work bus after a cancelled stop");
+            }
         }
     }
 

@@ -49,6 +49,10 @@ public class RebusShellLifecycleHandler(RebusWorkBus workBus, ILogger<RebusShell
             await workBus.StopAsync(cancellationToken);
             logger.LogInformation("Rebus work bus stopped successfully");
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            logger.LogInformation("Rebus work bus stop was cancelled; the bus will be disposed after in-flight work finishes");
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to stop Rebus work bus for shell");

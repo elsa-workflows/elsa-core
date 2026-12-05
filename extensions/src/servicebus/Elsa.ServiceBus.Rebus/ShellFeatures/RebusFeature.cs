@@ -8,6 +8,7 @@ using Elsa.ServiceBus.Rebus.ShellFeatures.IngressSources;
 using Elsa.Workflows.Runtime;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Rebus.Bus;
 using Rebus.Config;
@@ -74,7 +75,7 @@ public class RebusFeature(ShellSettings settings) : IShellFeature
             // DelayedStartupConfigurationExtensions.Create and stored under the key; GetBus returns that instance.
             _ = sp.GetRequiredService<IBus>();
             var bus = sp.GetRequiredService<IBusRegistry>().GetBus(RebusWorkBus.Key);
-            return new RebusWorkBus(bus, sp.GetRequiredService<IOptions<RebusOptions>>());
+            return new RebusWorkBus(bus, sp.GetRequiredService<IOptions<RebusOptions>>(), sp.GetRequiredService<ILogger<RebusWorkBus>>());
         });
         services.AddSingleton<RebusWorkBusIngressSource>();
         services.AddSingleton<IIngressSource>(sp => sp.GetRequiredService<RebusWorkBusIngressSource>());

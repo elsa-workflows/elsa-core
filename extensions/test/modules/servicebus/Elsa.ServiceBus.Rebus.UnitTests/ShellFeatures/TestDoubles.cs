@@ -1,6 +1,7 @@
 using CShells;
 using Elsa.ServiceBus.Rebus.Options;
 using Elsa.ServiceBus.Rebus.ShellFeatures;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Rebus.Bus;
@@ -51,9 +52,11 @@ internal sealed class BlockingWorkersApi : IWorkersApi
 {
     private int _calls;
     private int _active;
+    private bool _completed;
 
     public int Count { get; private set; }
     public int Calls => Volatile.Read(ref _calls);
+    public bool Completed => Volatile.Read(ref _completed);
     public int MaxActive { get; private set; }
     public List<int> Sets { get; } = [];
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -69,6 +72,7 @@ internal sealed class BlockingWorkersApi : IWorkersApi
         Release.Task.GetAwaiter().GetResult();
         Count = numberOfWorkers;
         Interlocked.Decrement(ref _active);
+        Volatile.Write(ref _completed, true);
     }
 }
 
@@ -76,4 +80,21 @@ internal sealed class ThrowingWorkersApi : IWorkersApi
 {
     public int Count => 0;
     public void SetNumberOfWorkers(int numberOfWorkers) => throw new InvalidOperationException("worker stop failed");
+}
+
+/// <summary>Records log entries and signals <see cref="Logged"/> after each one.</summary>
+internal sealed class RecordingLogger<T> : ILogger<T>
+{
+    public List<(LogLevel Level, Exception? Exception, string Message)> Entries { get; } = [];
+    public TaskCompletionSource Logged { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        Entries.Add((logLevel, exception, formatter(state, exception)));
+        Logged.TrySetResult();
+    }
 }
