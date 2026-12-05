@@ -58,7 +58,7 @@ public class RebusWorkBusDispatchTests
         await using var scope = instance.Provider.CreateAsyncScope();
         var dispatcher = scope.ServiceProvider.GetRequiredKeyedService<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner);
         Assert.IsType<RebusWorkflowDispatcher>(dispatcher);
-        var response = await dispatcher.DispatchAsync(new DispatchWorkflowInstanceRequest(workflowInstanceId) { BookmarkId = "bookmark-1" });
+        var response = await dispatcher.DispatchAsync(new DispatchWorkflowInstanceRequest(workflowInstanceId) { BookmarkId = "bookmark-1" }, options: null);
         Assert.True(response.Succeeded);
     }
 }
