@@ -949,5 +949,62 @@ class PackageProofTests(unittest.TestCase):
         self.assertNotIn("ConsolidatedPackageProof", (ROOT / ".github/workflows/packages.yml").read_text())
 
 
+    def committed_source(self, files):
+        root = Path(tempfile.mkdtemp(dir=self.directory))
+        for name, content in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "Proof Test"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.email", "proof@example.invalid"], cwd=root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-qm", "source inputs"],
+                       cwd=root, check=True, capture_output=True)
+        return root
+
+    def test_source_input_hashes_accepts_a_tree_without_scripts_ci(self):
+        root = self.committed_source({
+            "build.sh": "#!/bin/sh\n",
+            ".github/workflows/pr.yml": "name: pr\n",
+        })
+        hashes = proof.source_input_hashes(root)
+        self.assertIn("build.sh", hashes)
+        self.assertIn(".github/workflows/pr.yml", hashes)
+        self.assertNotIn("scripts/ci/pr-paths.json", hashes)
+        self.assertEqual(hashlib.sha256(b"#!/bin/sh\n").hexdigest(), hashes["build.sh"])
+        self.assertEqual(hashlib.sha256((ROOT / "scripts/ci/pr-paths.json").read_bytes()).hexdigest(),
+                         hashes["tooling:scripts/ci/pr-paths.json"])
+
+    def test_source_input_hashes_accepts_a_main_shaped_tree(self):
+        routes = (ROOT / "scripts/ci/pr-paths.json").read_bytes()
+        root = self.committed_source({
+            "build.sh": "#!/bin/sh\n",
+            ".github/workflows/pr.yml": "name: pr\n",
+            "scripts/ci/pr-paths.json": routes,
+            "icon.png": b"icon",
+        })
+        hashes = proof.source_input_hashes(root)
+        self.assertEqual(hashlib.sha256(b"icon").hexdigest(), hashes["icon.png"])
+        self.assertEqual(hashlib.sha256(routes).hexdigest(), hashes["scripts/ci/pr-paths.json"])
+        self.assertEqual(hashlib.sha256(routes).hexdigest(), hashes["tooling:scripts/ci/pr-paths.json"])
+
+    def test_source_input_hashes_requires_build_sh_and_pr_yml(self):
+        missing_build = self.committed_source({".github/workflows/pr.yml": "name: pr\n"})
+        with self.assertRaisesRegex(ValueError, "Package proof source inputs are incomplete"):
+            proof.source_input_hashes(missing_build)
+        missing_workflow = self.committed_source({"build.sh": "#!/bin/sh\n"})
+        with self.assertRaisesRegex(ValueError, "Package proof source inputs are incomplete"):
+            proof.source_input_hashes(missing_workflow)
+
+    def test_source_input_hashes_requires_tooling_pr_paths_json(self):
+        root = self.committed_source({
+            "build.sh": "#!/bin/sh\n",
+            ".github/workflows/pr.yml": "name: pr\n",
+        })
+        with self.assertRaisesRegex(ValueError, "Package proof requires scripts/ci/pr-paths.json in the tooling checkout"):
+            proof.source_input_hashes(root, tooling=self.directory / "missing-tooling")
+
+
 if __name__ == "__main__":
     unittest.main()

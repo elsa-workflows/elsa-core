@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -24,6 +25,11 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from source_frameworks import GUARD_ASSET, expected_package_frameworks, manifest_frameworks, required_guard_assets, source_frameworks
+
+_CI = Path(__file__).resolve().parents[1] / "ci"
+if str(_CI) not in sys.path:
+    sys.path.insert(0, str(_CI))
+from select_pr_suites import matches_path, pattern_regex
 
 CORE_URL = "https://github.com/elsa-workflows/elsa-core"
 RAW_URL = "https://raw.githubusercontent.com/elsa-workflows/elsa-core/"
@@ -1133,17 +1139,23 @@ def require_empty_package_output(packages: Path) -> None:
             "Canonical packages output must be absent or an empty directory before proof; use an isolated worktree")
 
 
-def source_input_hashes(root: Path) -> dict[str, str]:
+def source_input_hashes(root: Path, *, tooling: Path | None = None) -> dict[str, str]:
     from run_admission_proof import source_hashes, regular
-    result = source_hashes(root)
-    extra_paths = subprocess.check_output([
-        "git", "-C", str(root), "ls-files", "-z", "--", "build.sh", "build.cmd", "build.ps1",
-        ".nuke", ".github/actions", ".github/workflows/pr.yml", "scripts/ci", "icon.png",
-    ], text=True).split("\0")
-    require("build.sh" in extra_paths and ".github/workflows/pr.yml" in extra_paths and "scripts/ci/pr-paths.json" in extra_paths,
+    tooling_root = tooling or Path(__file__).resolve().parents[2]
+    routes_path = tooling_root / "scripts/ci/pr-paths.json"
+    require(routes_path.is_file(), "Package proof requires scripts/ci/pr-paths.json in the tooling checkout")
+    routes = json.loads(routes_path.read_bytes())
+    tracked = [path for path in subprocess.check_output(
+        ["git", "-C", str(root), "ls-files", "-z"], text=True).split("\0") if path]
+    require("build.sh" in tracked and ".github/workflows/pr.yml" in tracked,
             "Package proof source inputs are incomplete")
-    result.update({path: hashlib.sha256(regular(root / path).read_bytes()).hexdigest()
-                   for path in extra_paths if path})
+    result = source_hashes(root)
+    for suite in routes.values():
+        patterns = [(not glob.startswith("!"), pattern_regex(glob.removeprefix("!"))) for glob in suite["paths"]]
+        for path in tracked:
+            if matches_path(path, patterns):
+                result[path] = hashlib.sha256(regular(root / path).read_bytes()).hexdigest()
+    result["tooling:scripts/ci/pr-paths.json"] = hashlib.sha256(routes_path.read_bytes()).hexdigest()
     return dict(sorted(result.items()))
 
 
