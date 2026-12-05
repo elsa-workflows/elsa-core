@@ -1,4 +1,5 @@
 using Elsa.Common;
+using Elsa.Common.DistributedHosting;
 using Elsa.ServiceBus.Rebus.Messages;
 using Elsa.ServiceBus.Rebus.Services;
 using Elsa.Workflows;
@@ -6,7 +7,9 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Requests;
 using JetBrains.Annotations;
+using Medallion.Threading;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Rebus.Handlers;
 
 namespace Elsa.ServiceBus.Rebus.Handlers;
@@ -23,6 +26,14 @@ namespace Elsa.ServiceBus.Rebus.Handlers;
 /// workflow instance stops the run in memory (see <see cref="CancelRunningWorkflowHandler"/>). The broadcast is best effort:
 /// if it cannot be published, the failure is logged and the cancellation is still persisted.
 /// </para>
+/// <para>
+/// The cancellation is persisted under the per-workflow-instance lock that the distributed workflow runtime holds for a whole
+/// execution burst, through its final commit. The persist therefore waits for a run that is still going to finish and commit
+/// first, and then cancels from what that run left behind, so the run's commits cannot overwrite Cancelled. This holds even if
+/// the broadcast signal never reaches the running instance. It relies on the distributed workflow runtime: the local runtime
+/// takes no such lock, and then the lock only serializes cancellations. The lock is acquired before the workflow client
+/// cancels, and the client does not take it itself.
+/// </para>
 /// </remarks>
 [UsedImplicitly]
 public class CancelWorkflowHandler(
@@ -30,6 +41,8 @@ public class CancelWorkflowHandler(
     IWorkflowInstanceStore workflowInstanceStore,
     ISystemClock systemClock,
     RebusBroadcastBus broadcastBus,
+    IDistributedLockProvider distributedLockProvider,
+    IOptions<DistributedLockingOptions> distributedLockingOptions,
     ILogger<CancelWorkflowHandler> logger) : IHandleMessages<DispatchCancelWorkflowRequest>
 {
     /// <inheritdoc />
@@ -39,6 +52,11 @@ public class CancelWorkflowHandler(
 
         try
         {
+            // The key and provider are the ones the distributed workflow runtime uses around a run.
+            await using var runLock = await distributedLockProvider.AcquireLockAsync(
+                $"workflow-instance:{request.WorkflowInstanceId}",
+                distributedLockingOptions.Value.LockAcquisitionTimeout);
+
             var client = await workflowRuntime.CreateClientAsync(request.WorkflowInstanceId);
             await client.CancelAsync();
         }
