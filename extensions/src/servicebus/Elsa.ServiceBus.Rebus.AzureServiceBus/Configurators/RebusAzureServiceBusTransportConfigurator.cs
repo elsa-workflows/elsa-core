@@ -54,10 +54,13 @@ public static class RebusAzureServiceBusTransportConfigurator
     /// after <see cref="BroadcastQueueIdleTimeout"/> without use, so queues of instances that are gone do not pile up.
     /// </summary>
     /// <remarks>
-    /// Azure Service Bus cannot delete a subscription when its instance disappears, and the subscriptions of an instance that did
-    /// not stop cleanly stay on the topics. Remove them with the namespace's own tooling if instances are often killed.
-    /// Subscription names are limited to 50 characters, so longer ones are shortened by <see cref="ShortSubscriptionNameFormatter"/>.
-    /// A broadcast that is sent while an instance is down is not meant for it.
+    /// A clean stop unsubscribes, which deletes this instance's Azure Service Bus subscriptions. An instance that is killed or
+    /// crashes never unsubscribes, so those subscriptions stay on the topics and keep receiving broadcasts they can no longer
+    /// forward. Rebus.AzureServiceBus 10.6.0 cannot set AutoDeleteOnIdle on a subscription: <c>SetAutoDeleteOnIdle</c> applies
+    /// only to the input queue, and <c>GetOrCreateSubscription</c> creates the subscription with only <c>ForwardTo</c> set
+    /// (AzureServiceBusTransport.cs, lines 221-236). Remove leftover subscriptions with the namespace's own tooling if
+    /// instances are often killed. Subscription names are limited to 50 characters, so longer ones are shortened by
+    /// <see cref="ShortSubscriptionNameFormatter"/>. A broadcast that is sent while an instance is down is not meant for it.
     /// </remarks>
     /// <returns>The transport settings, so a caller can add to them.</returns>
     public static AzureServiceBusTransportSettings ConfigureBroadcast(StandardConfigurer<ITransport> transport, string broadcastQueueName, RebusAzureServiceBusOptions options)

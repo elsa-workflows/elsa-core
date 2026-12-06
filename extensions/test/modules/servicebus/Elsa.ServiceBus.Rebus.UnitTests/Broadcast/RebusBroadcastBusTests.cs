@@ -6,6 +6,7 @@ using Elsa.ServiceBus.Rebus.ShellFeatures.IngressSources;
 using Elsa.ServiceBus.Rebus.UnitTests.ShellFeatures;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Rebus.Bus;
 using Rebus.Handlers;
 using Rebus.Transport.InMem;
@@ -188,6 +189,30 @@ public class RebusBroadcastBusTests
         var exception = await Record.ExceptionAsync(() => bus.StopAsync(CancellationToken.None));
 
         Assert.Null(exception);
+    }
+
+    [Fact]
+    public async Task StopAsync_UnsubscribesFromTheBroadcastTopics()
+    {
+        var network = new InMemNetwork();
+        await using var first = await BroadcastInstance.StartAsync(network, configureServices: Notes.Add);
+        await using var second = await BroadcastInstance.StartAsync(network, configureServices: Notes.Add);
+
+        var firstOptions = first.Provider.GetRequiredService<IOptions<RebusOptions>>().Value;
+        var topic = firstOptions.ResolveBroadcastTopic(typeof(Note), "shell-a");
+        var firstQueue = firstOptions.ResolveBroadcastQueueName("shell-a");
+        var secondQueue = second.Provider.GetRequiredService<IOptions<RebusOptions>>().Value.ResolveBroadcastQueueName("shell-a");
+
+        Assert.Contains(firstQueue, network.GetSubscribers(topic));
+        Assert.Contains(secondQueue, network.GetSubscribers(topic));
+
+        await first.Broadcast.StopAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(firstQueue, network.GetSubscribers(topic));
+        Assert.Contains(secondQueue, network.GetSubscribers(topic));
+
+        await second.Broadcast.PublishAsync(new Note("after-stop"));
+        Assert.Equal("after-stop", await second.NextAsync());
     }
 
     [Fact]
