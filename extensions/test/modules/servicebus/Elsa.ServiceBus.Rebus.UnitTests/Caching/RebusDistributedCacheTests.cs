@@ -76,6 +76,22 @@ public class RebusDistributedCacheTests
     }
 
     [Fact]
+    public async Task Publishing_BeforeTheBroadcastBusHasStarted_DoesNotThrow_AndSendsNothing()
+    {
+        var network = new InMemNetwork();
+        await using var running = await BroadcastInstance.StartAsync(network, configureServices: Configure);
+        var missed = Watch(running, "key-1");
+        var probe = Watch(running, "key-2");
+        await using var unstarted = BroadcastInstance.Create(network, shellId: "shell-b", configureServices: Configure);
+
+        await unstarted.Provider.GetRequiredService<IChangeTokenSignalPublisher>().PublishAsync("key-1");
+
+        await Trigger(running, "key-2");
+        await probe.WaitAsync(Timeout);
+        Assert.False(missed.IsCompleted);
+    }
+
+    [Fact]
     public async Task Handling_TriggersTheTokenOnTheInvoker()
     {
         var invoker = Substitute.For<IChangeTokenSignalInvoker>();

@@ -96,6 +96,9 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
         throw new ObjectDisposedException(GetType().Name);
     }
 
+    /// <summary>Whether the bus has started and has not yet stopped, so <see cref="PublishAsync"/> can publish.</summary>
+    public bool IsRunning => _bus is not null;
+
     /// <summary>Publishes <paramref name="message"/> to every running instance of this shell, including this one.</summary>
     public Task PublishAsync<TMessage>(TMessage message, CancellationToken cancellationToken = default) where TMessage : notnull
     {

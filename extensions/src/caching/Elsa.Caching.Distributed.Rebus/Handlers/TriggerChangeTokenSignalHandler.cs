@@ -9,7 +9,7 @@ namespace Elsa.Caching.Distributed.Rebus.Handlers;
 /// </summary>
 /// <remarks>
 /// A port of the MassTransit consumer. It triggers the token on the invoker, not on the signaler, so the signal is not published
-/// again.
+/// again. If retries are exhausted and the signal is dropped, that instance may keep stale entries until the next signal.
 /// </remarks>
 [UsedImplicitly]
 public class TriggerChangeTokenSignalHandler(IChangeTokenSignalInvoker changeTokenSignalInvoker) : IHandleMessages<TriggerChangeTokenSignalMessage>

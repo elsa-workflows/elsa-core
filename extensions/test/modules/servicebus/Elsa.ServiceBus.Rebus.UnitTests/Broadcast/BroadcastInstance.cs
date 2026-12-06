@@ -31,7 +31,8 @@ internal sealed class BroadcastInstance : IAsyncDisposable
     public ServiceProvider Provider { get; }
     public RebusBroadcastBus Broadcast { get; }
 
-    public static async Task<BroadcastInstance> StartAsync(
+    /// <summary>Builds an instance without starting its buses, as a shell is during the Default phase before Start.</summary>
+    public static BroadcastInstance Create(
         InMemNetwork? network,
         string shellId = "shell-a",
         Action<IServiceCollection>? configureServices = null,
@@ -47,7 +48,16 @@ internal sealed class BroadcastInstance : IAsyncDisposable
         TestFeature.Create(shellId).ConfigureServices(services);
         configureServices?.Invoke(services);
 
-        var instance = new BroadcastInstance(services.BuildServiceProvider());
+        return new BroadcastInstance(services.BuildServiceProvider());
+    }
+
+    public static async Task<BroadcastInstance> StartAsync(
+        InMemNetwork? network,
+        string shellId = "shell-a",
+        Action<IServiceCollection>? configureServices = null,
+        Action<RebusOptions>? configureOptions = null)
+    {
+        var instance = Create(network, shellId, configureServices, configureOptions);
         await instance._lifecycle.InitializeAsync();
         return instance;
     }
