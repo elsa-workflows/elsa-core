@@ -169,6 +169,7 @@
       "extensions/src/agents/Elsa.Agents/Elsa.Agents.csproj",
       "extensions/src/agents/Elsa.Studio.Agents/Elsa.Studio.Agents.csproj",
       "extensions/src/alterations/Elsa.Alterations.MassTransit/Elsa.Alterations.MassTransit.csproj",
+      "extensions/src/alterations/Elsa.Alterations.Rebus/Elsa.Alterations.Rebus.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed.MassTransit/Elsa.Caching.Distributed.MassTransit.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed.ProtoActor/Elsa.Caching.Distributed.ProtoActor.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed/Elsa.Caching.Distributed.csproj",

@@ -77,6 +77,8 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
         }
         catch
         {
+            // Some topics may already be subscribed: leave none behind.
+            await UnsubscribeBestEffortAsync(bus);
             bus.Dispose();
             throw;
         }
