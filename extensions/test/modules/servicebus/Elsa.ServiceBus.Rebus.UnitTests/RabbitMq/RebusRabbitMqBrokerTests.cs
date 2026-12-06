@@ -147,20 +147,23 @@ public sealed class RebusRabbitMqBrokerTests : IAsyncLifetime
     public async Task PausedWorkBus_HoldsNoMoreThanItsPrefetchWindow_AndTheRestIsHandledByAnotherInstance()
     {
         const int total = 20;
-        var cluster = new DispatchCluster();
-        await using var running = await StartDispatchInstanceAsync(cluster);
-        var paused = await StartDispatchInstanceAsync(cluster);
+        var runningCluster = new DispatchCluster();
+        var pausedCluster = new DispatchCluster();
+        await using var running = await StartDispatchInstanceAsync(runningCluster);
+        var paused = await StartDispatchInstanceAsync(pausedCluster);
         var prefetch = MaxParallelism(paused);
         try
         {
+            await WarmUpAsync(running, pausedCluster);
             await paused.Provider.GetRequiredService<RebusWorkBusIngressSource>().PauseAsync(CancellationToken.None);
 
             await DispatchAsync(running, total);
 
-            // Only the messages the paused instance already holds stay unhandled, and the broker holds at most its prefetch window.
-            await WaitUntilAsync(() => cluster.TotalRuns >= total - prefetch);
+            // The paused instance keeps its consumer, so the broker may still send it up to its prefetch window. Everything else is
+            // handled by the running instance, and nothing the paused instance holds is handled yet.
+            await WaitUntilAsync(() => Handled(total, runningCluster, pausedCluster) >= total - prefetch);
             await Task.Delay(TimeSpan.FromSeconds(2));
-            Assert.InRange(cluster.TotalRuns, total - prefetch, total - 1);
+            Assert.InRange(Handled(total, runningCluster, pausedCluster), total - prefetch, total - 1);
         }
         finally
         {
@@ -168,8 +171,8 @@ public sealed class RebusRabbitMqBrokerTests : IAsyncLifetime
             await paused.DisposeAsync();
         }
 
-        await WaitUntilAsync(() => cluster.TotalRuns >= total);
-        AssertEachRanOnce(cluster, total);
+        await WaitUntilAsync(() => Handled(total, runningCluster, pausedCluster) >= total);
+        AssertEachRanOnce(total, runningCluster, pausedCluster);
     }
 
     [Fact]
@@ -178,19 +181,20 @@ public sealed class RebusRabbitMqBrokerTests : IAsyncLifetime
         const int total = 20;
         var cluster = new DispatchCluster();
         await using var instance = await StartDispatchInstanceAsync(cluster);
+        await WarmUpAsync(instance, cluster);
         var source = instance.Provider.GetRequiredService<RebusWorkBusIngressSource>();
         await source.PauseAsync(CancellationToken.None);
 
         await DispatchAsync(instance, total);
 
-        // The only instance is paused, so it holds at most its prefetch window and nothing is handled yet.
+        // The only instance is paused, so nothing is handled while it holds its window and the rest waits in the queue.
         await Task.Delay(TimeSpan.FromSeconds(2));
-        Assert.Equal(0, cluster.TotalRuns);
+        Assert.Equal(0, Handled(total, cluster));
 
         await source.ResumeAsync(CancellationToken.None);
 
-        await WaitUntilAsync(() => cluster.TotalRuns >= total);
-        AssertEachRanOnce(cluster, total);
+        await WaitUntilAsync(() => Handled(total, cluster) >= total);
+        AssertEachRanOnce(total, cluster);
     }
 
     private Task<BroadcastInstance> StartDispatchInstanceAsync(DispatchCluster cluster) =>
@@ -204,10 +208,28 @@ public sealed class RebusRabbitMqBrokerTests : IAsyncLifetime
             await RebusWorkBusDispatchTests.Dispatch(instance, $"instance-{i}");
     }
 
-    private static void AssertEachRanOnce(DispatchCluster cluster, int total)
+    /// <summary>
+    /// Sends warm-up messages until <paramref name="cluster"/> has handled one. Rebus subscribes to the queue when a worker first
+    /// receives, so an instance that is paused before that holds nothing; a drained instance has always been running.
+    /// </summary>
+    private static async Task WarmUpAsync(BroadcastInstance sender, DispatchCluster cluster)
+    {
+        for (var i = 0; cluster.TotalRuns == 0; i++)
+        {
+            await RebusWorkBusDispatchTests.Dispatch(sender, $"warm-up-{i}");
+            await Task.Delay(100);
+            if (i > 200)
+                throw new TimeoutException("The instance did not start receiving.");
+        }
+    }
+
+    private static int Handled(int total, params DispatchCluster[] clusters) =>
+        Enumerable.Range(0, total).Count(i => clusters.Sum(c => c.Runs($"instance-{i}")) > 0);
+
+    private static void AssertEachRanOnce(int total, params DispatchCluster[] clusters)
     {
         for (var i = 0; i < total; i++)
-            Assert.Equal(1, cluster.Runs($"instance-{i}"));
+            Assert.Equal(1, clusters.Sum(c => c.Runs($"instance-{i}")));
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)
