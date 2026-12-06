@@ -233,6 +233,7 @@
         <PackageVersion Include="Quartz.Extensions.Hosting" Version="3.15.1"/>
         <PackageVersion Include="Quartz.Serialization.Json" Version="3.15.1"/>
         <PackageVersion Include="Rebus" Version="8.11.0"/>
+        <PackageVersion Include="Rebus.AzureServiceBus" Version="10.6.0"/>
         <PackageVersion Include="Rebus.RabbitMq" Version="11.0.0"/>
         <PackageVersion Include="Rebus.ServiceProvider" Version="10.8.0"/>
         <PackageVersion Include="Refit" Version="9.0.2"/>
