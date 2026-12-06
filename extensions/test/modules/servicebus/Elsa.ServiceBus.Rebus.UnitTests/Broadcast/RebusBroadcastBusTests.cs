@@ -220,6 +220,47 @@ public class RebusBroadcastBusTests
     }
 
     [Fact]
+    public async Task StartAsync_WhenCancelledWhileCleaningUpAfterAFailedStart_RethrowsTheFailureWithoutWaiting()
+    {
+        // Arrange: the second subscription fails and cancels the start token, and unsubscribing is blocked until released.
+        var network = new InMemNetwork();
+        using var cts = new CancellationTokenSource();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new RebusOptions { QueueNamePrefix = "shared" }.UseInMemory(network);
+        options.ConfigureBroadcastTransport = (t, queue) =>
+        {
+            t.UseInMemoryTransport(network, queue);
+            t.OtherService<ISubscriptionStorage>().Decorate(c => new FailOnSecondSubscription(c.Get<ISubscriptionStorage>(), cts.Cancel, release.Task));
+        };
+        var services = new ServiceCollection();
+        Notes.Add(services);
+        services.AddSingleton(new SlowGate());
+        services.AddRebusBroadcastHandler<Slow, SlowHandler>();
+        var bus = TestBroadcast.Create("shell-a", services.BuildServiceProvider(), options);
+        var topic = options.ResolveBroadcastTopic(typeof(Note), "shell-a");
+
+        // Act: start returns although cleanup is still blocked.
+        var exception = await Record.ExceptionAsync(() => bus.StartAsync(cts.Token).WaitAsync(Timeout));
+
+        // Assert: the caller sees the start failure, and the cleanup finishes once it can.
+        Assert.NotNull(exception);
+        Assert.Contains("subscription failed", exception.ToString());
+        Assert.NotEmpty(network.GetSubscribers(topic));
+        release.SetResult();
+        await WaitUntilAsync(() => !network.GetSubscribers(topic).Any());
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Timeout;
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The condition was not met in time.");
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
     public async Task StopAsync_UnsubscribesFromTheBroadcastTopics()
     {
         var network = new InMemNetwork();
@@ -334,7 +375,7 @@ public class RebusBroadcastBusTests
     }
 
     /// <summary>Registers the first subscription and fails the second, like a broker that goes away halfway through start.</summary>
-    private sealed class FailOnSecondSubscription(ISubscriptionStorage inner) : ISubscriptionStorage
+    private sealed class FailOnSecondSubscription(ISubscriptionStorage inner, Action? onFailure = null, Task? unsubscribeGate = null) : ISubscriptionStorage
     {
         private int _registrations;
 
@@ -344,10 +385,22 @@ public class RebusBroadcastBusTests
 
         public Task RegisterSubscriber(string topic, string subscriberAddress) =>
             Interlocked.Increment(ref _registrations) == 2
-                ? throw new InvalidOperationException("subscription failed")
+                ? Fail()
                 : inner.RegisterSubscriber(topic, subscriberAddress);
 
-        public Task UnregisterSubscriber(string topic, string subscriberAddress) => inner.UnregisterSubscriber(topic, subscriberAddress);
+        public async Task UnregisterSubscriber(string topic, string subscriberAddress)
+        {
+            if (unsubscribeGate != null)
+                await unsubscribeGate;
+
+            await inner.UnregisterSubscriber(topic, subscriberAddress);
+        }
+
+        private Task Fail()
+        {
+            onFailure?.Invoke();
+            throw new InvalidOperationException("subscription failed");
+        }
     }
 
     public sealed class SlowHandler(SlowGate gate) : IHandleMessages<Slow>
