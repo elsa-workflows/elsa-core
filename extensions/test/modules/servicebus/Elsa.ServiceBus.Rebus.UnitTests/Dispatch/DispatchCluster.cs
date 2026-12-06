@@ -19,19 +19,29 @@ internal sealed class DispatchCluster
     private readonly ConcurrentDictionary<string, int> _runs = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _ran = new();
     private readonly IWorkflowRuntime _runtime = Substitute.For<IWorkflowRuntime>();
-    private readonly IPayloadSerializer _payloadSerializer = Substitute.For<IPayloadSerializer>();
+    private readonly ConcurrentDictionary<string, RunWorkflowInstanceRequest> _requests = new();
+    private readonly IPayloadSerializer _payloadSerializer;
 
-    public DispatchCluster()
+    /// <param name="payloadSerializer">
+    /// The serializer the dispatcher and handler share. Without one, a stand-in carries the request as its instance ID, which is all
+    /// most tests need to tell the runs apart.
+    /// </param>
+    public DispatchCluster(IPayloadSerializer? payloadSerializer = null)
     {
-        // The request travels as its instance ID, which is all these tests need to tell the runs apart.
-        _payloadSerializer.Serialize(Arg.Any<object>()).Returns(call => ((DispatchWorkflowInstanceRequest)call.Arg<object>()).InstanceId);
-        _payloadSerializer.Deserialize<DispatchWorkflowInstanceRequest>(Arg.Any<string>()).Returns(call => new DispatchWorkflowInstanceRequest(call.Arg<string>()));
+        _payloadSerializer = payloadSerializer ?? Substitute.For<IPayloadSerializer>();
+        if (payloadSerializer == null)
+        {
+            _payloadSerializer.Serialize(Arg.Any<object>()).Returns(call => ((DispatchWorkflowInstanceRequest)call.Arg<object>()).InstanceId);
+            _payloadSerializer.Deserialize<DispatchWorkflowInstanceRequest>(Arg.Any<string>()).Returns(call => new DispatchWorkflowInstanceRequest(call.Arg<string>()));
+        }
+
         _runtime.CreateClientAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             var id = call.Arg<string?>()!;
             var client = Substitute.For<IWorkflowClient>();
-            client.RunInstanceAsync(Arg.Any<RunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            client.RunInstanceAsync(Arg.Any<RunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>()).Returns(run =>
             {
+                _requests[id] = run.Arg<RunWorkflowInstanceRequest>();
                 _runs.AddOrUpdate(id, 1, (key, count) => count + 1);
                 Ran(id).TrySetResult();
                 return Task.FromResult(new RunWorkflowInstanceResponse { WorkflowInstanceId = id });
@@ -41,6 +51,11 @@ internal sealed class DispatchCluster
     }
 
     public int Runs(string id) => _runs.GetValueOrDefault(id);
+
+    public int TotalRuns => _runs.Values.Sum();
+
+    /// <summary>The request the workflow instance was last run with.</summary>
+    public RunWorkflowInstanceRequest? Request(string id) => _requests.GetValueOrDefault(id);
 
     public TaskCompletionSource Ran(string id) => _ran.GetOrAdd(id, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
 

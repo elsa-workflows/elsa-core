@@ -16,7 +16,7 @@ public class RebusRabbitMqTransportConfiguratorTests
         using var activator = new BuiltinHandlerActivator();
 
         var exception = Record.Exception(() => Configure.With(activator)
-            .Transport(t => RebusRabbitMqTransportConfigurator.Configure(t, "shared.shell-a.work", options)));
+            .Transport(t => RebusRabbitMqTransportConfigurator.Configure(t, "shared.shell-a.work", options, 5)));
 
         Assert.Null(exception);
     }
@@ -31,7 +31,7 @@ public class RebusRabbitMqTransportConfiguratorTests
         using var activator = new BuiltinHandlerActivator();
 
         var exception = Assert.Throws<InvalidOperationException>(() => Configure.With(activator)
-            .Transport(t => RebusRabbitMqTransportConfigurator.Configure(t, "work", options)));
+            .Transport(t => RebusRabbitMqTransportConfigurator.Configure(t, "work", options, 5)));
 
         Assert.Contains(nameof(RebusRabbitMqOptions.ConnectionString), exception.Message);
     }
@@ -46,7 +46,7 @@ public class RebusRabbitMqTransportConfiguratorTests
         using var activator = new BuiltinHandlerActivator();
 
         Assert.ThrowsAny<ArgumentException>(() => Configure.With(activator)
-            .Transport(t => RebusRabbitMqTransportConfigurator.Configure(t, inputQueueName!, options)));
+            .Transport(t => RebusRabbitMqTransportConfigurator.Configure(t, inputQueueName!, options, 5)));
     }
 
     [Fact]
