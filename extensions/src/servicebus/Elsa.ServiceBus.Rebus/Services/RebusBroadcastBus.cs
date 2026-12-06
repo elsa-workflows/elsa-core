@@ -15,7 +15,7 @@ namespace Elsa.ServiceBus.Rebus.Services;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The bus is created in <see cref="StartAsync"/> and disposed in <see cref="StopAsync"/>, both called by
+/// The bus is created in <see cref="StartAsync"/> and unsubscribed and disposed in <see cref="StopAsync"/>, both called by
 /// <c>RebusShellLifecycleHandler</c>. It is not registered with Rebus.ServiceProvider: a bus that is not the default one is
 /// created by a hosted service, and shells do not start hosted services. The bus returned by <c>Start</c> is disposed here,
 /// since an injected <c>IBus</c> ignores <c>Dispose</c>.
@@ -72,8 +72,8 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
 
         try
         {
-            foreach (var messageType in provider.GetServices<BroadcastSubscription>().Select(x => x.MessageType).Distinct())
-                await bus.Advanced.Topics.Subscribe(rebusOptions.ResolveBroadcastTopic(messageType, shellId));
+            foreach (var topic in GetBroadcastTopics(rebusOptions))
+                await bus.Advanced.Topics.Subscribe(topic);
         }
         catch
         {
@@ -90,7 +90,8 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
             }
         }
 
-        // Stopped while starting.
+        // Stopped while starting: the bus was never stored, so StopAsync could not unsubscribe it.
+        await UnsubscribeBestEffortAsync(bus);
         bus.Dispose();
         throw new ObjectDisposedException(GetType().Name);
     }
@@ -104,8 +105,9 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
     }
 
     /// <summary>
-    /// Disposes the bus, which waits for in-flight handlers. If the token fires first, the caller is cancelled immediately and
-    /// the bus is still disposed once that wait finishes.
+    /// Unsubscribes from the same topics <see cref="StartAsync"/> subscribed to, then disposes the bus, which waits for
+    /// in-flight handlers. If the token fires first, the caller is cancelled immediately and unsubscribing and disposing still
+    /// finish in the background. A failed unsubscribe is logged and does not fail the stop.
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
@@ -120,27 +122,62 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
         if (bus is null)
             return;
 
-        var dispose = Task.Run(bus.Dispose, CancellationToken.None);
+        var stop = Task.Run(async () =>
+        {
+            await UnsubscribeBestEffortAsync(bus);
+            bus.Dispose();
+        }, CancellationToken.None);
         try
         {
-            await dispose.WaitAsync(cancellationToken);
+            await stop.WaitAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _ = LogFailureAsync(dispose);
+            _ = LogFailureAsync(stop);
             throw;
         }
     }
 
-    private async Task LogFailureAsync(Task dispose)
+    /// <summary>The topics <see cref="StartAsync"/> subscribes to and <see cref="StopAsync"/> unsubscribes from.</summary>
+    private IEnumerable<string> GetBroadcastTopics(RebusOptions rebusOptions) =>
+        provider.GetServices<BroadcastSubscription>().Select(x => x.MessageType).Distinct()
+            .Select(messageType => rebusOptions.ResolveBroadcastTopic(messageType, shellId));
+
+    private async Task UnsubscribeBestEffortAsync(IBus bus)
     {
+        IReadOnlyList<string> topics;
         try
         {
-            await dispose;
+            topics = GetBroadcastTopics(options.Value).ToList();
         }
         catch (Exception exception)
         {
-            logger.LogError(exception, "Failed to dispose the Rebus broadcast bus after a cancelled stop");
+            logger.LogWarning(exception, "Failed to list the Rebus broadcast topics to unsubscribe from");
+            return;
+        }
+
+        foreach (var topic in topics)
+        {
+            try
+            {
+                await bus.Advanced.Topics.Unsubscribe(topic);
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Failed to unsubscribe the Rebus broadcast bus from topic {Topic}", topic);
+            }
+        }
+    }
+
+    private async Task LogFailureAsync(Task stop)
+    {
+        try
+        {
+            await stop;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Failed to stop the Rebus broadcast bus after a cancelled stop");
         }
     }
 }
