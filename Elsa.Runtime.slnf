@@ -85,6 +85,7 @@
       "core/test/workers/Elsa.Workflows.Admission.WorkerProcess/Elsa.Workflows.Admission.WorkerProcess.csproj",
       "extensions/src/actors/Elsa.Actors.ProtoActor.PubSub.Redis/Elsa.Actors.ProtoActor.PubSub.Redis.csproj",
       "extensions/src/actors/Elsa.Actors.ProtoActor/Elsa.Actors.ProtoActor.csproj",
+      "extensions/src/alterations/Elsa.Alterations.Rebus/Elsa.Alterations.Rebus.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed.MassTransit/Elsa.Caching.Distributed.MassTransit.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed.ProtoActor/Elsa.Caching.Distributed.ProtoActor.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed/Elsa.Caching.Distributed.csproj",
