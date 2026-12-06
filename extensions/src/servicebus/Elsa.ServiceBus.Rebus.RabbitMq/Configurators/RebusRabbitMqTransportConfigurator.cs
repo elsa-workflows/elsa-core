@@ -15,6 +15,12 @@ public static class RebusRabbitMqTransportConfigurator
     /// </summary>
     /// <remarks>
     /// <para>
+    /// <paramref name="maxMessagesToPrefetch"/> limits how many unacknowledged messages the broker sends to this instance. Pausing
+    /// the work bus stops its workers but keeps the consumer subscribed, so a paused instance holds up to that many messages
+    /// until the bus is disposed or receiving resumes; the broker then redelivers them. Keep it equal to the work bus's maximum
+    /// parallelism so a running instance has one message per worker and a paused one holds no more than that.
+    /// </para>
+    /// <para>
     /// Rebus enforces <c>RebusOptions.MaxDeliveryAttempts</c>. A quorum queue reports a native delivery count with every
     /// message, which Rebus reads, so a message that failed on another node or before a restart still goes to the error queue
     /// once the count exceeds the limit.
@@ -28,12 +34,14 @@ public static class RebusRabbitMqTransportConfigurator
     /// <c>rabbitmqctl set_policy --apply-to quorum_queues elsa-rebus-delivery-limit "\.elsa-work$" '{"delivery-limit": 10}'</c>.
     /// </para>
     /// </remarks>
-    public static void Configure(StandardConfigurer<ITransport> transport, string inputQueueName, RebusRabbitMqOptions options)
+    public static void Configure(StandardConfigurer<ITransport> transport, string inputQueueName, RebusRabbitMqOptions options, int maxMessagesToPrefetch)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inputQueueName);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxMessagesToPrefetch, 1);
 
         transport
             .UseRabbitMq(options.GetConnectionString(), inputQueueName)
+            .Prefetch(maxMessagesToPrefetch)
             .InputQueueOptions(queue => queue.SetArguments(QuorumQueueArguments()));
     }
 

@@ -32,6 +32,13 @@ public class RebusOptions
     public int NumberOfWorkers { get; set; } = global::Rebus.Config.Options.DefaultNumberOfWorkers;
 
     /// <summary>
+    /// The most messages the work bus handles at once, and the most the transport holds for it without having handled them yet.
+    /// It is <see cref="NumberOfWorkers"/>, but at least the Rebus default, because Rebus caps the worker count at its maximum
+    /// parallelism and a higher configured count must be honored when receiving resumes after a pause.
+    /// </summary>
+    public int MaxParallelism => Math.Max(NumberOfWorkers, global::Rebus.Config.Options.DefaultMaxParallelism);
+
+    /// <summary>
     /// Optional prefix prepended to queue names, together with the shell id. When unset, only the shell id is used.
     /// Two shells with the same options still get distinct queues because the shell id is always included.
     /// </summary>

@@ -27,8 +27,20 @@ namespace Elsa.ServiceBus.Rebus.ShellFeatures;
 /// <see cref="RebusOptions.MaxDeliveryAttempts"/> and the resolved error queue, set explicitly rather than left to library defaults.
 /// </summary>
 /// <remarks>
+/// <para>
 /// In a cluster, this feature assumes the distributed workflow runtime (<c>DistributedRuntimeFeature</c>), because cancelling a
 /// workflow instance relies on that runtime's per-workflow-instance run lock.
+/// </para>
+/// <para>
+/// Pausing the work bus at drain start stops its workers, but the transport stays subscribed. A paused instance can therefore
+/// still hold up to <see cref="RebusOptions.MaxParallelism"/> messages that it received and did not handle. The RabbitMQ transport
+/// limits its prefetch to that number. Those messages are not lost: they are redelivered to another instance, or to this one,
+/// when the bus is disposed.
+/// </para>
+/// <para>
+/// Delivery is at-least-once. If a stimulus fails partway, the retry can start a second workflow for a trigger that already
+/// ran, as with MassTransit and <c>IStimulusSender</c>.
+/// </para>
 /// </remarks>
 [ShellFeature(
     DisplayName = "Rebus Service Bus",
@@ -68,7 +80,7 @@ public class RebusFeature(ShellSettings settings) : IShellFeature
                     .Transport(t => configureTransport(t, inputQueue))
                     .Options(o =>
                     {
-                        o.SetMaxParallelism(Math.Max(options.NumberOfWorkers, global::Rebus.Config.Options.DefaultMaxParallelism));
+                        o.SetMaxParallelism(options.MaxParallelism);
                         o.RetryStrategy(errorQueueName: errorQueue, maxDeliveryAttempts: options.MaxDeliveryAttempts);
                     });
             },

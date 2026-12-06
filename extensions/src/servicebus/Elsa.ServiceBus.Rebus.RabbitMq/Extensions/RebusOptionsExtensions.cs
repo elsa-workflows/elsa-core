@@ -13,7 +13,7 @@ public static class RebusOptionsExtensions
     /// <summary>
     /// Uses RabbitMQ as the Rebus transport. The work queue and the per-instance broadcast queue names are the ones
     /// <see cref="RebusOptions"/> resolves for the shell. The work queue is a quorum queue; the broadcast queue is exclusive and
-    /// auto-delete.
+    /// auto-delete. The work queue's prefetch is <see cref="RebusOptions.MaxParallelism"/>.
     /// </summary>
     public static RebusOptions UseRabbitMq(this RebusOptions options, string connectionString) =>
         options.UseRabbitMq(new RebusRabbitMqOptions { ConnectionString = connectionString });
@@ -25,7 +25,7 @@ public static class RebusOptionsExtensions
     public static RebusOptions UseRabbitMq(this RebusOptions options, RebusRabbitMqOptions rabbitMq)
     {
         options.ConfigureTransport = (transport, inputQueueName) =>
-            RebusRabbitMqTransportConfigurator.Configure(transport, inputQueueName, rabbitMq);
+            RebusRabbitMqTransportConfigurator.Configure(transport, inputQueueName, rabbitMq, options.MaxParallelism);
         options.ConfigureBroadcastTransport = (transport, broadcastQueueName) =>
             RebusRabbitMqTransportConfigurator.ConfigureBroadcast(transport, broadcastQueueName, rabbitMq);
 

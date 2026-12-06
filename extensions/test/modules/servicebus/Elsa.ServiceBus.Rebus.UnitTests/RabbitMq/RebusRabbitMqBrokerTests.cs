@@ -143,6 +143,85 @@ public sealed class RebusRabbitMqBrokerTests : IAsyncLifetime
         Assert.Equal(1, cluster.Runs("instance-2"));
     }
 
+    [Fact]
+    public async Task PausedWorkBus_HoldsNoMoreThanItsPrefetchWindow_AndTheRestIsHandledByAnotherInstance()
+    {
+        const int total = 20;
+        var cluster = new DispatchCluster();
+        await using var running = await StartDispatchInstanceAsync(cluster);
+        var paused = await StartDispatchInstanceAsync(cluster);
+        var prefetch = MaxParallelism(paused);
+        try
+        {
+            await paused.Provider.GetRequiredService<RebusWorkBusIngressSource>().PauseAsync(CancellationToken.None);
+
+            await DispatchAsync(running, total);
+
+            // Only the messages the paused instance already holds stay unhandled, and the broker holds at most its prefetch window.
+            await WaitUntilAsync(() => cluster.TotalRuns >= total - prefetch);
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            Assert.InRange(cluster.TotalRuns, total - prefetch, total - 1);
+        }
+        finally
+        {
+            // Disposing the paused instance closes its consumer, so the broker redelivers what it held.
+            await paused.DisposeAsync();
+        }
+
+        await WaitUntilAsync(() => cluster.TotalRuns >= total);
+        AssertEachRanOnce(cluster, total);
+    }
+
+    [Fact]
+    public async Task PausedWorkBus_HandlesWhatItHeldOnceReceivingResumes()
+    {
+        const int total = 20;
+        var cluster = new DispatchCluster();
+        await using var instance = await StartDispatchInstanceAsync(cluster);
+        var source = instance.Provider.GetRequiredService<RebusWorkBusIngressSource>();
+        await source.PauseAsync(CancellationToken.None);
+
+        await DispatchAsync(instance, total);
+
+        // The only instance is paused, so it holds at most its prefetch window and nothing is handled yet.
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        Assert.Equal(0, cluster.TotalRuns);
+
+        await source.ResumeAsync(CancellationToken.None);
+
+        await WaitUntilAsync(() => cluster.TotalRuns >= total);
+        AssertEachRanOnce(cluster, total);
+    }
+
+    private Task<BroadcastInstance> StartDispatchInstanceAsync(DispatchCluster cluster) =>
+        BroadcastInstance.StartAsync(null, "shell-a", cluster.Configure, o => o.UseRabbitMq(_container.GetConnectionString()));
+
+    private static int MaxParallelism(BroadcastInstance instance) => instance.Provider.GetRequiredService<IOptions<RebusOptions>>().Value.MaxParallelism;
+
+    private static async Task DispatchAsync(BroadcastInstance instance, int count)
+    {
+        for (var i = 0; i < count; i++)
+            await RebusWorkBusDispatchTests.Dispatch(instance, $"instance-{i}");
+    }
+
+    private static void AssertEachRanOnce(DispatchCluster cluster, int total)
+    {
+        for (var i = 0; i < total; i++)
+            Assert.Equal(1, cluster.Runs($"instance-{i}"));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+                throw new TimeoutException("The expected number of workflow runs was not reached.");
+
+            await Task.Delay(100);
+        }
+    }
+
     private Task<BroadcastInstance> StartInstanceAsync(string shellId = "shell-a") =>
         BroadcastInstance.StartAsync(null, shellId, Notes.Add, o => o.UseRabbitMq(_container.GetConnectionString()));
 
