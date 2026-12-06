@@ -8,7 +8,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Rebus.Bus;
+using Rebus.Config;
 using Rebus.Handlers;
+using Rebus.Subscriptions;
 using Rebus.Transport.InMem;
 
 namespace Elsa.ServiceBus.Rebus.UnitTests.Broadcast;
@@ -192,6 +194,32 @@ public class RebusBroadcastBusTests
     }
 
     [Fact]
+    public async Task StartAsync_WhenASubscriptionFails_UnsubscribesTheTopicsThatSucceeded_AndRethrows()
+    {
+        // Arrange: the first topic subscribes, the second fails.
+        var network = new InMemNetwork();
+        var options = new RebusOptions { QueueNamePrefix = "shared" }.UseInMemory(network);
+        options.ConfigureBroadcastTransport = (t, queue) =>
+        {
+            t.UseInMemoryTransport(network, queue);
+            t.OtherService<ISubscriptionStorage>().Decorate(c => new FailOnSecondSubscription(c.Get<ISubscriptionStorage>()));
+        };
+        var services = new ServiceCollection();
+        Notes.Add(services);
+        services.AddSingleton(new SlowGate());
+        services.AddRebusBroadcastHandler<Slow, SlowHandler>();
+        var bus = TestBroadcast.Create("shell-a", services.BuildServiceProvider(), options);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => bus.StartAsync(CancellationToken.None));
+
+        // Assert: the failure surfaces, and no subscription is left behind.
+        Assert.NotNull(exception);
+        Assert.Contains("subscription failed", exception.ToString());
+        Assert.Empty(network.GetSubscribers(options.ResolveBroadcastTopic(typeof(Note), "shell-a")));
+    }
+
+    [Fact]
     public async Task StopAsync_UnsubscribesFromTheBroadcastTopics()
     {
         var network = new InMemNetwork();
@@ -303,6 +331,23 @@ public class RebusBroadcastBusTests
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>Registers the first subscription and fails the second, like a broker that goes away halfway through start.</summary>
+    private sealed class FailOnSecondSubscription(ISubscriptionStorage inner) : ISubscriptionStorage
+    {
+        private int _registrations;
+
+        public bool IsCentralized => inner.IsCentralized;
+
+        public Task<IReadOnlyList<string>> GetSubscriberAddresses(string topic) => inner.GetSubscriberAddresses(topic);
+
+        public Task RegisterSubscriber(string topic, string subscriberAddress) =>
+            Interlocked.Increment(ref _registrations) == 2
+                ? throw new InvalidOperationException("subscription failed")
+                : inner.RegisterSubscriber(topic, subscriberAddress);
+
+        public Task UnregisterSubscriber(string topic, string subscriberAddress) => inner.UnregisterSubscriber(topic, subscriberAddress);
     }
 
     public sealed class SlowHandler(SlowGate gate) : IHandleMessages<Slow>

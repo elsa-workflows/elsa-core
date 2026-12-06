@@ -19,8 +19,9 @@ public static class RebusAzureServiceBusTransportConfigurator
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Prefetching is deliberately left off, which is the transport's default. With prefetching, messages that were received but
-    /// not yet handled sit under a peek lock, and the transport stops renewing locks. Pausing the work bus at drain start stops the
+    /// Prefetching is deliberately left off, which is the transport's default: it only turns on when
+    /// <c>AzureServiceBusTransportSettings.EnablePrefetching</c> is called (Rebus.AzureServiceBus 10.6.0). With prefetching,
+    /// messages that were received but not yet handled sit under a peek lock, and the transport stops renewing locks. Pausing the work bus at drain start stops the
     /// workers but not the receiver, so those locks can expire during the pause. Each expiry raises the message's delivery count and
     /// can move it to the dead-letter queue. Without prefetching, a paused instance holds only the messages its workers are
     /// handling, and drain waits for those.
@@ -57,8 +58,8 @@ public static class RebusAzureServiceBusTransportConfigurator
     /// A clean stop unsubscribes, which deletes this instance's Azure Service Bus subscriptions. An instance that is killed or
     /// crashes never unsubscribes, so those subscriptions stay on the topics and keep receiving broadcasts they can no longer
     /// forward. Rebus.AzureServiceBus 10.6.0 cannot set AutoDeleteOnIdle on a subscription: <c>SetAutoDeleteOnIdle</c> applies
-    /// only to the input queue, and <c>GetOrCreateSubscription</c> creates the subscription with only <c>ForwardTo</c> set
-    /// (AzureServiceBusTransport.cs, lines 221-236). Remove leftover subscriptions with the namespace's own tooling if
+    /// only to the input queue, and <c>AzureServiceBusTransport.GetOrCreateSubscription</c> creates the subscription with only
+    /// <c>ForwardTo</c> set. Remove leftover subscriptions with the namespace's own tooling if
     /// instances are often killed. Subscription names are limited to 50 characters, so longer ones are shortened by
     /// <see cref="ShortSubscriptionNameFormatter"/>. A broadcast that is sent while an instance is down is not meant for it.
     /// </remarks>
