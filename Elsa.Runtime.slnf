@@ -88,6 +88,7 @@
       "extensions/src/alterations/Elsa.Alterations.Rebus/Elsa.Alterations.Rebus.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed.MassTransit/Elsa.Caching.Distributed.MassTransit.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed.ProtoActor/Elsa.Caching.Distributed.ProtoActor.csproj",
+      "extensions/src/caching/Elsa.Caching.Distributed.Rebus/Elsa.Caching.Distributed.Rebus.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed/Elsa.Caching.Distributed.csproj",
       "extensions/src/mqtt/Elsa.Mqtt/Elsa.Mqtt.csproj",
       "extensions/src/runtimes/Elsa.Workflows.Runtime.ProtoActor/Elsa.Workflows.Runtime.ProtoActor.csproj",

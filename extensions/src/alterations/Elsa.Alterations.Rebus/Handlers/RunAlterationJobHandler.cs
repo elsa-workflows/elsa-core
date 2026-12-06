@@ -10,7 +10,8 @@ namespace Elsa.Alterations.Rebus.Handlers;
 /// </summary>
 /// <remarks>
 /// A port of the MassTransit alteration job consumer. Delivery is at-least-once, as with MassTransit. A failure is rethrown, so
-/// Rebus retries the message and finally moves it to the work error queue.
+/// Rebus retries the message and finally moves it to the work error queue. A retry reruns the whole alteration job:
+/// <c>DefaultAlterationJobRunner</c> does not skip a job that is running or done.
 /// </remarks>
 [UsedImplicitly]
 public class RunAlterationJobHandler(IAlterationJobRunner alterationJobRunner) : IHandleMessages<RunAlterationJobMessage>

@@ -6,6 +6,7 @@
 
     <ItemGroup>
         <ProjectReference Include="../../../../src/alterations/Elsa.Alterations.Rebus/Elsa.Alterations.Rebus.csproj" />
+        <ProjectReference Include="../../../../src/caching/Elsa.Caching.Distributed.Rebus/Elsa.Caching.Distributed.Rebus.csproj" />
         <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.Rebus/Elsa.ServiceBus.Rebus.csproj" />
         <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.Rebus.AzureServiceBus/Elsa.ServiceBus.Rebus.AzureServiceBus.csproj" />
         <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.Rebus.RabbitMq/Elsa.ServiceBus.Rebus.RabbitMq.csproj" />

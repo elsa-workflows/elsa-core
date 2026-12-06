@@ -172,6 +172,7 @@
       "extensions/src/alterations/Elsa.Alterations.Rebus/Elsa.Alterations.Rebus.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed.MassTransit/Elsa.Caching.Distributed.MassTransit.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed.ProtoActor/Elsa.Caching.Distributed.ProtoActor.csproj",
+      "extensions/src/caching/Elsa.Caching.Distributed.Rebus/Elsa.Caching.Distributed.Rebus.csproj",
       "extensions/src/caching/Elsa.Caching.Distributed/Elsa.Caching.Distributed.csproj",
       "extensions/src/cms/Elsa.OrchardCore/Elsa.OrchardCore.csproj",
       "extensions/src/communication/Elsa.Slack/Elsa.Slack.csproj",

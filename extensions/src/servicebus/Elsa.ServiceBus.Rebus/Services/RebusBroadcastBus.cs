@@ -78,8 +78,7 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
         catch
         {
             // Some topics may already be subscribed: leave none behind.
-            await UnsubscribeBestEffortAsync(bus);
-            bus.Dispose();
+            await CleanUpAfterFailedStartAsync(bus, cancellationToken);
             throw;
         }
 
@@ -93,10 +92,12 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
         }
 
         // Stopped while starting: the bus was never stored, so StopAsync could not unsubscribe it.
-        await UnsubscribeBestEffortAsync(bus);
-        bus.Dispose();
+        await CleanUpAfterFailedStartAsync(bus, cancellationToken);
         throw new ObjectDisposedException(GetType().Name);
     }
+
+    /// <summary>Whether the bus has started and has not yet stopped, so <see cref="PublishAsync"/> can publish.</summary>
+    public bool IsRunning => _bus is not null;
 
     /// <summary>Publishes <paramref name="message"/> to every running instance of this shell, including this one.</summary>
     public Task PublishAsync<TMessage>(TMessage message, CancellationToken cancellationToken = default) where TMessage : notnull
@@ -124,6 +125,15 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
         if (bus is null)
             return;
 
+        await UnsubscribeAndDisposeAsync(bus, cancellationToken);
+    }
+
+    /// <summary>
+    /// Unsubscribes and disposes <paramref name="bus"/>, waiting for in-flight handlers. If the token fires first, this throws
+    /// <see cref="OperationCanceledException"/> at once and the work still finishes in the background.
+    /// </summary>
+    private async Task UnsubscribeAndDisposeAsync(IBus bus, CancellationToken cancellationToken)
+    {
         var stop = Task.Run(async () =>
         {
             await UnsubscribeBestEffortAsync(bus);
@@ -137,6 +147,26 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
         {
             _ = LogFailureAsync(stop);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Cleans up a bus that was never stored, bounded by the token the same way <see cref="StopAsync"/> is. It never throws, so the
+    /// failure that led here is the one the caller sees. If the token fires first, cleanup finishes in the background.
+    /// </summary>
+    private async Task CleanUpAfterFailedStartAsync(IBus bus, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await UnsubscribeAndDisposeAsync(bus, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The caller stopped waiting. UnsubscribeAndDisposeAsync already logs a failure of the remaining cleanup.
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Failed to clean up the Rebus broadcast bus after a failed start");
         }
     }
 
