@@ -191,6 +191,7 @@ public class KeyValueWorkflowDispatchOutboxStore(
                 // The item is missing, but a concurrent SaveAsync may be about to write it: SaveAsync writes the recovery key first.
                 // Only drop the recovery key here. Never delete indexes: SaveAsync writes them after the item, so an index
                 // seen now would belong to that save, and indexes without an item are cleaned up by FindIndexedItemsAsync.
+                // Residual: a crash between the item and index writes after this delete leaves an unindexed item; see #9412.
                 await keyValueStore.DeleteAsync(recoveryRecord.Key, cancellationToken);
                 continue;
             }
