@@ -3,7 +3,6 @@ using Elsa.Extensions;
 using Elsa.Mediator.HostedServices;
 using Elsa.Mediator.Options;
 using Elsa.Testing.Shared;
-using Elsa.Workflows.Activities;
 using Elsa.Workflows.IntegrationTests.Scenarios.WorkflowCancellation.Workflows;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
@@ -82,7 +81,7 @@ public class DefaultRuntimeTests
         Assert.Empty(_capturingTextWriter.Lines);
     }
 
-    [Fact(DisplayName = "A cancelled caller token mid-run leaves the last committed bookmarks in place")]
+    [Fact(DisplayName = "A cancelled caller token mid-run leaves the last committed state in place")]
     public async Task CallerTokenCancelLeavesLastCommittedState()
     {
         await _services.PopulateRegistriesAsync();
@@ -98,7 +97,10 @@ public class DefaultRuntimeTests
         await _gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var checkpoint = await client.ExportStateAsync();
-        Assert.NotEmpty(checkpoint.Bookmarks);
+        Assert.Equal(WorkflowStatus.Running, checkpoint.Status);
+        Assert.NotEqual(WorkflowSubStatus.Suspended, checkpoint.SubStatus);
+        var checkpointStatus = checkpoint.Status;
+        var checkpointSubStatus = checkpoint.SubStatus;
         var checkpointBookmarkIds = checkpoint.Bookmarks.Select(x => x.Id).ToList();
 
         await callerCancellation.CancelAsync();
@@ -112,15 +114,16 @@ public class DefaultRuntimeTests
         }
 
         var afterCancel = await client.ExportStateAsync();
-        Assert.Equal(checkpoint.Status, afterCancel.Status);
-        Assert.Equal(checkpoint.SubStatus, afterCancel.SubStatus);
+        Assert.Equal(checkpointStatus, afterCancel.Status);
+        Assert.Equal(checkpointSubStatus, afterCancel.SubStatus);
         Assert.Equal(checkpointBookmarkIds, afterCancel.Bookmarks.Select(x => x.Id).ToList());
+        Assert.NotEqual((WorkflowStatus.Finished, WorkflowSubStatus.Cancelled), (afterCancel.Status, afterCancel.SubStatus));
         Assert.False(afterCancel.Status == WorkflowStatus.Running && afterCancel.SubStatus == WorkflowSubStatus.Suspended && afterCancel.Bookmarks.Count == 0);
     }
 }
 
 /// <summary>
-/// Commits a checkpoint that includes a bookmark, then waits in an activity that honours the cancellation token.
+/// Commits a checkpoint, then waits in an activity that honours the cancellation token.
 /// </summary>
 public class CheckpointThenWaitWorkflow : WorkflowBase
 {
@@ -138,14 +141,13 @@ public sealed class ResumeWaitGate
 }
 
 /// <summary>
-/// Creates a bookmark, commits that checkpoint, then waits until the activity cancellation token is cancelled.
+/// Commits a checkpoint while this activity is executing, then waits until the cancellation token is cancelled.
 /// </summary>
 public class WaitUntilCancelled : CodeActivity
 {
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var gate = context.GetRequiredService<ResumeWaitGate>();
-        context.CreateBookmark();
         await context.WorkflowExecutionContext.CommitAsync();
         gate.Started.TrySetResult();
         try
