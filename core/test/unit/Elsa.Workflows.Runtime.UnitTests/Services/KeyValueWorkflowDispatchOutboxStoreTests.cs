@@ -280,6 +280,40 @@ public class KeyValueWorkflowDispatchOutboxStoreTests
     }
 
     [Fact]
+    public async Task FindManyAsync_DoesNotRemoveIndexOfItemBeingSaved()
+    {
+        var keyValues = new SteppedKeyValueStore();
+        var store = new KeyValueWorkflowDispatchOutboxStore(keyValues, _payloadSerializer);
+        var item = CreateItem("item-1", DateTimeOffset.UnixEpoch);
+        _payloadSerializer.Items[item.Id] = item;
+        await store.FindManyAsync(100); // Completes the legacy scan, as on any running node.
+
+        var itemLookedFor = new TaskCompletionSource();
+        var indexWritten = new TaskCompletionSource();
+        keyValues.Before = (operation, key) => (operation, key) switch
+        {
+            // The saver waits to write the item until the reader has looked for it...
+            ("save", "Elsa:WorkflowDispatchOutbox:Items:item-1") => itemLookedFor.Task,
+            // ...and a reader that looks up the index to clean up the "orphan" waits until the saver has written it.
+            ("find", "Elsa:WorkflowDispatchOutbox:IndexById:item-1") => indexWritten.Task,
+            _ => Task.CompletedTask
+        };
+        keyValues.After = (operation, key) =>
+        {
+            if (operation == "findKeys" && key.Contains("Items:item-1")) itemLookedFor.TrySetResult();
+            if (operation == "save" && key == "Elsa:WorkflowDispatchOutbox:IndexById:item-1") indexWritten.TrySetResult();
+        };
+
+        var save = Task.Run(() => store.SaveAsync(item));
+        await keyValues.Saved("Elsa:WorkflowDispatchOutbox:Recovery:item-1");
+        await Task.WhenAll(save, store.FindManyAsync(100)).WaitAsync(TimeSpan.FromSeconds(30));
+        keyValues.Before = (_, _) => Task.CompletedTask;
+
+        Assert.Contains(keyValues.Keys, key => key == "Elsa:WorkflowDispatchOutbox:Items:item-1");
+        Assert.Single(await store.FindManyAsync(100));
+    }
+
+    [Fact]
     public async Task SaveAsync_WritesItemAndSortableIndex()
     {
         var item = CreateItem("outbox-1", new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero));
@@ -478,6 +512,71 @@ public class KeyValueWorkflowDispatchOutboxStoreTests
     private static async Task<SerializedKeyValuePair?> FindAsync(IKeyValueStore keyValueStore, string key)
     {
         return await keyValueStore.FindAsync(new KeyValueFilter { Key = key }, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// An in-memory key-value store that lets a test pause chosen operations to force an interleaving.
+    /// </summary>
+    private sealed class SteppedKeyValueStore : IKeyValueStore
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<string, SerializedKeyValuePair> _pairs = new(StringComparer.Ordinal);
+        private readonly List<(string Key, TaskCompletionSource Done)> _waiters = [];
+
+        public Func<string, string, Task> Before { get; set; } = (_, _) => Task.CompletedTask;
+        public Action<string, string> After { get; set; } = (_, _) => { };
+        public IReadOnlyList<string> Keys { get { lock (_gate) return [.. _pairs.Keys]; } }
+
+        public Task Saved(string key)
+        {
+            lock (_gate)
+            {
+                if (_pairs.ContainsKey(key)) return Task.CompletedTask;
+                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((key, done));
+                return done.Task;
+            }
+        }
+
+        public async Task SaveAsync(SerializedKeyValuePair pair, CancellationToken cancellationToken)
+        {
+            await Before("save", pair.Key);
+
+            lock (_gate)
+            {
+                _pairs[pair.Key] = new SerializedKeyValuePair { Key = pair.Key, SerializedValue = pair.SerializedValue, TenantId = pair.TenantId };
+                foreach (var waiter in _waiters.Where(waiter => waiter.Key == pair.Key)) waiter.Done.TrySetResult();
+            }
+
+            After("save", pair.Key);
+        }
+
+        public async Task<SerializedKeyValuePair?> FindAsync(KeyValueFilter filter, CancellationToken cancellationToken) =>
+            (await FindManyAsync(filter, cancellationToken)).FirstOrDefault();
+
+        public async Task<IEnumerable<SerializedKeyValuePair>> FindManyAsync(KeyValueFilter filter, CancellationToken cancellationToken)
+        {
+            var operation = filter.Keys is null ? "find" : "findKeys";
+            var key = filter.Keys is null ? filter.Key ?? "" : string.Join(",", filter.Keys);
+            await Before(operation, key);
+
+            List<SerializedKeyValuePair> found;
+            lock (_gate) found = [.. filter.Apply(_pairs.Values.AsQueryable())];
+
+            After(operation, key);
+            return found;
+        }
+
+        public Task DeleteAsync(string key, CancellationToken cancellationToken)
+        {
+            lock (_gate) _pairs.Remove(key);
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> TryDeleteAsync(string key, CancellationToken cancellationToken)
+        {
+            lock (_gate) return Task.FromResult(_pairs.Remove(key));
+        }
     }
 
     private class TestPayloadSerializer : IPayloadSerializer
