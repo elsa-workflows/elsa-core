@@ -71,6 +71,39 @@ public class DefaultCommitStateHandlerTests
             Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task CommitAsync_WhenCallerTokenIsAlreadyCancelled_DoesNotCommit()
+    {
+        var fixture = await CommitTestFixture.CreateAsync();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            fixture.Handler.CommitAsync(fixture.WorkflowExecutionContext, fixture.WorkflowState, cts.Token));
+
+        Assert.False(fixture.Transaction.Executed);
+        await fixture.BookmarkPersister.DidNotReceive().PersistBookmarksAsync(Arg.Any<UpdateBookmarksRequest>());
+        await fixture.WorkflowInstanceManager.DidNotReceive().SaveAsync(Arg.Any<WorkflowState>(), Arg.Any<CancellationToken>());
+        await fixture.NotificationSender.DidNotReceive().SendAsync(Arg.Any<WorkflowStateCommitted>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CommitAsync_WhenTokenIsCancelledDuringBookmarkPersist_StillSavesInstance()
+    {
+        var fixture = await CommitTestFixture.CreateAsync();
+        using var cts = new CancellationTokenSource();
+        fixture.WorkflowInstanceManager.SaveAsync(fixture.WorkflowState, Arg.Any<CancellationToken>()).Returns(fixture.WorkflowInstance);
+        fixture.BookmarkPersister.When(x => x.PersistBookmarksAsync(Arg.Any<UpdateBookmarksRequest>())).Do(_ => cts.Cancel());
+
+        await fixture.Handler.CommitAsync(fixture.WorkflowExecutionContext, fixture.WorkflowState, cts.Token);
+
+        await fixture.WorkflowInstanceManager.Received(1).SaveAsync(fixture.WorkflowState, CancellationToken.None);
+        Assert.True(fixture.Transaction.Completed);
+        await fixture.NotificationSender.Received(1).SendAsync(
+            Arg.Is<WorkflowStateCommitted>(x => x.WorkflowInstance == fixture.WorkflowInstance && x.WorkflowState == fixture.WorkflowState),
+            cts.Token);
+    }
+
     private class CommitTestFixture
     {
         private CommitTestFixture(ActivityExecutionContext activityExecutionContext)

@@ -28,17 +28,20 @@ public class DefaultCommitStateHandler(
 
     public async Task CommitAsync(WorkflowExecutionContext workflowExecutionContext, WorkflowState workflowState, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         WorkflowInstance? workflowInstance = null;
         using var notificationScope = workflowCommitNotificationBuffer.Begin();
-        await workflowCommitTransaction.ExecuteAsync(async ct =>
+        // A partial commit strands the instance (e.g. bookmarks deleted but state not saved), so once started the commit runs to completion.
+        await workflowCommitTransaction.ExecuteAsync(async _ =>
         {
             var updateBookmarksRequest = new UpdateBookmarksRequest(workflowExecutionContext, workflowExecutionContext.BookmarksDiff, workflowExecutionContext.CorrelationId);
             await bookmarkPersister.PersistBookmarksAsync(updateBookmarksRequest);
-            await activityExecutionLogRecordSink.PersistExecutionLogsAsync(workflowExecutionContext, ct);
-            await workflowExecutionLogRecordSink.PersistExecutionLogsAsync(workflowExecutionContext, ct);
+            await activityExecutionLogRecordSink.PersistExecutionLogsAsync(workflowExecutionContext, CancellationToken.None);
+            await workflowExecutionLogRecordSink.PersistExecutionLogsAsync(workflowExecutionContext, CancellationToken.None);
             await variablePersistenceManager.SaveVariablesAsync(workflowExecutionContext);
-            workflowInstance = await workflowInstanceManager.SaveAsync(workflowState, ct);
-        }, cancellationToken);
+            workflowInstance = await workflowInstanceManager.SaveAsync(workflowState, CancellationToken.None);
+        }, CancellationToken.None);
 
         ClearActivityExecutionContextTaint(workflowExecutionContext);
         workflowExecutionContext.ExecutionLog.Clear();
