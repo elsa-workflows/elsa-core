@@ -988,7 +988,8 @@ jobs:
     needs: select_release_evidence
     if: ${{ needs.select_release_evidence.outputs.version != '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Assemble waits up to 45 minutes for nuget.org indexing, then verifies every nupkg.
+    timeout-minutes: 120
     permissions:
       actions: read
       contents: read

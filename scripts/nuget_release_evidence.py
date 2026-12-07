@@ -31,6 +31,10 @@ PRODUCER = f"{REPO}/.github/workflows/prepare-consolidated-release-candidate.yml
 CANDIDATE = "nuget-candidate-index.json"
 BUNDLE = "nuget-sboms.zip"
 INDEX = "nuget-release-index.json"
+SHORT_RETRY_DELAYS = (1, 4, 15)
+NUGET_INDEXING_SECONDS = 45 * 60
+NUGET_INDEXING_CAP_SECONDS = 60
+RETRYABLE_HTTP = {404, 429, 500, 502, 503, 504}
 
 
 def require(value, message):
@@ -42,18 +46,36 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def download(url):
-    for delay in (1, 4, 15, None):
+def retry_delays(url):
+    # nuget.org's flat container often lags 15-30 minutes after a successful push.
+    if not (url.startswith(FEEDS["nuget"] + "/") and url.endswith(".nupkg")):
+        return SHORT_RETRY_DELAYS
+    delays = []
+    delay = 1
+    waited = 0
+    while waited < NUGET_INDEXING_SECONDS:
+        step = min(delay, NUGET_INDEXING_SECONDS - waited)
+        delays.append(step)
+        waited += step
+        delay = min(delay * 2, NUGET_INDEXING_CAP_SECONDS)
+    return tuple(delays)
+
+
+def download(url, *, sleep=time.sleep):
+    for delay in (*retry_delays(url), None):
         try:
             with urllib.request.urlopen(url, timeout=40) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
-            if delay is None or error.code not in {404, 429, 500, 502, 503, 504}:
+            if delay is None or error.code not in RETRYABLE_HTTP:
+                if delay is None:
+                    raise TimeoutError(f"Timed out waiting for {url}") from error
                 raise
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError) as error:
             if delay is None:
-                raise
-        time.sleep(delay)
+                raise TimeoutError(f"Timed out waiting for {url}") from error
+        print(f"Retrying {url} in {delay}s", file=sys.stderr, flush=True)
+        sleep(delay)
 
 
 def payload(archive):

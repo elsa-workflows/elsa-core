@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.error
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -219,6 +220,59 @@ else:
             with self.assertRaisesRegex(ValueError, "SBOM bundle"):
                 evidence.verify(self.version, "Elsa", "net10.0", "nuget", self.package, signed_index, bundle)
 
+    def http_error(self, url, code=404):
+        return urllib.error.HTTPError(url, code, "The specified blob does not exist.", {}, io.BytesIO())
+
+    def test_retry_schedule_is_long_only_for_nuget_org_nupkgs(self):
+        nuget = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        delays = evidence.retry_delays(nuget)
+        self.assertEqual(sum(delays), evidence.NUGET_INDEXING_SECONDS)
+        self.assertLessEqual(max(delays), evidence.NUGET_INDEXING_CAP_SECONDS)
+        self.assertGreaterEqual(max(delays), 30)
+        self.assertEqual(delays[:6], (1, 2, 4, 8, 16, 32))
+        self.assertEqual(evidence.retry_delays(f"{evidence.FEEDS['feedz']}/elsa/3.11.0/elsa.3.11.0.nupkg"),
+                         evidence.SHORT_RETRY_DELAYS)
+        self.assertEqual(evidence.retry_delays(evidence.CERTIFICATES), evidence.SHORT_RETRY_DELAYS)
+
+    def test_nuget_org_nupkg_404s_wait_then_succeed_without_sleeping(self):
+        url = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        slept = []
+        responses = [self.http_error(url)] * 3 + [io.BytesIO(b"nupkg")]
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=responses) as opener, \
+                patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(evidence.download(url, sleep=slept.append), b"nupkg")
+        self.assertEqual(opener.call_count, 4)
+        self.assertEqual(slept, [1, 2, 4])
+
+    def test_feedz_404_and_non_retryable_errors_fail_quickly(self):
+        feedz = f"{evidence.FEEDS['feedz']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        nuget = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        slept = []
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=self.http_error(feedz)), \
+                patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(TimeoutError) as expired:
+                evidence.download(feedz, sleep=slept.append)
+        self.assertIn(feedz, str(expired.exception))
+        self.assertEqual(slept, list(evidence.SHORT_RETRY_DELAYS))
+        slept.clear()
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=self.http_error(nuget, 403)) as opener:
+            with self.assertRaises(urllib.error.HTTPError) as forbidden:
+                evidence.download(nuget, sleep=slept.append)
+        self.assertEqual(forbidden.exception.code, 403)
+        self.assertEqual(opener.call_count, 1)
+        self.assertEqual(slept, [])
+
+    def test_nuget_org_nupkg_404_names_the_url_when_the_wait_expires(self):
+        url = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        slept = []
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=self.http_error(url)) as opener, \
+                patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(TimeoutError) as expired:
+                evidence.download(url, sleep=slept.append)
+        self.assertIn(url, str(expired.exception))
+        self.assertEqual(tuple(slept), evidence.retry_delays(url))
+        self.assertEqual(opener.call_count, len(slept) + 1)
+
     def test_evidence_jobs_live_in_packages_yml_and_the_separate_workflow_is_gone(self):
         root = Path(__file__).resolve().parents[1]
         self.assertFalse((root / ".github/workflows/nuget-release-evidence.yml").exists())
@@ -245,6 +299,10 @@ else:
         self.assertEqual("feedz-publish", jobs["publish_candidate_feedz"]["environment"])
         self.assertEqual("nuget-org", jobs["publish_candidate_nuget"]["environment"])
         self.assertEqual("write", jobs["publish_candidate_nuget"]["permissions"]["id-token"])
+        self.assertGreaterEqual(
+            jobs["build_release_evidence"]["timeout-minutes"] * 60,
+            evidence.NUGET_INDEXING_SECONDS + 50 * 60,
+        )
 
 
 
