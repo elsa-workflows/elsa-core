@@ -111,6 +111,7 @@
       "studio/src/framework/Elsa.Studio.Shared/Elsa.Studio.Shared.csproj",
       "studio/src/framework/Elsa.Studio.Shell/Elsa.Studio.Shell.csproj",
       "studio/src/framework/Elsa.Studio.Translations/Elsa.Studio.Translations.csproj",
+      "studio/src/hosts/Elsa.ServerAndStudio.Web/Elsa.ServerAndStudio.Web.csproj",
       "studio/src/hosts/Elsa.Studio.Host.CustomElements/Elsa.Studio.Host.CustomElements.csproj",
       "studio/src/hosts/Elsa.Studio.Host.HostedWasm/Elsa.Studio.Host.HostedWasm.csproj",
       "studio/src/hosts/Elsa.Studio.Host.Server/Elsa.Studio.Host.Server.csproj",
