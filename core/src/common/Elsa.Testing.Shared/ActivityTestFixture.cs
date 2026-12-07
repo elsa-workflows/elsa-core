@@ -105,7 +105,12 @@ public class ActivityTestFixture
     /// <summary>
     /// Builds the ActivityExecutionContext without executing the activity.
     /// </summary>
-    public async Task<ActivityExecutionContext> BuildAsync(CancellationToken cancellationToken = default)
+    public Task<ActivityExecutionContext> BuildAsync() => BuildAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Builds the ActivityExecutionContext without executing the activity.
+    /// </summary>
+    public async Task<ActivityExecutionContext> BuildAsync(CancellationToken cancellationToken)
     {
         var serviceProvider = Services.BuildServiceProvider();
         var activityRegistry = serviceProvider.GetRequiredService<IActivityRegistry>();
