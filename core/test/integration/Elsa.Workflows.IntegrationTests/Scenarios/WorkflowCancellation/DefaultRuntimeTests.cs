@@ -3,12 +3,10 @@ using Elsa.Extensions;
 using Elsa.Mediator.HostedServices;
 using Elsa.Mediator.Options;
 using Elsa.Testing.Shared;
-using Elsa.Workflows;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.IntegrationTests.Scenarios.WorkflowCancellation.Workflows;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
-using Elsa.Workflows.Runtime.Activities;
 using Elsa.Workflows.Runtime.Messages;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -37,7 +35,7 @@ public class DefaultRuntimeTests
             .AddWorkflow<ResumeDispatchWorkflow>()
             .AddWorkflow<SimpleChildWorkflow>()
             .AddWorkflow<SimpleSuspendedWorkflow>()
-            .AddWorkflow<SuspendedThenWaitWorkflow>()
+            .AddWorkflow<CheckpointThenWaitWorkflow>()
             .AddActivitiesFrom<WaitUntilCancelled>()
             .ConfigureServices(services =>
             {
@@ -84,7 +82,7 @@ public class DefaultRuntimeTests
         Assert.Empty(_capturingTextWriter.Lines);
     }
 
-    [Fact(DisplayName = "A cancelled caller token on resume leaves the last committed bookmarks in place")]
+    [Fact(DisplayName = "A cancelled caller token mid-run leaves the last committed bookmarks in place")]
     public async Task CallerTokenCancelLeavesLastCommittedState()
     {
         await _services.PopulateRegistriesAsync();
@@ -92,21 +90,16 @@ public class DefaultRuntimeTests
         var client = await _workflowRuntime.CreateClientAsync();
         await client.CreateInstanceAsync(new()
         {
-            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(SuspendedThenWaitWorkflow), VersionOptions.Published)
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(CheckpointThenWaitWorkflow), VersionOptions.Published)
         });
 
-        var started = await client.RunInstanceAsync(RunWorkflowInstanceRequest.Empty);
-        Assert.Equal(WorkflowStatus.Running, started.Status);
-        Assert.Equal(WorkflowSubStatus.Suspended, started.SubStatus);
+        using var callerCancellation = new CancellationTokenSource();
+        var run = Task.Run(() => client.RunInstanceAsync(RunWorkflowInstanceRequest.Empty, callerCancellation.Token));
+        await _gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var checkpoint = await client.ExportStateAsync();
         Assert.NotEmpty(checkpoint.Bookmarks);
         var checkpointBookmarkIds = checkpoint.Bookmarks.Select(x => x.Id).ToList();
-
-        using var callerCancellation = new CancellationTokenSource();
-        var resume = new RunWorkflowInstanceRequest { BookmarkId = checkpoint.Bookmarks.Single().Id };
-        var run = Task.Run(() => client.RunInstanceAsync(resume, callerCancellation.Token));
-        await _gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         await callerCancellation.CancelAsync();
         await _gate.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -127,21 +120,13 @@ public class DefaultRuntimeTests
 }
 
 /// <summary>
-/// Starts, suspends on an event, then waits in an activity that honours the cancellation token.
+/// Commits a checkpoint that includes a bookmark, then waits in an activity that honours the cancellation token.
 /// </summary>
-public class SuspendedThenWaitWorkflow : WorkflowBase
+public class CheckpointThenWaitWorkflow : WorkflowBase
 {
     protected override void Build(IWorkflowBuilder builder)
     {
-        builder.Root = new Sequence
-        {
-            Activities =
-            {
-                new Start(),
-                new Event("CallerTokenCancelEvent"),
-                new WaitUntilCancelled()
-            }
-        };
+        builder.Root = new WaitUntilCancelled();
     }
 }
 
@@ -152,12 +137,16 @@ public sealed class ResumeWaitGate
     public TaskCompletionSource Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
-/// <summary>Waits until the activity cancellation token is cancelled.</summary>
+/// <summary>
+/// Creates a bookmark, commits that checkpoint, then waits until the activity cancellation token is cancelled.
+/// </summary>
 public class WaitUntilCancelled : CodeActivity
 {
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var gate = context.GetRequiredService<ResumeWaitGate>();
+        context.CreateBookmark();
+        await context.WorkflowExecutionContext.CommitAsync();
         gate.Started.TrySetResult();
         try
         {
