@@ -105,7 +105,7 @@ public class ActivityTestFixture
     /// <summary>
     /// Builds the ActivityExecutionContext without executing the activity.
     /// </summary>
-    public async Task<ActivityExecutionContext> BuildAsync()
+    public async Task<ActivityExecutionContext> BuildAsync(CancellationToken cancellationToken = default)
     {
         var serviceProvider = Services.BuildServiceProvider();
         var activityRegistry = serviceProvider.GetRequiredService<IActivityRegistry>();
@@ -121,7 +121,7 @@ public class ActivityTestFixture
             serviceProvider,
             workflowGraph,
             $"test-instance-{Guid.NewGuid()}",
-            CancellationToken.None
+            cancellationToken
         );
 
         // Create ActivityExecutionContext for the actual activity we want to test

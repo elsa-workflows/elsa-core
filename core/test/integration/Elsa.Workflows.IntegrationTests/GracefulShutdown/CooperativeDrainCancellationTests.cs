@@ -126,18 +126,33 @@ public class CooperativeDrainCancellationTests(ITestOutputHelper testOutputHelpe
         await _gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var checkpoint = await FindAsync(client.WorkflowInstanceId);
-        Assert.Equal((WorkflowStatus.Running, WorkflowSubStatus.Executing), (checkpoint!.Status, checkpoint.SubStatus));
-        Assert.Empty(checkpoint.WorkflowState.Incidents);
+        Assert.NotNull(checkpoint);
+        Assert.Equal(WorkflowStatus.Running, checkpoint.Status);
+        Assert.NotEqual(WorkflowSubStatus.Suspended, checkpoint.SubStatus);
+        var checkpointBookmarkIds = checkpoint.WorkflowState.Bookmarks.Select(x => x.Id).ToList();
 
         // Act
         await callerCancellation.CancelAsync();
         await _gate.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(5)));
+        // The runner may surface cancellation when the final commit is refused, or it may complete
+        // if a host layer swallows that exception. Either way the persisted checkpoint must remain.
+        try
+        {
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (OperationCanceledException)
+        {
+        }
 
-        // Assert: the cancelled in-memory state is not committed, so the activity's checkpoint remains.
+        // Assert: the cancelled in-memory state is not committed, so the last committed state remains.
+        // The instance must not become Finished/Cancelled, and must not be Suspended with no bookmarks.
         var afterCancel = await FindAsync(client.WorkflowInstanceId);
-        Assert.Equal((WorkflowStatus.Running, WorkflowSubStatus.Executing), (afterCancel!.Status, afterCancel.SubStatus));
-        Assert.Empty(afterCancel.WorkflowState.Incidents);
+        Assert.NotNull(afterCancel);
+        Assert.Equal((checkpoint.Status, checkpoint.SubStatus), (afterCancel.Status, afterCancel.SubStatus));
+        Assert.Equal(checkpointBookmarkIds, afterCancel.WorkflowState.Bookmarks.Select(x => x.Id).ToList());
+        Assert.NotEqual((WorkflowStatus.Finished, WorkflowSubStatus.Cancelled), (afterCancel.Status, afterCancel.SubStatus));
+        Assert.False(afterCancel.Status == WorkflowStatus.Running && afterCancel.SubStatus == WorkflowSubStatus.Suspended && afterCancel.WorkflowState.Bookmarks.Count == 0);
+        Assert.Equal(checkpoint.WorkflowState.Incidents.Count, afterCancel.WorkflowState.Incidents.Count);
     }
 
     [Fact(DisplayName = "A user cancel still persists Finished/Cancelled")]

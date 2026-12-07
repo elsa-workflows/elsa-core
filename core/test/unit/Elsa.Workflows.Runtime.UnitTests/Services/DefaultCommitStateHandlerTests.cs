@@ -90,8 +90,9 @@ public class DefaultCommitStateHandlerTests
     [Fact]
     public async Task CommitAsync_WhenTokenIsCancelledDuringBookmarkPersist_StillSavesInstance()
     {
-        var fixture = await CommitTestFixture.CreateAsync();
-        using var cts = new CancellationTokenSource();
+        using var contextCts = new CancellationTokenSource();
+        using var callerCts = new CancellationTokenSource();
+        var fixture = await CommitTestFixture.CreateAsync(contextCts.Token);
         var variables = new RecordingVariablePersistenceManager();
         var handler = new DefaultCommitStateHandler(
             fixture.WorkflowInstanceManager,
@@ -103,16 +104,20 @@ public class DefaultCommitStateHandlerTests
             fixture.ActivityExecutionLogSink,
             fixture.WorkflowExecutionLogSink);
         fixture.WorkflowInstanceManager.SaveAsync(fixture.WorkflowState, Arg.Any<CancellationToken>()).Returns(fixture.WorkflowInstance);
-        fixture.BookmarkPersister.When(x => x.PersistBookmarksAsync(Arg.Any<UpdateBookmarksRequest>())).Do(_ => cts.Cancel());
+        fixture.BookmarkPersister.When(x => x.PersistBookmarksAsync(Arg.Any<UpdateBookmarksRequest>())).Do(_ =>
+        {
+            contextCts.Cancel();
+            callerCts.Cancel();
+        });
 
-        await handler.CommitAsync(fixture.WorkflowExecutionContext, fixture.WorkflowState, cts.Token);
+        await handler.CommitAsync(fixture.WorkflowExecutionContext, fixture.WorkflowState, callerCts.Token);
 
         Assert.Equal(CancellationToken.None, variables.LastSaveToken);
         await fixture.WorkflowInstanceManager.Received(1).SaveAsync(fixture.WorkflowState, CancellationToken.None);
         Assert.True(fixture.Transaction.Completed);
         await fixture.NotificationSender.Received(1).SendAsync(
             Arg.Is<WorkflowStateCommitted>(x => x.WorkflowInstance == fixture.WorkflowInstance && x.WorkflowState == fixture.WorkflowState),
-            cts.Token);
+            callerCts.Token);
     }
 
     private class RecordingVariablePersistenceManager : IVariablePersistenceManager
@@ -173,10 +178,10 @@ public class DefaultCommitStateHandlerTests
         public RecordingWorkflowCommitTransaction Transaction { get; } = new();
         public DefaultCommitStateHandler Handler { get; }
 
-        public static async Task<CommitTestFixture> CreateAsync()
+        public static async Task<CommitTestFixture> CreateAsync(CancellationToken cancellationToken = default)
         {
             var fixture = new ActivityTestFixture(new WriteLine("Test"));
-            var activityExecutionContext = await fixture.BuildAsync();
+            var activityExecutionContext = await fixture.BuildAsync(cancellationToken);
             return new(activityExecutionContext);
         }
     }
