@@ -248,12 +248,13 @@ else:
         feedz = f"{evidence.FEEDS['feedz']}/elsa/3.11.0/elsa.3.11.0.nupkg"
         nuget = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
         slept = []
-        with patch.object(evidence.urllib.request, "urlopen", side_effect=self.http_error(feedz)), \
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=self.http_error(feedz)) as opener, \
                 patch.object(sys, "stderr", io.StringIO()):
             with self.assertRaises(TimeoutError) as expired:
                 evidence.download(feedz, sleep=slept.append)
         self.assertIn(feedz, str(expired.exception))
         self.assertEqual(slept, list(evidence.SHORT_RETRY_DELAYS))
+        self.assertEqual(opener.call_count, len(evidence.SHORT_RETRY_DELAYS) + 1)
         slept.clear()
         with patch.object(evidence.urllib.request, "urlopen", side_effect=self.http_error(nuget, 403)) as opener:
             with self.assertRaises(urllib.error.HTTPError) as forbidden:
@@ -293,6 +294,28 @@ else:
         self.assertIn(url, str(expired.exception))
         self.assertLessEqual(now[0], evidence.NUGET_INDEXING_SECONDS + 40)
         self.assertLess(sum(slept), evidence.NUGET_INDEXING_SECONDS)
+
+    def test_feedz_keeps_four_attempts_when_elapsed_time_exceeds_the_sleep_budget(self):
+        url = f"{evidence.FEEDS['feedz']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        now = [0]
+        slept = []
+
+        def opener(request_url, timeout=40):
+            now[0] += timeout
+            raise self.http_error(url)
+
+        def sleeper(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=opener) as mocked, \
+                patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(TimeoutError) as expired:
+                evidence.download(url, sleep=sleeper, clock=lambda: now[0])
+        self.assertIn(url, str(expired.exception))
+        self.assertEqual(mocked.call_count, 4)
+        self.assertEqual(slept, list(evidence.SHORT_RETRY_DELAYS))
+        self.assertGreater(now[0], sum(evidence.SHORT_RETRY_DELAYS))
 
     def test_evidence_jobs_live_in_packages_yml_and_the_separate_workflow_is_gone(self):
         root = Path(__file__).resolve().parents[1]

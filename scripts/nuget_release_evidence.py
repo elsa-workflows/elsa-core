@@ -46,9 +46,13 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def nuget_nupkg(url):
+    return url.startswith(FEEDS["nuget"] + "/") and url.endswith(".nupkg")
+
+
 def retry_delays(url):
     # nuget.org's flat container often lags 15-30 minutes after a successful push.
-    if not (url.startswith(FEEDS["nuget"] + "/") and url.endswith(".nupkg")):
+    if not nuget_nupkg(url):
         return SHORT_RETRY_DELAYS
     delays = []
     delay = 1
@@ -63,14 +67,14 @@ def retry_delays(url):
 
 def download(url, *, sleep=time.sleep, clock=time.monotonic):
     delays = retry_delays(url)
-    deadline = clock() + sum(delays)
+    deadline = clock() + sum(delays) if nuget_nupkg(url) else None
     last_error = None
     for delay in (*delays, None):
-        remaining = deadline - clock()
-        if remaining <= 0:
+        remaining = None if deadline is None else deadline - clock()
+        if remaining is not None and remaining <= 0:
             break
         try:
-            with urllib.request.urlopen(url, timeout=min(40, remaining)) as response:
+            with urllib.request.urlopen(url, timeout=40 if remaining is None else min(40, remaining)) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
             last_error = error
@@ -78,10 +82,15 @@ def download(url, *, sleep=time.sleep, clock=time.monotonic):
                 raise
         except (urllib.error.URLError, TimeoutError) as error:
             last_error = error
-        remaining = deadline - clock()
-        if delay is None or remaining <= 0:
+        if delay is None:
             break
-        wait = min(delay, remaining)
+        if deadline is not None:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                break
+            wait = min(delay, remaining)
+        else:
+            wait = delay
         print(f"Retrying {url} in {wait:.0f}s", file=sys.stderr, flush=True)
         sleep(wait)
     raise TimeoutError(f"Timed out waiting for {url}") from last_error
