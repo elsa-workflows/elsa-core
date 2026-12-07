@@ -273,6 +273,27 @@ else:
         self.assertEqual(tuple(slept), evidence.retry_delays(url))
         self.assertEqual(opener.call_count, len(slept) + 1)
 
+    def test_indexing_wait_counts_request_time_against_the_deadline(self):
+        url = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        now = [0]
+        slept = []
+
+        def opener(request_url, timeout=40):
+            now[0] += timeout
+            raise TimeoutError("timed out")
+
+        def sleeper(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=opener), \
+                patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(TimeoutError) as expired:
+                evidence.download(url, sleep=sleeper, clock=lambda: now[0])
+        self.assertIn(url, str(expired.exception))
+        self.assertLessEqual(now[0], evidence.NUGET_INDEXING_SECONDS + 40)
+        self.assertLess(sum(slept), evidence.NUGET_INDEXING_SECONDS)
+
     def test_evidence_jobs_live_in_packages_yml_and_the_separate_workflow_is_gone(self):
         root = Path(__file__).resolve().parents[1]
         self.assertFalse((root / ".github/workflows/nuget-release-evidence.yml").exists())

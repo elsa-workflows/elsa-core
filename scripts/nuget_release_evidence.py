@@ -61,21 +61,30 @@ def retry_delays(url):
     return tuple(delays)
 
 
-def download(url, *, sleep=time.sleep):
-    for delay in (*retry_delays(url), None):
+def download(url, *, sleep=time.sleep, clock=time.monotonic):
+    delays = retry_delays(url)
+    deadline = clock() + sum(delays)
+    last_error = None
+    for delay in (*delays, None):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
         try:
-            with urllib.request.urlopen(url, timeout=40) as response:
+            with urllib.request.urlopen(url, timeout=min(40, remaining)) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
-            if delay is None or error.code not in RETRYABLE_HTTP:
-                if delay is None:
-                    raise TimeoutError(f"Timed out waiting for {url}") from error
+            last_error = error
+            if error.code not in RETRYABLE_HTTP:
                 raise
         except (urllib.error.URLError, TimeoutError) as error:
-            if delay is None:
-                raise TimeoutError(f"Timed out waiting for {url}") from error
-        print(f"Retrying {url} in {delay}s", file=sys.stderr, flush=True)
-        sleep(delay)
+            last_error = error
+        remaining = deadline - clock()
+        if delay is None or remaining <= 0:
+            break
+        wait = min(delay, remaining)
+        print(f"Retrying {url} in {wait:.0f}s", file=sys.stderr, flush=True)
+        sleep(wait)
+    raise TimeoutError(f"Timed out waiting for {url}") from last_error
 
 
 def payload(archive):
