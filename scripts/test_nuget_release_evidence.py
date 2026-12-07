@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.error
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -219,6 +221,116 @@ else:
             with self.assertRaisesRegex(ValueError, "SBOM bundle"):
                 evidence.verify(self.version, "Elsa", "net10.0", "nuget", self.package, signed_index, bundle)
 
+    def http_error(self, url, code=404):
+        return urllib.error.HTTPError(url, code, "The specified blob does not exist.", {}, io.BytesIO())
+
+    def test_retry_schedule_is_long_only_for_nuget_org_nupkgs(self):
+        nuget = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        delays = evidence.retry_delays(nuget)
+        self.assertEqual(sum(delays), evidence.NUGET_INDEXING_SECONDS)
+        self.assertLessEqual(max(delays), evidence.NUGET_INDEXING_CAP_SECONDS)
+        self.assertGreaterEqual(max(delays), 30)
+        self.assertEqual(delays[:6], (1, 2, 4, 8, 16, 32))
+        self.assertEqual(evidence.retry_delays(f"{evidence.FEEDS['feedz']}/elsa/3.11.0/elsa.3.11.0.nupkg"),
+                         evidence.SHORT_RETRY_DELAYS)
+        self.assertEqual(evidence.retry_delays(evidence.CERTIFICATES), evidence.SHORT_RETRY_DELAYS)
+
+    def test_nuget_org_nupkg_404s_wait_then_succeed_without_sleeping(self):
+        url = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        slept = []
+        responses = [self.http_error(url)] * 3 + [io.BytesIO(b"nupkg")]
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=responses) as opener, \
+                patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(evidence.download(url, sleep=slept.append), b"nupkg")
+        self.assertEqual(opener.call_count, 4)
+        self.assertEqual(slept, [1, 2, 4])
+
+    def test_feedz_404_and_non_retryable_errors_fail_quickly(self):
+        feedz = f"{evidence.FEEDS['feedz']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        nuget = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        slept = []
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=self.http_error(feedz)) as opener, \
+                patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(TimeoutError) as expired:
+                evidence.download(feedz, sleep=slept.append)
+        self.assertIn(feedz, str(expired.exception))
+        self.assertEqual(slept, list(evidence.SHORT_RETRY_DELAYS))
+        self.assertEqual(opener.call_count, len(evidence.SHORT_RETRY_DELAYS) + 1)
+        slept.clear()
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=self.http_error(nuget, 403)) as opener:
+            with self.assertRaises(urllib.error.HTTPError) as forbidden:
+                evidence.download(nuget, sleep=slept.append)
+        self.assertEqual(forbidden.exception.code, 403)
+        self.assertEqual(opener.call_count, 1)
+        self.assertEqual(slept, [])
+
+    def test_final_attempt_non_retryable_error_is_raised_as_is(self):
+        url = f"{evidence.FEEDS['feedz']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        slept = []
+        responses = [self.http_error(url)] * 3 + [self.http_error(url, 403)]
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=responses) as opener, \
+                patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(urllib.error.HTTPError) as forbidden:
+                evidence.download(url, sleep=slept.append)
+        self.assertEqual(forbidden.exception.code, 403)
+        self.assertNotIsInstance(forbidden.exception, TimeoutError)
+        self.assertEqual(slept, list(evidence.SHORT_RETRY_DELAYS))
+        self.assertEqual(opener.call_count, 4)
+
+    def test_nuget_org_nupkg_404_names_the_url_when_the_wait_expires(self):
+        url = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        slept = []
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=self.http_error(url)) as opener, \
+                patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(TimeoutError) as expired:
+                evidence.download(url, sleep=slept.append)
+        self.assertIn(url, str(expired.exception))
+        self.assertEqual(tuple(slept), evidence.retry_delays(url))
+        self.assertEqual(opener.call_count, len(slept) + 1)
+
+    def test_indexing_wait_counts_request_time_against_the_deadline(self):
+        url = f"{evidence.FEEDS['nuget']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        now = [0]
+        slept = []
+
+        def opener(request_url, timeout=40):
+            now[0] += timeout
+            raise TimeoutError("timed out")
+
+        def sleeper(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=opener), \
+                patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(TimeoutError) as expired:
+                evidence.download(url, sleep=sleeper, clock=lambda: now[0])
+        self.assertIn(url, str(expired.exception))
+        self.assertLessEqual(now[0], evidence.NUGET_INDEXING_SECONDS + 40)
+        self.assertLess(sum(slept), evidence.NUGET_INDEXING_SECONDS)
+
+    def test_feedz_keeps_four_attempts_when_elapsed_time_exceeds_the_sleep_budget(self):
+        url = f"{evidence.FEEDS['feedz']}/elsa/3.11.0/elsa.3.11.0.nupkg"
+        now = [0]
+        slept = []
+
+        def opener(request_url, timeout=40):
+            now[0] += timeout
+            raise self.http_error(url)
+
+        def sleeper(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        with patch.object(evidence.urllib.request, "urlopen", side_effect=opener) as mocked, \
+                patch.object(sys, "stderr", io.StringIO()):
+            with self.assertRaises(TimeoutError) as expired:
+                evidence.download(url, sleep=sleeper, clock=lambda: now[0])
+        self.assertIn(url, str(expired.exception))
+        self.assertEqual(mocked.call_count, 4)
+        self.assertEqual(slept, list(evidence.SHORT_RETRY_DELAYS))
+        self.assertGreater(now[0], sum(evidence.SHORT_RETRY_DELAYS))
+
     def test_evidence_jobs_live_in_packages_yml_and_the_separate_workflow_is_gone(self):
         root = Path(__file__).resolve().parents[1]
         self.assertFalse((root / ".github/workflows/nuget-release-evidence.yml").exists())
@@ -245,6 +357,70 @@ else:
         self.assertEqual("feedz-publish", jobs["publish_candidate_feedz"]["environment"])
         self.assertEqual("nuget-org", jobs["publish_candidate_nuget"]["environment"])
         self.assertEqual("write", jobs["publish_candidate_nuget"]["permissions"]["id-token"])
+        self.assertGreaterEqual(
+            jobs["build_release_evidence"]["timeout-minutes"] * 60,
+            evidence.NUGET_INDEXING_SECONDS + 50 * 60,
+        )
+        # Verify-only (publish jobs skipped) must still run the evidence chain; a failed or
+        # cancelled upstream job must not. !cancelled() disables GitHub's implicit success().
+        self.assertEqual("select_release_evidence", jobs["build_release_evidence"]["needs"])
+        self.assertEqual(["select_release_evidence", "build_release_evidence"],
+                         jobs["attest_release_evidence"]["needs"])
+        self.assertEqual(["select_release_evidence", "build_release_evidence", "attest_release_evidence"],
+                         jobs["attach_release_evidence"]["needs"])
+        self.assertEqual(["select_release_evidence", "attach_release_evidence"],
+                         jobs["consume_release_evidence"]["needs"])
+        for name, required in (
+            ("build_release_evidence",
+             ("!cancelled()", "needs.select_release_evidence.result == 'success'",
+              "needs.select_release_evidence.outputs.version != ''")),
+            ("attest_release_evidence",
+             ("!cancelled()", "needs.build_release_evidence.result == 'success'",
+              "needs.build_release_evidence.outputs.digest != ''",
+              "needs.select_release_evidence.outputs.release == 'true'")),
+            ("attach_release_evidence",
+             ("!cancelled()", "needs.attest_release_evidence.result == 'success'",
+              "needs.select_release_evidence.outputs.release == 'true'")),
+            ("consume_release_evidence",
+             ("!cancelled()", "needs.attach_release_evidence.result == 'success'",
+              "needs.select_release_evidence.outputs.release == 'true'")),
+        ):
+            expression = jobs[name]["if"]
+            self.assertNotIn("always()", expression, name)
+            for token in required:
+                self.assertIn(token, expression, name)
+        skipped_publish = {"select_release_evidence": "success", "build_release_evidence": "success",
+                           "attest_release_evidence": "success", "attach_release_evidence": "success"}
+        outputs = {"select_release_evidence": {"version": "3.11.0", "release": "true"},
+                   "build_release_evidence": {"digest": "sha256:abc"}}
+        self.assertTrue(self.evidence_job_runs(jobs, "build_release_evidence", skipped_publish, outputs))
+        self.assertTrue(self.evidence_job_runs(jobs, "attest_release_evidence", skipped_publish, outputs))
+        self.assertTrue(self.evidence_job_runs(jobs, "attach_release_evidence", skipped_publish, outputs))
+        self.assertTrue(self.evidence_job_runs(jobs, "consume_release_evidence", skipped_publish, outputs))
+        self.assertFalse(self.evidence_job_runs(
+            jobs, "build_release_evidence", {"select_release_evidence": "failure"}, outputs))
+        self.assertFalse(self.evidence_job_runs(
+            jobs, "build_release_evidence", {"select_release_evidence": "success"}, outputs, cancelled=True))
+        self.assertFalse(self.evidence_job_runs(
+            jobs, "attest_release_evidence",
+            {"select_release_evidence": "success", "build_release_evidence": "failure"}, outputs))
+        self.assertFalse(self.evidence_job_runs(
+            jobs, "attach_release_evidence",
+            {**skipped_publish, "attest_release_evidence": "skipped"}, outputs))
+
+    def evidence_job_runs(self, jobs, job, results, outputs, cancelled=False):
+        condition = jobs[job]["if"].strip()
+        expression = condition[3:-2].strip() if condition.startswith("${{") else condition
+        needs = jobs[job]["needs"]
+        needs = [needs] if isinstance(needs, str) else needs
+        has_status = any(name in expression for name in ("cancelled()", "always()", "failure()", "success()"))
+        if not has_status and any(results.get(name, "success") != "success" for name in needs):
+            return False
+        python = re.sub(r"needs\.([a-z_]+)\.outputs\.([a-z_]+)", r"outputs.get('\1', {}).get('\2', '')", expression)
+        python = re.sub(r"needs\.([a-z_]+)\.result", r"results.get('\1', 'success')", python)
+        python = python.replace("!cancelled()", "(not cancelled)").replace("&&", " and ").replace("||", " or ")
+        return eval(python, {"__builtins__": {}},
+                    {"results": results, "outputs": outputs, "cancelled": cancelled})
 
 
 
