@@ -82,7 +82,7 @@ public class RebusDistributedCacheTests
         await using var running = await BroadcastInstance.StartAsync(network, configureServices: Configure);
         var missed = Watch(running, "key-1");
         var probe = Watch(running, "key-2");
-        await using var unstarted = BroadcastInstance.Create(network, shellId: "shell-b", configureServices: Configure);
+        await using var unstarted = BroadcastInstance.Create(network, configureServices: Configure);
 
         await unstarted.Provider.GetRequiredService<IChangeTokenSignalPublisher>().PublishAsync("key-1");
 
