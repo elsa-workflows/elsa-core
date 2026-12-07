@@ -188,7 +188,9 @@ public class KeyValueWorkflowDispatchOutboxStore(
 
             if (!itemRecords.TryGetValue(GetItemKey(id), out var itemRecord))
             {
-                await DeleteIndexesForMissingItemAsync(id, cancellationToken);
+                // The item is missing, but a concurrent SaveAsync may be about to write it: SaveAsync writes the recovery key first.
+                // Only drop the recovery key here. Never delete indexes: SaveAsync writes them after the item, so an index
+                // seen now would belong to that save, and indexes without an item are cleaned up by FindIndexedItemsAsync.
                 await keyValueStore.DeleteAsync(recoveryRecord.Key, cancellationToken);
                 continue;
             }
