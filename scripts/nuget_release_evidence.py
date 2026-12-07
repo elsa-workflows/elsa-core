@@ -93,6 +93,8 @@ def download(url, *, sleep=time.sleep, clock=time.monotonic):
             wait = delay
         print(f"Retrying {url} in {wait:.0f}s", file=sys.stderr, flush=True)
         sleep(wait)
+    if isinstance(last_error, urllib.error.HTTPError) and last_error.code not in RETRYABLE_HTTP:
+        raise last_error
     raise TimeoutError(f"Timed out waiting for {url}") from last_error
 
 

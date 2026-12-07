@@ -986,7 +986,8 @@ jobs:
   build_release_evidence:
     name: Build release SBOM evidence
     needs: select_release_evidence
-    if: ${{ needs.select_release_evidence.outputs.version != '' }}
+    # !cancelled() so a skipped publisher on the verify-only path does not skip this job.
+    if: ${{ !cancelled() && needs.select_release_evidence.result == 'success' && needs.select_release_evidence.outputs.version != '' }}
     runs-on: ubuntu-24.04
     # Assemble waits up to 45 minutes for nuget.org indexing, then verifies every nupkg.
     timeout-minutes: 120
@@ -1035,7 +1036,7 @@ jobs:
   attest_release_evidence:
     name: Attest the release index
     needs: [select_release_evidence, build_release_evidence]
-    if: ${{ needs.build_release_evidence.outputs.digest != '' && needs.select_release_evidence.outputs.release == 'true' }}
+    if: ${{ !cancelled() && needs.build_release_evidence.result == 'success' && needs.build_release_evidence.outputs.digest != '' && needs.select_release_evidence.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -1051,7 +1052,7 @@ jobs:
   attach_release_evidence:
     name: Attach release evidence assets
     needs: [select_release_evidence, build_release_evidence, attest_release_evidence]
-    if: ${{ needs.select_release_evidence.outputs.release == 'true' }}
+    if: ${{ !cancelled() && needs.attest_release_evidence.result == 'success' && needs.select_release_evidence.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     concurrency:
       group: release-evidence-${{ needs.select_release_evidence.outputs.version }}
@@ -1107,7 +1108,7 @@ jobs:
   consume_release_evidence:
     name: Verify public release evidence
     needs: [select_release_evidence, attach_release_evidence]
-    if: ${{ needs.select_release_evidence.outputs.release == 'true' }}
+    if: ${{ !cancelled() && needs.attach_release_evidence.result == 'success' && needs.select_release_evidence.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
