@@ -39,7 +39,7 @@ public class DefaultCommitStateHandler(
             await bookmarkPersister.PersistBookmarksAsync(updateBookmarksRequest);
             await activityExecutionLogRecordSink.PersistExecutionLogsAsync(workflowExecutionContext, CancellationToken.None);
             await workflowExecutionLogRecordSink.PersistExecutionLogsAsync(workflowExecutionContext, CancellationToken.None);
-            await variablePersistenceManager.SaveVariablesAsync(workflowExecutionContext);
+            await variablePersistenceManager.SaveVariablesAsync(workflowExecutionContext, CancellationToken.None);
             workflowInstance = await workflowInstanceManager.SaveAsync(workflowState, CancellationToken.None);
         }, CancellationToken.None);
 

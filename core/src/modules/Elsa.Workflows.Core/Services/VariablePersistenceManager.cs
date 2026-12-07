@@ -69,9 +69,12 @@ public class VariablePersistenceManager(IStorageDriverManager storageDriverManag
     }
 
     /// <inheritdoc />
-    public async Task SaveVariablesAsync(WorkflowExecutionContext workflowExecutionContext)
+    public Task SaveVariablesAsync(WorkflowExecutionContext workflowExecutionContext) =>
+        SaveVariablesAsync(workflowExecutionContext, workflowExecutionContext.CancellationToken);
+
+    /// <inheritdoc />
+    public async Task SaveVariablesAsync(WorkflowExecutionContext workflowExecutionContext, CancellationToken cancellationToken)
     {
-        var cancellationToken = workflowExecutionContext.CancellationToken;
         var contexts = workflowExecutionContext.ActivityExecutionContexts.ToList();
 
         foreach (var context in contexts)
