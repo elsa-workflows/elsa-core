@@ -65,5 +65,19 @@
     ],
     "ancestry_branch": "release/3.11.0",
     "tooling_sha": "15c373892acde68ad89582508e9207156240c463"
+  },
+  "3.11.1": {
+    "run_id": 48102857302,
+    "artifact_id": 16190822430,
+    "source_sha": "48e732dcd661b8be91421ce48ff8afcf514d5dab",
+    "archive_sha256": "f9b5079ade91b5bc20f69c5c97c86d8e0133e39898c4ed10ee6203afb0028a71",
+    "manifest_sha256": "0444be7a87b81297d348e80f28f239fbec054893dec5aaf08c5aa1e4e07502a4",
+    "feedz_count": 251,
+    "nuget_count": 250,
+    "exclude_ids": [
+      "Elsa.Platform.Integration"
+    ],
+    "ancestry_branch": "release/3.11.0",
+    "tooling_sha": "cd9213920d2612aec7d1dda6316df349be72dddf"
   }
 }
