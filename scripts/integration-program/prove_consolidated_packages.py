@@ -109,12 +109,13 @@ def solution_projects(root: Path) -> list[Path]:
     return projects
 
 
-# Stable consolidated release lines also accepted by ValidateConsolidatedReleaseCandidate.
-CANDIDATE_VERSION = re.compile(r"3\.(?:10|11)\.(0|[1-9][0-9]*)\Z")
+# Consolidated release lines also accepted by ValidateConsolidatedReleaseCandidate: stable 3.10.x and 3.11.x, and
+# stable or preview 3.12.x.
+CANDIDATE_VERSION = re.compile(r"(?:3\.(?:10|11)\.(?:0|[1-9][0-9]*)|3\.12\.(?:0|[1-9][0-9]*)(?:-preview\.[1-9][0-9]*)?)\Z")
 
 
 def assembly_identity(version: str) -> str:
-    """Four-part assembly version for a stable candidate (3.11.0 -> 3.11.0.0)."""
+    """Four-part assembly version for a candidate (3.11.0 -> 3.11.0.0, 3.12.0-preview.1 -> 3.12.0.0)."""
     require(bool(CANDIDATE_VERSION.fullmatch(version)) or bool(PROOF_VERSION.fullmatch(version)), "Unsupported release identity")
     return f"{version.split('-', 1)[0]}.0"
 
@@ -124,7 +125,7 @@ def validate_mode(version: str, mode: str) -> None:
     if mode == "proof":
         require(bool(PROOF_VERSION.fullmatch(version)), "Version must be 3.10.0-proof.<positive run>.<positive attempt>")
     else:
-        require(bool(CANDIDATE_VERSION.fullmatch(version)), "Candidate requires a stable 3.10.x or 3.11.x version")
+        require(bool(CANDIDATE_VERSION.fullmatch(version)), "Candidate requires a stable 3.10.x or 3.11.x version, or a stable or preview 3.12.x version")
 
 
 def mode_properties(mode: str, enabled: bool = True) -> list[str]:
