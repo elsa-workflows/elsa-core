@@ -1,6 +1,6 @@
 {
   "evidence": {
-    "exclusion_count": 141,
+    "exclusion_count": 142,
     "package_count": 251,
     "scope": "Evaluated 3.11.0 inventory for review. Package bytes require the sealed candidate and consumer checks.",
     "source_commit": "49e06a9c64ee34d02acdd09ec934243dd8a806ce",
@@ -595,6 +595,11 @@
     {
       "id": "Elsa.Studio.Core.Tests",
       "project": "studio/src/framework/Elsa.Studio.Core.Tests/Elsa.Studio.Core.Tests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
+      "id": "Elsa.ServerAndStudio.Web",
+      "project": "studio/src/hosts/Elsa.ServerAndStudio.Web/Elsa.ServerAndStudio.Web.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
