@@ -93,6 +93,7 @@
       "scripts/integration-program/consolidated-build/studio-clientlib-lockfiles/**",
       "studio/react/vendor/picomatch-build/**",
       "studio/src/**/ClientLib/**",
+      "studio/src/hosts/Elsa.ServerAndStudio.Web/**",
       "studio/src/hosts/Elsa.Studio.Host.Server/**",
       "core/test/TlsSmoke/**"
     ],

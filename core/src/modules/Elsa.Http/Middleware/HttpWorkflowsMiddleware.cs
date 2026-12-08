@@ -1,6 +1,7 @@
 using Elsa.Common.DistributedHosting;
 using Elsa.Extensions;
 using Elsa.Http.Bookmarks;
+using Elsa.Http.Contracts;
 using Elsa.Http.Options;
 using Elsa.Workflows.Runtime.Filters;
 using JetBrains.Annotations;
@@ -54,16 +55,12 @@ public class HttpWorkflowsMiddleware(RequestDelegate next)
         var matchingPath = GetMatchingRoute(serviceProvider, path).Route;
         matchingPath = TryStripBasePath(matchingPath, basePath) ?? matchingPath;
 
-        // Graceful-shutdown gate: when the runtime is paused or draining, we don't accept new HTTP-triggered work.
-        // The ingress source registry visibility is provided by HttpTriggerIngressSource — this is the actual mechanism.
-        var quiescenceSignal = serviceProvider.GetService<IQuiescenceSignal>();
-        if (quiescenceSignal is not null && !quiescenceSignal.IsAcceptingNewWork)
+        // Default hosts keep the original pre-lookup 503 while paused or draining. Combined hosts
+        // register IHttpWorkflowUnmatchedHandler, which opts into lookup-then-reject so unmatched
+        // Studio pages can still be served without executing matched HTTP work.
+        var unmatchedHandler = serviceProvider.GetService<IHttpWorkflowUnmatchedHandler>();
+        if (unmatchedHandler is null && TryRejectWhenNotAcceptingWork(httpContext, serviceProvider))
         {
-            httpContext.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
-            // Retry-After is reason-aware: drain is short (host is exiting and will be replaced shortly), but an
-            // administrative pause is indefinite, so a longer back-off avoids a tight retry loop while operators
-            // perform maintenance.
-            httpContext.Response.Headers.RetryAfter = quiescenceSignal.CurrentState.Reason.HasFlag(QuiescenceReason.Drain) ? "5" : "60";
             return;
         }
 
@@ -89,6 +86,11 @@ public class HttpWorkflowsMiddleware(RequestDelegate next)
 
             if (triggers.Count > 1)
             {
+                if (TryRejectWhenNotAcceptingWork(httpContext, serviceProvider))
+                {
+                    return;
+                }
+
                 await HandleMultipleWorkflowsFoundAsync(httpContext, cancellationToken);
                 return;
             }
@@ -96,6 +98,11 @@ public class HttpWorkflowsMiddleware(RequestDelegate next)
             var trigger = triggers.FirstOrDefault();
             if (trigger != null)
             {
+                if (TryRejectWhenNotAcceptingWork(httpContext, serviceProvider))
+                {
+                    return;
+                }
+
                 var workflowGraph = lookupResult.WorkflowGraph!;
                 await StartWorkflowAsync(httpContext, trigger, workflowGraph, input, workflowInstanceId, correlationId);
                 return;
@@ -106,6 +113,11 @@ public class HttpWorkflowsMiddleware(RequestDelegate next)
 
         if (bookmarks.Count > 1)
         {
+            if (TryRejectWhenNotAcceptingWork(httpContext, serviceProvider))
+            {
+                return;
+            }
+
             await HandleMultipleWorkflowsFoundAsync(httpContext, cancellationToken);
             return;
         }
@@ -114,7 +126,17 @@ public class HttpWorkflowsMiddleware(RequestDelegate next)
 
         if (bookmark != null)
         {
+            if (TryRejectWhenNotAcceptingWork(httpContext, serviceProvider))
+            {
+                return;
+            }
+
             await ResumeWorkflowAsync(httpContext, bookmark, input, correlationId);
+            return;
+        }
+
+        if (unmatchedHandler is not null && await unmatchedHandler.HandleAsync(httpContext, next, cancellationToken))
+        {
             return;
         }
 
@@ -334,6 +356,22 @@ public class HttpWorkflowsMiddleware(RequestDelegate next)
 
         var remainingSegments = routeSegments.Skip(basePathIndex + basePathSegments.Length);
         return remainingSegments.Any() ? $"/{string.Join('/', remainingSegments)}" : "/";
+    }
+
+    private static bool TryRejectWhenNotAcceptingWork(HttpContext httpContext, IServiceProvider serviceProvider)
+    {
+        var quiescenceSignal = serviceProvider.GetService<IQuiescenceSignal>();
+        if (quiescenceSignal is null || quiescenceSignal.IsAcceptingNewWork)
+        {
+            return false;
+        }
+
+        httpContext.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+        // Retry-After is reason-aware: drain is short (host is exiting and will be replaced shortly), but an
+        // administrative pause is indefinite, so a longer back-off avoids a tight retry loop while operators
+        // perform maintenance.
+        httpContext.Response.Headers.RetryAfter = quiescenceSignal.CurrentState.Reason.HasFlag(QuiescenceReason.Drain) ? "5" : "60";
+        return true;
     }
 
     private static bool IsBasePathMatch(string route, string basePath) =>
