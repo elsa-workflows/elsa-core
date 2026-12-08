@@ -341,23 +341,23 @@ public sealed class EFCoreUserTaskRepository(Store<UserTasksElsaDbContext, UserT
 
     /// <summary>
     /// Safe search is a bounded text contains over title, summary, reference, task type, and tags.
-    /// Tags stay in the existing <c>TagsJson</c> column as a primitive collection, so each tag is
-    /// matched individually and case-insensitively — the same semantics as InMemory/VNext, with no
-    /// tag table and no JSON-syntax false positives.
+    /// Every field is lowered before the contains check, so a case-sensitive collation still matches
+    /// the InMemory and VNext <c>OrdinalIgnoreCase</c> semantics. Tags stay in the existing
+    /// <c>TagsJson</c> column as a primitive collection and are matched individually — the same
+    /// semantics as InMemory/VNext, with no tag table and no JSON-syntax false positives.
     /// </summary>
     private static IQueryable<UserTaskRecord> ApplySafeSearch(IQueryable<UserTaskRecord> records, string? search)
     {
         if (string.IsNullOrWhiteSpace(search))
             return records;
 
-        var value = search.Trim();
-        var tag = value.ToLower();
+        var value = search.Trim().ToLower();
         return records.Where(x =>
-            x.Title.Contains(value)
-            || (x.Summary != null && x.Summary.Contains(value))
-            || (x.Reference != null && x.Reference.Contains(value))
-            || (x.TaskType != null && x.TaskType.Contains(value))
-            || x.Tags.Any(t => t.ToLower().Contains(tag)));
+            x.Title.ToLower().Contains(value)
+            || (x.Summary != null && x.Summary.ToLower().Contains(value))
+            || (x.Reference != null && x.Reference.ToLower().Contains(value))
+            || (x.TaskType != null && x.TaskType.ToLower().Contains(value))
+            || x.Tags.Any(t => t.ToLower().Contains(value)));
     }
 
     private static IQueryable<UserTaskRecord> ApplyOrdering(IQueryable<UserTaskRecord> records, UserTaskQuery query)
