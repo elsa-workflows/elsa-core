@@ -20,7 +20,8 @@ namespace Elsa.Identity.HostedServices;
 /// out-of-band key. Both work in a deployed environment, and both attach an identity to whatever the caller
 /// then does. A host can also sign in without either of those and without a row in the user store, when the
 /// active <see cref="IUserProvider"/> is the one that serves them: configuration-backed users
-/// (<see cref="UsersOptions"/>, the elsa-server template's <c>Identity:Users</c>) with a name, a password
+/// (<see cref="UsersOptions"/>, the elsa-server template's <c>Identity:Users</c> under the static feature
+/// model; the shell model does not bind that section) with a name, a password
 /// hash and a salt, or an explicitly configured admin user provider (<see cref="AdminUserProviderOptions"/>, the server
 /// host's <c>Identity:AdminUser</c> user name and password). Options left behind after selecting the store
 /// provider do not count.
