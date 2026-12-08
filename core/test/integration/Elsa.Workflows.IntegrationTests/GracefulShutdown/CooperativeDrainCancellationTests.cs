@@ -134,18 +134,11 @@ public class CooperativeDrainCancellationTests(ITestOutputHelper testOutputHelpe
         // Act
         await callerCancellation.CancelAsync();
         await _gate.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        // The runner may surface cancellation when the final commit is refused, or it may complete
-        // if a host layer swallows that exception. Either way the persisted checkpoint must remain.
-        try
-        {
-            await run.WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        catch (OperationCanceledException)
-        {
-        }
 
-        // Assert: the cancelled in-memory state is not committed, so the last committed state remains.
+        // Assert: a cancelled caller token hits the pre-commit check and the run throws.
+        // The cancelled in-memory state is not committed, so the last committed state remains.
         // The instance must not become Finished/Cancelled, and must not be Suspended with no bookmarks.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(5)));
         var afterCancel = await FindAsync(client.WorkflowInstanceId);
         Assert.NotNull(afterCancel);
         Assert.Equal((checkpoint.Status, checkpoint.SubStatus), (afterCancel.Status, afterCancel.SubStatus));
