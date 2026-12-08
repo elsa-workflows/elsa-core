@@ -48,7 +48,7 @@ public class TriggerDispatchTests
         formatter.Setup(x => x.FormatEndpointName(It.IsAny<string?>())).Returns("dispatch");
         var dispatcher = new MassTransitWorkflowDispatcher(
             bus.Object, formatter.Object, definitionService.Object, instanceManager.Object, Mock.Of<IStimulusHasher>(), triggerStore.Object, Mock.Of<IBookmarkStore>(),
-            NullLogger<MassTransitWorkflowDispatcher>.Instance);
+            new FakeNotificationSender(), NullLogger<MassTransitWorkflowDispatcher>.Instance);
         var callerProperties = new Dictionary<string, object> { ["Caller"] = "value" };
 
         await dispatcher.DispatchAsync(new DispatchTriggerWorkflowsRequest("Elsa.Event", new object()) { Properties = callerProperties });
