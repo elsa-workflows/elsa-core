@@ -4,6 +4,7 @@ using Elsa.Abstractions;
 using Elsa.Common.Models;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Api.Constants;
+using Elsa.Workflows.Api.Endpoints.WorkflowDefinitions;
 using Elsa.Workflows.Api.Models;
 using Elsa.Workflows.Api.Requirements;
 using Elsa.Workflows.Api.Security;
@@ -140,10 +141,7 @@ internal class Post(
 
         if (result is { Succeeded: false })
         {
-            foreach (var validationError in result.ValidationErrors)
-                AddError(validationError.Message);
-
-            await Send.ErrorsAsync(400, cancellationToken);
+            await WorkflowPublicationValidationFailure.SendAsync(HttpContext.Response, result.ValidationErrors, cancellationToken);
             return;
         }
 
