@@ -190,6 +190,102 @@ public class WorkflowDefinitionPublisherTenantTests
     }
 
     [Fact]
+    public async Task GetDraftLatestPrefersTheTenantRowWhenTheSharedVersionIsHigher()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var store = new MemoryWorkflowDefinitionStore(new MemoryStore<WorkflowDefinition>(), accessor);
+        var shared = Version("shared-v5", Tenant.AgnosticTenantId, version: 5, published: true, latest: true);
+        var own = Version("own-v2", "tenant-a", version: 2, published: true, latest: true);
+        await store.SaveManyAsync([shared, own]);
+        var publisher = CreatePublisher(store, accessor, []);
+
+        using (accessor.PushContext(TenantOf("tenant-a")))
+        {
+            var draft = await publisher.GetDraftAsync(DefinitionId, VersionOptions.Latest);
+            Assert.NotNull(draft);
+            Assert.Equal("tenant-a", draft.TenantId);
+            Assert.Equal("own-v2", draft.Name);
+            Assert.Equal(6, draft.Version);
+            draft.Name = "Next draft";
+            var saved = await publisher.SaveDraftAsync(draft);
+            Assert.Equal("tenant-a", saved.TenantId);
+            Assert.Equal(6, saved.Version);
+            Assert.True(saved.IsLatest);
+            Assert.False(saved.IsPublished);
+        }
+
+        var savedShared = await ReloadAsync(store, "shared-v5");
+        var savedOwn = await ReloadAsync(store, "own-v2");
+        Assert.True(savedShared.IsPublished);
+        Assert.True(savedShared.IsLatest);
+        Assert.True(savedOwn.IsPublished);
+        Assert.False(savedOwn.IsLatest);
+        var versions = await store.FindManyAsync(new WorkflowDefinitionFilter
+        {
+            DefinitionId = DefinitionId,
+            TenantAgnostic = true
+        });
+        Assert.Equal(3, versions.Count());
+        Assert.Single(versions, version => version.TenantId == Tenant.AgnosticTenantId && version.IsLatest);
+        Assert.Single(versions, version => version.TenantId == "tenant-a" && version.IsLatest && version.Version == 6);
+    }
+
+    [Fact]
+    public async Task SaveDraftRejectsASharedDraftWhenTheTenantRowIsTheReplacement()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var store = new MemoryWorkflowDefinitionStore(new MemoryStore<WorkflowDefinition>(), accessor);
+        var shared = Version("shared-v5", Tenant.AgnosticTenantId, version: 5, published: true, latest: true);
+        var own = Version("own-v2", "tenant-a", version: 2, published: true, latest: true);
+        await store.SaveManyAsync([shared, own]);
+        var publisher = CreatePublisher(store, accessor, []);
+        var sharedDraft = Version("shared-v6", Tenant.AgnosticTenantId, version: 6, published: false, latest: true);
+
+        using (accessor.PushContext(TenantOf("tenant-a")))
+            await Assert.ThrowsAsync<WorkflowDefinitionEditConflictException>(() => publisher.SaveDraftAsync(sharedDraft));
+
+        var savedShared = await ReloadAsync(store, "shared-v5");
+        var savedOwn = await ReloadAsync(store, "own-v2");
+        Assert.True(savedShared.IsPublished);
+        Assert.True(savedShared.IsLatest);
+        Assert.True(savedOwn.IsPublished);
+        Assert.True(savedOwn.IsLatest);
+        Assert.Equal(2, await CountAsync(store));
+    }
+
+    [Fact]
+    public async Task GrantedSharedDraftKeepsTheTenantLatest()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var store = new MemoryWorkflowDefinitionStore(new MemoryStore<WorkflowDefinition>(), accessor);
+        var shared = Version("shared-v5", Tenant.AgnosticTenantId, version: 5, published: true, latest: true);
+        var own = Version("own-v2", "tenant-a", version: 2, published: true, latest: true);
+        await store.SaveManyAsync([shared, own]);
+        var publisher = CreatePublisher(store, accessor, []);
+
+        using (accessor.PushContext(TenantOf("tenant-a")))
+        using (SharedTenantWriteScope.Enter<WorkflowDefinition>())
+        {
+            var draft = await publisher.GetDraftAsync(DefinitionId, VersionOptions.Latest);
+            Assert.NotNull(draft);
+            Assert.Equal(Tenant.AgnosticTenantId, draft.TenantId);
+            Assert.Equal("shared-v5", draft.Name);
+            var saved = await publisher.SaveDraftAsync(draft);
+            Assert.Equal(Tenant.AgnosticTenantId, saved.TenantId);
+            Assert.Equal(6, saved.Version);
+            Assert.True(saved.IsLatest);
+            Assert.False(saved.IsPublished);
+        }
+
+        var savedShared = await ReloadAsync(store, "shared-v5");
+        var savedOwn = await ReloadAsync(store, "own-v2");
+        Assert.True(savedShared.IsPublished);
+        Assert.False(savedShared.IsLatest);
+        Assert.True(savedOwn.IsPublished);
+        Assert.True(savedOwn.IsLatest);
+    }
+
+    [Fact]
     public async Task RetractByIdRetractsTheTenantPublicationAndLeavesTheSharedOne()
     {
         var accessor = new DefaultTenantAccessor();
@@ -265,6 +361,16 @@ public class WorkflowDefinitionPublisherTenantTests
             VersionOptions = VersionOptions.LatestOrPublished
         })).ToArray();
         return await publisher.PublishAsync(definition, targets, CancellationToken.None);
+    }
+
+    private static async Task<int> CountAsync(MemoryWorkflowDefinitionStore store)
+    {
+        var versions = await store.FindManyAsync(new WorkflowDefinitionFilter
+        {
+            DefinitionId = DefinitionId,
+            TenantAgnostic = true
+        });
+        return versions.Count();
     }
 
     private static async Task<WorkflowDefinition> ReloadAsync(MemoryWorkflowDefinitionStore store, string id)

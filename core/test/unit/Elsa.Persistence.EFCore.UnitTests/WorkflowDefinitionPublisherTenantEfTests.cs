@@ -188,7 +188,8 @@ public class WorkflowDefinitionPublisherTenantEfTests
                 scope.ServiceProvider.GetRequiredService<EntityStore<ManagementElsaDbContext, WorkflowDefinition>>(),
                 serializer,
                 NullLogger<EFCoreWorkflowDefinitionStore>.Instance);
-            var shared = Definition("shared-v1", Tenant.AgnosticTenantId, published: true);
+            var shared = Definition("shared-v5", Tenant.AgnosticTenantId, published: true);
+            shared.Version = 5;
             shared.CreatedAt = DateTimeOffset.UnixEpoch;
             var own = Definition("own-v2", "tenant-a", published: true);
             own.Version = 2;
@@ -203,16 +204,20 @@ public class WorkflowDefinitionPublisherTenantEfTests
                 var publisher = CreatePublisher(store, tenantAccessor);
                 var draft = await publisher.GetDraftAsync("definition", VersionOptions.Latest);
                 Assert.NotNull(draft);
+                Assert.Equal("tenant-a", draft.TenantId);
+                Assert.Equal("own-v2", draft.Name);
+                Assert.Equal(6, draft.Version);
                 draft.Name = "Next draft";
                 var saved = await publisher.SaveDraftAsync(draft);
                 Assert.Equal("tenant-a", saved.TenantId);
+                Assert.Equal(6, saved.Version);
 
                 var retracted = await publisher.RetractAsync("definition");
                 Assert.NotNull(retracted);
                 Assert.Equal("own-v2", retracted.Id);
             }
 
-            var savedShared = await store.FindAsync(new WorkflowDefinitionFilter { Id = "shared-v1", TenantAgnostic = true });
+            var savedShared = await store.FindAsync(new WorkflowDefinitionFilter { Id = "shared-v5", TenantAgnostic = true });
             var savedOwn = await store.FindAsync(new WorkflowDefinitionFilter { Id = "own-v2", TenantAgnostic = true });
             Assert.NotNull(savedShared);
             Assert.NotNull(savedOwn);

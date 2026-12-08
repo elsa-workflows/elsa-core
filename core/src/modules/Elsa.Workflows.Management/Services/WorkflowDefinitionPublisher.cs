@@ -310,17 +310,11 @@ public class WorkflowDefinitionPublisher(
     /// <inheritdoc />
     public async Task<WorkflowDefinition?> GetDraftAsync(string definitionId, VersionOptions versionOptions, CancellationToken cancellationToken = default)
     {
-        var filter = new WorkflowDefinitionFilter
-        {
-            DefinitionId = definitionId,
-            VersionOptions = versionOptions
-        };
-        var order = new WorkflowDefinitionOrder<int>(x => x.Version, OrderDirection.Descending);
         var lastVersion = await workflowDefinitionStore.FindLastVersionAsync(new()
         {
             DefinitionId = definitionId
         }, cancellationToken);
-        var definition = await workflowDefinitionStore.FindAsync(filter, order, cancellationToken) ?? lastVersion;
+        var definition = await FindDraftSourceAsync(definitionId, versionOptions, lastVersion, cancellationToken);
 
         if (definition == null!)
             return null;
@@ -368,6 +362,11 @@ public class WorkflowDefinitionPublisher(
         }
 
         if (options.Value.IsReadOnlyMode || latestVersion.IsReadonly || latestVersion.IsSystem)
+            throw new WorkflowDefinitionEditConflictException();
+
+        // The draft has to belong to the row it replaces. A clone of a higher shared version must not
+        // become the next shared version while clearing this tenant's latest flag.
+        if (draft.TenantId.NormalizeTenantId() != latestVersion.TenantId.NormalizeTenantId())
             throw new WorkflowDefinitionEditConflictException();
 
         var expectedId = latestVersion.Id;
@@ -438,6 +437,31 @@ public class WorkflowDefinitionPublisher(
             !options.Value.IsReadOnlyMode && versions.Count == expected.Count && versions.All(version =>
                 !version.IsReadonly && !version.IsSystem && expected.TryGetValue(version.Id, out var value) &&
                 string.Equals(value, activitySerializer.Serialize(version), StringComparison.Ordinal));
+    }
+
+    private async Task<WorkflowDefinition?> FindDraftSourceAsync(string definitionId, VersionOptions versionOptions, WorkflowDefinition? lastVersion, CancellationToken cancellationToken)
+    {
+        if (versionOptions.IsLatest)
+        {
+            // Latest is per tenant. Ordering every latest row by version prefers a higher shared version
+            // over this tenant's own row. Use the shared row only when this tenant has no latest of its own.
+            // lastVersion stays the highest version number and is used only to allocate the next version.
+            var latestCandidates = await workflowDefinitionStore.FindManyAsync(new WorkflowDefinitionFilter
+            {
+                DefinitionId = definitionId,
+                VersionOptions = VersionOptions.Latest
+            }, cancellationToken);
+            return SelectPublicationVersion(latestCandidates)
+                ?? latestCandidates.OrderByDescending(version => version.Version).FirstOrDefault()
+                ?? lastVersion;
+        }
+
+        var order = new WorkflowDefinitionOrder<int>(x => x.Version, OrderDirection.Descending);
+        return await workflowDefinitionStore.FindAsync(new WorkflowDefinitionFilter
+        {
+            DefinitionId = definitionId,
+            VersionOptions = versionOptions
+        }, order, cancellationToken) ?? lastVersion;
     }
 
     private WorkflowDefinition? SelectPublicationVersion(IEnumerable<WorkflowDefinition> versions) =>
