@@ -171,6 +171,7 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         var versions = dbContext.WorkflowDefinitions.Where(version => version.DefinitionId == definition.DefinitionId &&
             (version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished)));
+        versions = versions.WherePublicationTenant(dbContext.TenantId.NormalizeTenantId(), SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition)));
         var current = await versions.AsTracking().ToListAsync(cancellationToken);
         if (current.Count == 0 || await versions.WhereTenantCanWrite(dbContext).CountAsync(cancellationToken) != current.Count)
             return false;

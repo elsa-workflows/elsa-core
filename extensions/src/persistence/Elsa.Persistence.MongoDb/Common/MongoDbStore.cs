@@ -565,5 +565,7 @@ public class MongoDbStore<TDocument>(IMongoCollection<TDocument> collection, ITe
         return filter & Builders<TDocument>.Filter.Where(x => (x as Entity)!.TenantId == tenantId);
     }
 
+    internal string AmbientTenantId => (tenantAccessor.Tenant?.Id).NormalizeTenantId();
+
     private string? GetTenantId() => tenantAccessor.Tenant?.Id.EmptyToNull();
 }
