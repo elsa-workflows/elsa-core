@@ -8,9 +8,17 @@ public class ToolVersionTests
     [InlineData("3.11.2", "3.11")]
     [InlineData("3.11.2+abc123", "3.11")]
     [InlineData("3.11.0-preview.4+abc123", "3.11")]
+    [InlineData("3.12.0-rc.1+abc", "3.12")]
+    [InlineData("3.12.1.4", "3.12")]
     public void Display_version_uses_the_stamped_build_version(string informationalVersion, string expected)
     {
-        Assert.Equal(expected, ToolVersion.GetDisplayVersion(informationalVersion));
+        // Arrange: informationalVersion is the input; expected is major.minor of the stamped version.
+
+        // Act
+        var displayVersion = ToolVersion.GetDisplayVersion(informationalVersion);
+
+        // Assert
+        Assert.Equal(expected, displayVersion);
     }
 
     [Theory]
@@ -21,12 +29,25 @@ public class ToolVersionTests
     [InlineData("not-a-version")]
     public void Display_version_falls_back_to_the_known_version_when_not_stamped(string? informationalVersion)
     {
-        Assert.Equal("3.10", ToolVersion.GetDisplayVersion(informationalVersion));
+        // Arrange: these informational versions are not a stamped Elsa release version.
+
+        // Act
+        var displayVersion = ToolVersion.GetDisplayVersion(informationalVersion);
+
+        // Assert
+        Assert.Equal("3.10", displayVersion);
     }
 
     [Fact]
     public void Persisted_tool_version_is_unchanged()
     {
-        Assert.Equal(new Version(3, 10, 0, 0), ToolVersion.Version);
+        // Arrange
+        var expected = new Version(3, 10, 0, 0);
+
+        // Act
+        var persistedVersion = ToolVersion.Version;
+
+        // Assert
+        Assert.Equal(expected, persistedVersion);
     }
 }

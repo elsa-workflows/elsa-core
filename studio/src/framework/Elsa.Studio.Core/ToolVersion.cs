@@ -28,7 +28,8 @@ public static class ToolVersion
 
     internal static string GetDisplayVersion(string? informationalVersion)
     {
-        // "3.11.2+abc123" or "3.11.0-preview.4+abc123" -> "3.11.2" / "3.11.0".
+        // Drop the "+" build metadata and any "-" prerelease suffix (e.g. -preview, -rc):
+        // "3.11.2+abc123" or "3.11.0-rc.1+abc123" -> "3.11.2" / "3.11.0".
         var numericVersion = (informationalVersion ?? "").Split('+')[0].Split('-')[0];
 
         // Builds that don't stamp a version keep the SDK default "1.0.0"; show the known version instead.
