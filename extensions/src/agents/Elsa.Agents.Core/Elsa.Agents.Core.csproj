@@ -18,6 +18,7 @@
         <PackageReference Include="Microsoft.SemanticKernel.Connectors.InMemory"/>
         <PackageReference Include="System.Linq.Async"/>
         <PackageReference Include="System.Memory.Data"/>
+        <PackageReference Include="System.Text.Json" VersionOverride="10.0.16" />
     </ItemGroup>
 
     <ItemGroup Label="Elsa" Condition="'$(UseProjectReferences)' == 'true'">
