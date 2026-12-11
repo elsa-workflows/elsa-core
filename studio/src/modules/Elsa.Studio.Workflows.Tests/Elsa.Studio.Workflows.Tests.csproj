@@ -37,6 +37,9 @@
         <None Include="..\..\hosts\Elsa.Studio.Host.HostedWasm\Pages\_Host.cshtml"
               Link="HostAssets\HostedWasmHost.cshtml"
               CopyToOutputDirectory="PreserveNewest" />
+        <None Include="..\..\hosts\Elsa.ServerAndStudio.Web\Pages\_Host.cshtml"
+              Link="HostAssets\ServerAndStudioHost.cshtml"
+              CopyToOutputDirectory="PreserveNewest" />
         <None Include="..\Elsa.Studio.Workflows\DiagramDesigners\StateMachines\StateMachineDesignerWrapper.razor"
               Link="DesignerAssets\StateMachineDesignerWrapper.razor"
               CopyToOutputDirectory="PreserveNewest" />
