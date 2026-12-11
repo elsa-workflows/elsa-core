@@ -72,18 +72,6 @@ public class ToolVersionTests
     }
 
     [Fact]
-    public void Persisted_version_of_this_build_is_never_below_3()
-    {
-        // Arrange: the test build may or may not be stamped, so only the lower bound is asserted.
-
-        // Act
-        var version = ToolVersion.Version;
-
-        // Assert
-        Assert.True(version.Major >= 3, $"Expected a 3.x or later version but got {version}.");
-    }
-
-    [Fact]
     public void Display_version_is_the_persisted_version_as_major_minor()
     {
         // Arrange

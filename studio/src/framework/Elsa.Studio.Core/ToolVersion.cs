@@ -7,9 +7,6 @@ namespace Elsa.Studio;
 /// </summary>
 public static class ToolVersion
 {
-    // Used by builds that don't stamp a version. Declared before Version, which depends on it during static initialization.
-    private static readonly Version FallbackVersion = new(3, 10, 0, 0);
-
     /// <summary>
     /// The version of the tool, recorded on workflow definitions saved by Studio. When the build stamped a
     /// release version into this assembly (via <c>-p:Version</c>), that version is used; otherwise 3.10.0.0.
@@ -32,7 +29,7 @@ public static class ToolVersion
 
         // Builds that don't stamp a version keep the SDK default "1.0.0"; use the known version instead.
         if (!Version.TryParse(numericVersion, out var stampedVersion) || stampedVersion.Major < 3)
-            return FallbackVersion;
+            return new Version(3, 10, 0, 0);
 
         return stampedVersion;
     }
