@@ -363,6 +363,24 @@ jobs:
             exit 1
           fi
           grep -F -q '_content/Elsa.Studio.Workflows.Designer/designer.css' /tmp/combined-root.html
+          if ! grep -F -q 'href="Elsa.ServerAndStudio.Web.styles.css"' /tmp/combined-root.html; then
+            echo 'GET / must link the host CSS isolation bundle Elsa.ServerAndStudio.Web.styles.css.' >&2
+            exit 1
+          fi
+          # A missing bundle falls through to the Studio host page (HTML, 200), so check the status, content type and body.
+          styles_status="$(curl -sS -o /tmp/combined-styles.css -w '%{http_code} %{content_type}' "http://127.0.0.1:18080/Elsa.ServerAndStudio.Web.styles.css")"
+          case "$styles_status" in
+            "200 text/css"*) ;;
+            *)
+              echo "GET /Elsa.ServerAndStudio.Web.styles.css must return 200 with a text/css content type, got: $styles_status" >&2
+              exit 1
+              ;;
+          esac
+          if [ ! -s /tmp/combined-styles.css ]; then
+            echo 'GET /Elsa.ServerAndStudio.Web.styles.css returned an empty body.' >&2
+            exit 1
+          fi
+          echo 'The combined image links and serves Elsa.ServerAndStudio.Web.styles.css.'
           login_ok=0
           for _ in $(seq 1 30); do
             if curl -fsS -X POST "http://127.0.0.1:18080/elsa/api/identity/login" \
