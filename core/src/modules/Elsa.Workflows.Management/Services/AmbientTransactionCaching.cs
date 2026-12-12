@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
 using System.Transactions;
+using Elsa.Caching;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 
 namespace Elsa.Workflows.Management.Services;
 
@@ -9,7 +12,7 @@ namespace Elsa.Workflows.Management.Services;
 /// </summary>
 /// <remarks>
 /// After a definition write, reads in the same transaction can see uncommitted data and must bypass the cache.
-/// Invalidate again on commit because an outside reader may have cached the previous version in the meantime.
+/// Invalidate again on completion to remove stale reads on commit and racing draft reads on rollback.
 /// </remarks>
 internal static class AmbientTransactionCaching
 {
@@ -19,7 +22,30 @@ internal static class AmbientTransactionCaching
         WrittenTransactions.ContainsKey(transaction.TransactionInformation.LocalIdentifier);
 
     /// <summary>
-    /// Invalidates now and, inside an ambient transaction, again when it commits.
+    /// Allow shared hits, but keep misses local to the transaction. Even a read-only transaction
+    /// can see an older snapshot after a concurrent writer has committed and invalidated its entries.
+    /// </summary>
+    public static Func<ICacheEntry, Task<T>> ScopeFactory<T>(ICacheManager cache, Func<ICacheEntry, Task<T>> factory)
+    {
+        if (Transaction.Current is not { } transaction)
+            return factory;
+
+        return async sharedEntry =>
+        {
+            sharedEntry.AddExpirationToken(new CancellationChangeToken(new CancellationToken(canceled: true)));
+            var key = (transaction.TransactionInformation.LocalIdentifier, sharedEntry.Key);
+            return (await cache.FindOrCreateAsync(key, entry =>
+            {
+                var lifetime = new CancellationTokenSource();
+                entry.AddExpirationToken(new CancellationChangeToken(lifetime.Token));
+                transaction.TransactionCompleted += (_, _) => lifetime.Cancel();
+                return factory(entry);
+            }))!;
+        };
+    }
+
+    /// <summary>
+    /// Invalidates now and, inside an ambient transaction, again when it completes.
     /// </summary>
     /// <remarks>
     /// The completion callback is registered first, so the write is still invalidated after the commit when the
@@ -31,11 +57,10 @@ internal static class AmbientTransactionCaching
         {
             var id = transaction.TransactionInformation.LocalIdentifier;
             WrittenTransactions.TryAdd(id, 0);
-            transaction.TransactionCompleted += (sender, args) =>
+            transaction.TransactionCompleted += (_, _) =>
             {
                 WrittenTransactions.TryRemove(id, out _);
-                if (args.Transaction?.TransactionInformation.Status == TransactionStatus.Committed)
-                    InvalidateAfterCompletion(invalidate, logger);
+                InvalidateAfterCompletion(invalidate, logger);
             };
         }
 

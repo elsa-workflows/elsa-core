@@ -239,13 +239,13 @@ public class CachingWorkflowDefinitionStore(
         var tenantId = tenantAccessor.TenantId;
         var tenantIdPrefix = !string.IsNullOrEmpty(tenantId) ? $"{tenantId}:" : string.Empty;
         var internalKey = $"{tenantIdPrefix}{typeof(T).Name}:{key}";
-        return await cacheManager.FindOrCreateAsync(internalKey, async entry =>
+        return await cacheManager.FindOrCreateAsync(internalKey, AmbientTransactionCaching.ScopeFactory<T>(cacheManager, async entry =>
         {
             entry.AddExpirationToken(cacheManager.GetToken(CacheInvalidationTokenKey));
             entry.AddExpirationToken(cacheManager.GetToken(GetTenantReconciliationTokenKey(tenantId)));
             entry.SetSlidingExpiration(cacheManager.CachingOptions.Value.CacheDuration);
             return await factory();
-        });
+        }));
     }
 
 }

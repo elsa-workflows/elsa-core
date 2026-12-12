@@ -57,6 +57,65 @@ public class WorkflowDefinitionCacheAmbientTransactionTests
     }
 
     [Fact]
+    public async Task Store_ReadOnlyTransaction_ReusesSharedEntry()
+    {
+        var inner = CreateInnerStore();
+        var store = CreateStore(inner);
+        await store.FindAsync(Filter);
+
+        using var scope = Ambient();
+        await store.FindAsync(Filter);
+        await inner.Received(1).FindAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
+        scope.Complete();
+    }
+
+    [Fact]
+    public async Task RepeatableRead_AfterConcurrentCommit_DoesNotRepopulateSharedCachesFromSnapshot()
+    {
+        var store = CreateStore();
+        var service = CreateDefinitionService(out var cacheManager);
+        var options = new TransactionOptions { IsolationLevel = IsolationLevel.RepeatableRead };
+        using (var reader = new TransactionScope(TransactionScopeOption.RequiresNew, options, TransactionScopeAsyncFlowOption.Enabled))
+        {
+            Assert.Equal("v1", (await store.FindAsync(Filter))!.Id);
+            Assert.Equal("v1", (await service.FindWorkflowDefinitionAsync(DefinitionId, VersionOptions.Latest))!.Id);
+
+            using (var writer = new TransactionScope(TransactionScopeOption.RequiresNew, TransactionScopeAsyncFlowOption.Enabled))
+            {
+                await store.SaveAsync(Version("v2"));
+                await cacheManager.EvictWorkflowDefinitionAsync(DefinitionId);
+                writer.Complete();
+            }
+
+            // The reader's snapshot still exposes v1 after the independent writer commits.
+            Assert.Equal("v1", (await store.FindAsync(Filter))!.Id);
+            Assert.Equal("v1", (await service.FindWorkflowDefinitionAsync(DefinitionId, VersionOptions.Latest))!.Id);
+            reader.Complete();
+        }
+
+        _visible = Version("v2");
+        Assert.Equal("v2", (await store.FindAsync(Filter))!.Id);
+        Assert.Equal("v2", (await service.FindWorkflowDefinitionAsync(DefinitionId, VersionOptions.Latest))!.Id);
+    }
+
+    [Fact]
+    public async Task Store_ReadStartedBeforeWrite_DoesNotExposeDraftAfterRollback()
+    {
+        var cache = new TestCacheManager(_cache);
+        var store = new CachingWorkflowDefinitionStore(CreateInnerStore(), cache, _hasher, _tenantAccessor);
+        using (Ambient())
+        {
+            // Interleave the write between the bypass check and acquisition of the cache token.
+            cache.BeforeLookup = async () => await store.SaveAsync(Version("draft"));
+            _visible = Version("draft");
+            Assert.Equal("draft", (await store.FindAsync(Filter))!.Id);
+        }
+
+        _visible = Version("v1");
+        Assert.Equal("v1", (await store.FindAsync(Filter))!.Id);
+    }
+
+    [Fact]
     public async Task Store_ReadInsideAmbientTransaction_IsNotServedAfterRollback()
     {
         var inner = CreateInnerStore();
@@ -77,7 +136,7 @@ public class WorkflowDefinitionCacheAmbientTransactionTests
 
         _visible = Version("v1");
         Assert.Equal("v1", (await store.FindAsync(Filter))!.Id);
-        await inner.Received(2).FindAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
+        await inner.Received(3).FindAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -110,7 +169,7 @@ public class WorkflowDefinitionCacheAmbientTransactionTests
     public async Task Store_FailedImmediateInvalidation_IsRepeatedAfterCommit()
     {
         var inner = CreateInnerStore();
-        var cache = new FailingCacheManager(_cache) { FailuresLeft = 1 };
+        var cache = new TestCacheManager(_cache) { FailuresLeft = 1 };
         var store = new CachingWorkflowDefinitionStore(inner, cache, _hasher, _tenantAccessor);
         await store.FindAsync(Filter);
 
@@ -131,7 +190,7 @@ public class WorkflowDefinitionCacheAmbientTransactionTests
     [Fact]
     public async Task DefinitionService_FailedImmediateEviction_IsRepeatedAfterCommit()
     {
-        var cache = new FailingCacheManager(_cache);
+        var cache = new TestCacheManager(_cache);
         var cacheManager = new WorkflowDefinitionCacheManager(cache, _hasher, _tenantAccessor);
         var service = CreateDefinitionService(cacheManager);
         await service.FindWorkflowDefinitionAsync(DefinitionId, VersionOptions.Latest);
@@ -151,7 +210,7 @@ public class WorkflowDefinitionCacheAmbientTransactionTests
     public async Task DependencyInjection_UsesTheConstructorsThatTakeALogger()
     {
         var logs = new CapturingLoggerProvider();
-        var cache = new FailingCacheManager(_cache);
+        var cache = new TestCacheManager(_cache);
         await using var services = new ServiceCollection()
             .AddLogging(logging => logging.AddProvider(logs))
             .AddSingleton<ICacheManager>(cache)
@@ -244,12 +303,23 @@ public class WorkflowDefinitionCacheAmbientTransactionTests
         return new(decorated, cacheManager, Substitute.For<IWorkflowDefinitionStore>(), Substitute.For<IMaterializerRegistry>());
     }
 
-    private sealed class FailingCacheManager(ICacheManager inner) : ICacheManager
+    private sealed class TestCacheManager(ICacheManager inner) : ICacheManager
     {
+        public Func<Task>? BeforeLookup { get; set; }
         public int FailuresLeft { get; set; }
         public IOptions<CachingOptions> CachingOptions => inner.CachingOptions;
         public IChangeToken GetToken(string key) => inner.GetToken(key);
-        public Task<TItem?> FindOrCreateAsync<TItem>(object key, Func<ICacheEntry, Task<TItem>> factory) => inner.FindOrCreateAsync(key, factory);
+        public async Task<TItem?> FindOrCreateAsync<TItem>(object key, Func<ICacheEntry, Task<TItem>> factory)
+        {
+            if (BeforeLookup is { } beforeLookup)
+            {
+                BeforeLookup = null;
+                await beforeLookup();
+            }
+
+            return await inner.FindOrCreateAsync(key, factory);
+        }
+
         public Task<TItem> GetOrCreateAsync<TItem>(object key, Func<ICacheEntry, Task<TItem>> factory) => inner.GetOrCreateAsync(key, factory);
 
         public ValueTask TriggerTokenAsync(string key, CancellationToken cancellationToken = default)
