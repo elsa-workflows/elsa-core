@@ -65,13 +65,19 @@ public class DefaultActivityInvokerMiddleware(ActivityMiddlewareDelegate next, I
         context.TransitionTo(ActivityStatus.Running);
 
         // Execute activity.
-        await ExecuteActivityAsync(context);
+        try
+        {
+            await ExecuteActivityAsync(context);
+        }
+        finally
+        {
+            // Reset execute delegate, also when the activity throws: an ancestor can claim the fault (see FaultSignal) and
+            // the workflow keeps running, so the next scheduled activity must not run this activity's resume callback.
+            workflowExecutionContext.ExecuteDelegate = null;
+        }
 
         var currentActivityStatus = context.Status;
         var activityDidComplete = previousActivityStatus != ActivityStatus.Completed && currentActivityStatus == ActivityStatus.Completed;
-
-        // Reset execute delegate.
-        workflowExecutionContext.ExecuteDelegate = null;
 
         // If a bookmark was used to resume, burn it if not burnt already by the activity.
         var resumedBookmark = workflowExecutionContext.ResumedBookmarkContext?.Bookmark;
