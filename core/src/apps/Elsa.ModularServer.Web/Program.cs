@@ -5,8 +5,6 @@ using CShells.DependencyInjection;
 using Elsa.Dashboard.Api.ShellFeatures;
 using Elsa.Diagnostics.ConsoleLogs.Dashboard.ShellFeatures;
 using Elsa.Diagnostics.StructuredLogs.Dashboard.ShellFeatures;
-using Elsa.ExternalAuthentication.OpenIdConnect.ShellFeatures;
-using Elsa.ExternalAuthentication.Secrets.ShellFeatures;
 using Elsa.UserTasks.Persistence.EFCore.Sqlite.ShellFeatures;
 using Elsa.UserTasks.ShellFeatures;
 using Elsa.ModularServer.Web;
@@ -87,8 +85,6 @@ builder.AddShells(shells => shells
             typeof(WorkflowsFeature),
             typeof(DistributedRuntimeFeature),
             typeof(ElsaPlatformIntegrationFeature),
-            typeof(OpenIdConnectExternalAuthenticationFeature),
-            typeof(ElsaSecretsExternalAuthenticationFeature),
             typeof(DashboardApiFeature),
             typeof(WorkflowRuntimeDashboardFeature),
             typeof(ConsoleLogsDashboardFeature),
