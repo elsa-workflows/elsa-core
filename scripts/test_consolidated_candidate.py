@@ -56,7 +56,8 @@ def packages(count=3, version="3.10.1"):
 
 
 class Stable311PinTests(unittest.TestCase):
-    def test_pin_binds_tooling_branch_and_inventory(self):
+    @staticmethod
+    def pin_entry():
         entry = {
             **dataclasses.asdict(PIN),
             "ancestry_branch": "release/3.11.0",
@@ -64,6 +65,10 @@ class Stable311PinTests(unittest.TestCase):
             "feedz_count": 251, "nuget_count": 251, "exclude_ids": [],
         }
         entry.pop("version")
+        return entry
+
+    def test_pin_binds_tooling_branch_and_inventory(self):
+        entry = self.pin_entry()
         pin = verify.validate_pin_entry("3.11.0", entry)
         run = {**good_run(), "head_sha": pin.tooling_sha, "head_branch": "main",
                "path": ".github/workflows/prepare-consolidated-release-candidate.yml"}
@@ -79,6 +84,28 @@ class Stable311PinTests(unittest.TestCase):
         for change in ({"head_sha": "e" * 40}, {"head_branch": "release/3.11.0"}, {"path": good_run()["path"]}):
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 verify.check_run(pin, {**run, **change})
+
+    def test_pin_allows_the_nuget_only_exclusion(self):
+        entry = {**self.pin_entry(), "nuget_count": 250, "exclude_ids": ["Elsa.Platform.Integration"]}
+        pin = verify.validate_pin_entry("3.11.0", entry)
+        self.assertEqual((251, 250, ("Elsa.Platform.Integration",)), (pin.feedz_count, pin.nuget_count, pin.exclude_ids))
+        self.assertEqual("exclude_ids=Elsa.Platform.Integration\nexpected_count=250\n", verify.pin_output(pin, "nuget"))
+        self.assertEqual("exclude_ids=\nexpected_count=251\n", verify.pin_output(pin, "feedz"))
+
+    def test_pin_rejects_any_other_exclusion_or_count(self):
+        from validate_packages_id_set import expected_ids_file, load_expected_ids
+        other = next(item for item in load_expected_ids(expected_ids_file("3.11.0")) if item != "Elsa.Platform.Integration")
+        for change in (
+            {"nuget_count": 250, "exclude_ids": [other]},
+            {"nuget_count": 250, "exclude_ids": ["Not.In.Inventory"]},
+            {"nuget_count": 249, "exclude_ids": ["Elsa.Platform.Integration", other]},
+            {"nuget_count": 251, "exclude_ids": ["Elsa.Platform.Integration"]},
+            {"nuget_count": 249, "exclude_ids": ["Elsa.Platform.Integration"]},
+            {"feedz_count": 250, "nuget_count": 249, "exclude_ids": ["Elsa.Platform.Integration"]},
+            {"feedz_count": 250, "nuget_count": 250, "exclude_ids": []},
+        ):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                verify.validate_pin_entry("3.11.0", {**self.pin_entry(), **change})
 
 
 class RunAndArtifactTests(unittest.TestCase):

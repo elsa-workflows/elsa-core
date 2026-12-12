@@ -106,7 +106,7 @@ public class CooperativeDrainCancellationTests(ITestOutputHelper testOutputHelpe
         await host.StopAsync();
 
         // Assert: if the command sender stopped first, its stopping token would cancel the run as a caller-token cancel,
-        // and the instance would end Finished/Cancelled with an incident instead.
+        // and the last committed state would remain instead of this drain-interrupted persistence.
         Assert.True(_gate.Stopped.Task.IsCompleted);
         using var scope = host.Services.CreateScope();
         var instance = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindAsync(new WorkflowInstanceFilter { Id = client.WorkflowInstanceId });
@@ -114,8 +114,8 @@ public class CooperativeDrainCancellationTests(ITestOutputHelper testOutputHelpe
         Assert.Empty(instance.WorkflowState.Incidents);
     }
 
-    [Fact(DisplayName = "Cancelling the caller's token during an activity that honours it still persists Finished/Cancelled with an incident")]
-    public async Task CallerTokenCancelPersistsFinishedCancelledWithIncident()
+    [Fact(DisplayName = "Cancelling the caller's token during an activity that honours it leaves the last committed state")]
+    public async Task CallerTokenCancelLeavesLastCommittedState()
     {
         // Arrange
         await StartAsync();
@@ -125,15 +125,34 @@ public class CooperativeDrainCancellationTests(ITestOutputHelper testOutputHelpe
         var run = Task.Run(() => client.RunInstanceAsync(RunWorkflowInstanceRequest.Empty, callerCancellation.Token));
         await _gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+        var checkpoint = await FindAsync(client.WorkflowInstanceId);
+        Assert.NotNull(checkpoint);
+        Assert.Equal(WorkflowStatus.Running, checkpoint.Status);
+        Assert.NotEqual(WorkflowSubStatus.Suspended, checkpoint.SubStatus);
+        var checkpointBookmarkIds = checkpoint.WorkflowState.Bookmarks.Select(x => x.Id).ToList();
+
         // Act
         await callerCancellation.CancelAsync();
         await _gate.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        // The runner may surface cancellation when the final commit is refused, or it may complete
+        // if a host layer swallows that exception. Either way the persisted checkpoint must remain.
+        try
+        {
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (OperationCanceledException)
+        {
+        }
 
-        // Assert
-        var cancelled = await FindAsync(client.WorkflowInstanceId);
-        Assert.Equal((WorkflowStatus.Finished, WorkflowSubStatus.Cancelled), (cancelled!.Status, cancelled.SubStatus));
-        Assert.NotEmpty(cancelled.WorkflowState.Incidents);
+        // Assert: the cancelled in-memory state is not committed, so the last committed state remains.
+        // The instance must not become Finished/Cancelled, and must not be Suspended with no bookmarks.
+        var afterCancel = await FindAsync(client.WorkflowInstanceId);
+        Assert.NotNull(afterCancel);
+        Assert.Equal((checkpoint.Status, checkpoint.SubStatus), (afterCancel.Status, afterCancel.SubStatus));
+        Assert.Equal(checkpointBookmarkIds, afterCancel.WorkflowState.Bookmarks.Select(x => x.Id).ToList());
+        Assert.NotEqual((WorkflowStatus.Finished, WorkflowSubStatus.Cancelled), (afterCancel.Status, afterCancel.SubStatus));
+        Assert.False(afterCancel.Status == WorkflowStatus.Running && afterCancel.SubStatus == WorkflowSubStatus.Suspended && afterCancel.WorkflowState.Bookmarks.Count == 0);
+        Assert.Equal(checkpoint.WorkflowState.Incidents.Count, afterCancel.WorkflowState.Incidents.Count);
     }
 
     [Fact(DisplayName = "A user cancel still persists Finished/Cancelled")]

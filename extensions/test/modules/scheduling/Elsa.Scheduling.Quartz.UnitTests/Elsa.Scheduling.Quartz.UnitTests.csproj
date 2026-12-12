@@ -1,11 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+    <PropertyGroup>
+        <!-- net9.0 covers the MySQL provider, which ships net9.0 only until Pomelo has an EF Core 10 build. -->
+        <!-- Clear the single net10.0 TargetFramework from extensions/test/modules/Directory.Build.props, or TargetFrameworks is ignored. -->
+        <TargetFramework />
+        <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
+    </PropertyGroup>
+
     <ItemGroup>
       <ProjectReference Include="../../../../src/scheduling/Elsa.Scheduling.Quartz/Elsa.Scheduling.Quartz.csproj" />
-      <ProjectReference Include="../../../../src/scheduling/Elsa.Scheduling.Quartz.EFCore.MySql/Elsa.Scheduling.Quartz.EFCore.MySql.csproj" />
       <ProjectReference Include="../../../../src/scheduling/Elsa.Scheduling.Quartz.EFCore.PostgreSql/Elsa.Scheduling.Quartz.EFCore.PostgreSql.csproj" />
       <ProjectReference Include="../../../../src/scheduling/Elsa.Scheduling.Quartz.EFCore.SqlServer/Elsa.Scheduling.Quartz.EFCore.SqlServer.csproj" />
       <ProjectReference Include="../../../../src/scheduling/Elsa.Scheduling.Quartz.EFCore.Sqlite/Elsa.Scheduling.Quartz.EFCore.Sqlite.csproj" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(TargetFramework)' == 'net9.0'">
+      <ProjectReference Include="../../../../src/scheduling/Elsa.Scheduling.Quartz.EFCore.MySql/Elsa.Scheduling.Quartz.EFCore.MySql.csproj" />
     </ItemGroup>
 
 </Project>

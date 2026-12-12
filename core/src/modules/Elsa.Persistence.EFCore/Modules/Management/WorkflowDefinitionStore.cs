@@ -16,6 +16,7 @@ using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
 using JetBrains.Annotations;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Open.Linq.AsyncExtensions;
@@ -155,11 +156,13 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
     }
 
     /// <inheritdoc />
+    /// <remarks>In a joined ambient transaction, a write failure aborts the transaction and propagates the exception.</remarks>
     public Task<bool> TryPublishAsync(WorkflowDefinition definition, Func<IReadOnlyCollection<WorkflowDefinition>, bool> matchesExpected,
         CancellationToken cancellationToken = default) =>
         TryWriteLatestAsync(definition, matchesExpected, promoteDraft: false, cancellationToken);
 
     /// <inheritdoc />
+    /// <remarks>In a joined ambient transaction, a write failure aborts the transaction and propagates the exception.</remarks>
     public Task<bool> TryPromoteExistingDraftAsync(WorkflowDefinition definition, Func<IReadOnlyCollection<WorkflowDefinition>, bool> matchesExpected,
         CancellationToken cancellationToken = default) =>
         TryWriteLatestAsync(definition, matchesExpected, promoteDraft: true, cancellationToken);
@@ -242,6 +245,7 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
     public bool SupportsDeletion(WorkflowDefinitionDeletionPlan plan) => true;
 
     /// <inheritdoc />
+    /// <remarks>In a joined ambient transaction, a write failure aborts the transaction and propagates the exception.</remarks>
     public async Task<bool> TryDeleteAsync(WorkflowDefinitionDeletionPlan plan, CancellationToken cancellationToken = default)
     {
         await using var dbContext = await store.CreateDbContextAsync(cancellationToken);
@@ -323,7 +327,7 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
             try
             {
                 var unmarked = await dbContext.WorkflowDefinitions.WhereTenantCanWrite(dbContext)
-                    .Where(MatchesLoadedSnapshot(expected, expectedData))
+                    .Where(MatchesLoadedSnapshot(dbContext, expected, expectedData))
                     .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.IsLatest, false), cancellationToken);
 
                 if (unmarked == 0)
@@ -346,7 +350,7 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         }
 
         var updated = await dbContext.WorkflowDefinitions.WhereTenantCanWrite(dbContext)
-            .Where(MatchesLoadedSnapshot(expected, expectedData))
+            .Where(MatchesLoadedSnapshot(dbContext, expected, expectedData))
             .ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(x => x.Name, next.Name)
@@ -428,11 +432,32 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
     /// <summary>
     /// Compares the stored graph, metadata and access flags before applying a draft mutation.
     /// </summary>
-    private static Expression<Func<WorkflowDefinition, bool>> MatchesLoadedSnapshot(WorkflowDefinition expected, string? expectedData) =>
+    private static Expression<Func<WorkflowDefinition, bool>> MatchesLoadedSnapshot(DbContext dbContext, WorkflowDefinition expected, string? expectedData)
+    {
+        var matchesColumns = MatchesLoadedColumns(expected, expectedData);
+        var matchesGraph = MatchesLoadedGraph(dbContext, expected.StringData);
+        var row = matchesColumns.Parameters[0];
+        var graph = ReplacingExpressionVisitor.Replace(matchesGraph.Parameters[0], row, matchesGraph.Body);
+        return Expression.Lambda<Func<WorkflowDefinition, bool>>(Expression.AndAlso(matchesColumns.Body, graph), row);
+    }
+
+    /// <summary>
+    /// Compares the stored graph exactly. Where the provider stores it in a native JSON column, this goes through
+    /// <see cref="WorkflowDefinitionDbFunctions.JsonTextEquals"/>, which compares the database's own serialization of
+    /// both sides. A null graph is compared with <c>IS NULL</c>.
+    /// </summary>
+    private static Expression<Func<WorkflowDefinition, bool>> MatchesLoadedGraph(DbContext dbContext, string? expectedStringData)
+    {
+        if (expectedStringData == null || dbContext.Model.FindDbFunction(WorkflowDefinitionDbFunctions.JsonTextEqualsMethod) == null)
+            return x => x.StringData == expectedStringData;
+
+        return x => WorkflowDefinitionDbFunctions.JsonTextEquals(x.StringData, expectedStringData);
+    }
+
+    private static Expression<Func<WorkflowDefinition, bool>> MatchesLoadedColumns(WorkflowDefinition expected, string? expectedData) =>
         x => x.Id == expected.Id
              && x.Version == expected.Version
              && x.IsLatest
-             && x.StringData == expected.StringData
              && x.Name == expected.Name
              && x.Description == expected.Description
              && x.MaterializerName == expected.MaterializerName

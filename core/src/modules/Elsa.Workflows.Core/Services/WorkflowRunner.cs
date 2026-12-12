@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Activities;
@@ -24,9 +25,42 @@ public class WorkflowRunner(
     INotificationSender notificationSender,
     ILoggerStateGenerator<WorkflowExecutionContext> loggerStateGenerator,
     ICommitStateHandler commitStateHandler,
-    ILogger<WorkflowRunner> logger)
+    ILogger<WorkflowRunner> logger,
+    ITenantAccessor? tenantAccessor = null)
     : IWorkflowRunner
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="WorkflowRunner"/> class without a tenant accessor.
+    /// </summary>
+    /// <remarks>
+    /// Keeps the original ten-parameter constructor for consumers compiled against an earlier assembly.
+    /// </remarks>
+    public WorkflowRunner(
+        IServiceProvider serviceProvider,
+        IWorkflowExecutionPipeline pipeline,
+        IWorkflowStateExtractor workflowStateExtractor,
+        IWorkflowBuilderFactory workflowBuilderFactory,
+        IWorkflowGraphBuilder workflowGraphBuilder,
+        IIdentityGenerator identityGenerator,
+        INotificationSender notificationSender,
+        ILoggerStateGenerator<WorkflowExecutionContext> loggerStateGenerator,
+        ICommitStateHandler commitStateHandler,
+        ILogger<WorkflowRunner> logger)
+        : this(
+            serviceProvider,
+            pipeline,
+            workflowStateExtractor,
+            workflowBuilderFactory,
+            workflowGraphBuilder,
+            identityGenerator,
+            notificationSender,
+            loggerStateGenerator,
+            commitStateHandler,
+            logger,
+            null)
+    {
+    }
+
     /// <inheritdoc />
     public async Task<RunWorkflowResult> RunAsync(IActivity activity, RunWorkflowOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -93,6 +127,8 @@ public class WorkflowRunner(
             null,
             triggerActivityId,
             cancellationToken);
+        // This overload always starts a new instance, which belongs to the tenant that creates it.
+        workflowExecutionContext.TenantId = tenantAccessor?.TenantId;
 
         // Schedule the first activity.
         workflowExecutionContext.ScheduleWorkflow(
@@ -141,6 +177,10 @@ public class WorkflowRunner(
             null,
             triggerActivityId,
             cancellationToken);
+        // A new instance belongs to the tenant that creates it; a resumed instance keeps the tenant stored with it.
+        workflowExecutionContext.TenantId = options?.RequireNewInstance == true
+            ? tenantAccessor?.TenantId
+            : options?.TenantId;
 
         var bookmarkId = options?.BookmarkId;
         var activityHandle = options?.ActivityHandle;

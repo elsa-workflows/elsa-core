@@ -1,6 +1,8 @@
 using CShells.Features;
 using CShells.Lifecycle;
+#if NET9_0
 using Elsa.Scheduling.Quartz.EFCore.MySql.ShellFeatures;
+#endif
 using Elsa.Scheduling.Quartz.EFCore.PostgreSql.ShellFeatures;
 using Elsa.Scheduling.Quartz.EFCore.SqlServer.ShellFeatures;
 using Elsa.Scheduling.Quartz.EFCore.Sqlite.ShellFeatures;
@@ -75,7 +77,9 @@ public class QuartzFeatureTests
 
     public static TheoryData<IShellFeature> QuartzStoreFeatures() => new()
     {
-        new QuartzMySqlFeature(),
+#if NET9_0
+        new QuartzMySqlFeature(), // MySQL provider ships net9.0 only
+#endif
         new QuartzPostgreSqlFeature(),
         new QuartzSqlServerFeature(),
         new QuartzSqliteFeature()

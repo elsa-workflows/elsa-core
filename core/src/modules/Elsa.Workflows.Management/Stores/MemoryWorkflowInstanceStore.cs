@@ -17,7 +17,6 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
 {
     private readonly MemoryStore<WorkflowInstance> _store;
     private readonly ITenantAccessor? _tenantAccessor;
-    private readonly object _sync = new();
 
     /// <summary>
     /// Constructor.
@@ -128,7 +127,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
     /// <inheritdoc />
     public ValueTask SaveAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
         {
             ApplyCurrentTenant(instance);
             _store.Save(Clone(instance), x => x.Id);
@@ -138,7 +137,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
 
     public ValueTask AddAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
         {
             ApplyCurrentTenant(instance);
             if (!_store.TryAdd(Clone(instance), GetId))
@@ -151,7 +150,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
 
     public ValueTask UpdateAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
             _store.Update(Clone(instance), GetId);
         return ValueTask.CompletedTask;
     }
@@ -159,7 +158,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
     /// <inheritdoc />
     public ValueTask SaveManyAsync(IEnumerable<WorkflowInstance> instances, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
         {
             var instanceList = instances.ToList();
             foreach (var instance in instanceList)
@@ -172,15 +171,18 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
     /// <inheritdoc />
     public ValueTask<long> DeleteAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
-        var query = filter.Apply(_store.List().AsQueryable().WhereVisibleToTenant(CurrentTenantId));
-        var count = _store.DeleteMany(query, x => x.Id);
-        return ValueTask.FromResult(count);
+        lock (_store.Sync)
+        {
+            var query = filter.Apply(_store.List().AsQueryable().WhereVisibleToTenant(CurrentTenantId));
+            var count = _store.DeleteMany(query, x => x.Id);
+            return ValueTask.FromResult(count);
+        }
     }
 
     /// <inheritdoc />
     public Task UpdateUpdatedTimestampAsync(string workflowInstanceId, DateTimeOffset value, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
         {
             var workflowInstance = _store.Find(x => x.Id == workflowInstanceId && TenantVisibility.IsVisible(x.TenantId, CurrentTenantId));
 
@@ -203,7 +205,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
         // Same lock as Save/Update so a runner's terminal persist cannot land between the
         // tenant/status check and the Interrupted mutations. Every condition is evaluated
         // once inside this lock — then mutate, with nothing after.
-        lock (_sync)
+        lock (_store.Sync)
         {
             var instance = _store.Find(x => x.Id == workflowInstanceId && TenantVisibility.IsVisible(x.TenantId, CurrentTenantId));
             if (instance is null || instance.Status == WorkflowStatus.Finished)
@@ -229,7 +231,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
             return ValueTask.FromResult(false);
 
         // Same lock as Save/Update so a runner's commit cannot land between the predicate and the column writes.
-        lock (_sync)
+        lock (_store.Sync)
         {
             var instance = _store.Find(x => x.Id == workflowInstanceId && TenantVisibility.IsVisible(x.TenantId, CurrentTenantId));
             if (instance is null
