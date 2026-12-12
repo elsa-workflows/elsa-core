@@ -251,7 +251,7 @@ jobs:
           compression-level: 0
 
   consumers:
-    needs: retrieve
+    needs: [verify_source, retrieve]
     permissions:
       contents: read
       actions: none
@@ -277,6 +277,18 @@ jobs:
             8.0.x
             9.0.x
             10.0.300
+      # The candidate's frameworks come from the product props at the candidate commit, so check out just those
+      # files at that commit (it becomes HEAD, which the consumer step verifies before reading them).
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.verify_source.outputs.verified-revision }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: |
+            core/src/Directory.Build.props
+            extensions/src/Directory.Build.props
+            studio/src/Directory.Build.props
+          sparse-checkout-cone-mode: false
       - name: Verify the envelope and original archive before clean consumers
         env:
           VERSION: ${{ inputs.version }}
@@ -293,7 +305,7 @@ jobs:
             --archive "$RUNNER_TEMP/candidate-input/candidate.zip" \
             --metadata "$RUNNER_TEMP/candidate-input/artifact.json" \
             --envelope "$RUNNER_TEMP/candidate-input/envelope.json" \
-            --source "$SOURCE_SHA" --run-sha "$RUN_SHA" --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --source "$SOURCE_SHA" --source-root source --run-sha "$RUN_SHA" --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/verified-candidate"
       - name: Retain representative consumer evidence separately
         if: always()

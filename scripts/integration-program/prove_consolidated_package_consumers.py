@@ -18,8 +18,8 @@ import zipfile
 from typing import Any
 from xml.etree import ElementTree
 
+from source_frameworks import manifest_frameworks
 
-FRAMEWORKS = ("net8.0", "net9.0", "net10.0")
 NUGET_ORG = "https://api.nuget.org/v3/index.json"
 REQUIRED_PACKAGES = (
     "Elsa",
@@ -218,6 +218,9 @@ def verify_external_cache_source(
 def _validated_manifest(
     manifest: dict[str, Any],
     required_packages: tuple[str, ...] = REQUIRED_PACKAGES,
+    *,
+    source_root: Path | None = None,
+    pinned_frameworks: tuple[str, ...] | None = None,
 ) -> tuple[str, str, dict[str, dict[str, Any]], dict[str, str], set[str]]:
     version = manifest.get("version")
     source_commit = manifest.get("source_commit")
@@ -281,14 +284,15 @@ def _validated_manifest(
     if excluded_ids & set(package_by_id):
         raise ValueError("A manifest package cannot also be declared excluded")
 
+    frameworks = manifest_frameworks(manifest, source_root, pinned_frameworks)
     for package_id in required_packages:
         package = package_by_id[package_id.casefold()]
-        if not set(FRAMEWORKS).issubset(package["frameworks"]):
-            raise ValueError(f"Required representative package {package_id} does not support all {FRAMEWORKS}")
+        if not set(frameworks).issubset(package["frameworks"]):
+            raise ValueError(f"Required representative package {package_id} does not support all {frameworks}")
     return version, source_commit, package_by_id, external_exceptions, excluded_ids
 
 
-def _create_project(path: Path, version: str) -> None:
+def _create_project(path: Path, version: str, frameworks: tuple[str, ...]) -> None:
     package_references = "\n".join(
         f'    <PackageReference Include="{package_id}" Version="{version}" />'
         for package_id in REQUIRED_PACKAGES
@@ -296,7 +300,7 @@ def _create_project(path: Path, version: str) -> None:
     project = f"""<Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFrameworks>{';'.join(FRAMEWORKS)}</TargetFrameworks>
+    <TargetFrameworks>{';'.join(frameworks)}</TargetFrameworks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
@@ -474,11 +478,13 @@ def verify_loaded_assemblies(result: dict, assets: dict, framework: str, root: P
     return records
 
 
-def prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str, Any]:
+def prove(artifacts: Path, manifest: dict[str, Any], output: Path, *, source_root: Path) -> dict[str, Any]:
     """Restore and execute a clean PackageReference-only consumer without publishing."""
     if os.name != "posix":
         raise RuntimeError("Consumer process-group cleanup requires POSIX (macOS or Linux)")
-    version, source_commit, package_by_id, external_exceptions, excluded_package_ids = _validated_manifest(manifest)
+    version, source_commit, package_by_id, external_exceptions, excluded_package_ids = _validated_manifest(
+        manifest, source_root=source_root)
+    frameworks = manifest_frameworks(manifest, source_root)
     artifacts = artifacts.resolve(strict=True)
     if not artifacts.is_dir():
         raise ValueError(f"Artifacts path is not a directory: {artifacts}")
@@ -510,7 +516,7 @@ def prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str, 
             sdk = max(sdks, key=lambda value: tuple(int(part) for part in value.split(".")))
         isolation = prepare_isolation(root, sdk)
         project = root / "ConsolidatedPackageConsumer.csproj"
-        _create_project(project, version)
+        _create_project(project, version, frameworks)
         shutil.copy2(FIXTURE / "Program.cs", root / "Program.cs")
         shutil.copy2(FIXTURE / "HttpProbe.cs", root / "HttpProbe.cs")
 
@@ -553,7 +559,7 @@ def prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str, 
         verify_restore_isolation(assets, root, packages_root, artifacts)
         restored = validate_project_assets(
             assets,
-            FRAMEWORKS,
+            frameworks,
             set(package_ids),
             version,
             set(external_exceptions),
@@ -588,7 +594,7 @@ def prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str, 
         ))
 
         framework_receipts: list[dict[str, Any]] = []
-        for framework in FRAMEWORKS:
+        for framework in frameworks:
             run_command = [
                 "dotnet", "run", "--project", str(project), "--no-build", "--no-restore",
                 "--framework", framework, "--configuration", "Release",
@@ -664,11 +670,18 @@ def prove(artifacts: Path, manifest: dict[str, Any], output: Path) -> dict[str, 
         "evidence_files": [
             str((output / RESTORE_LOG).resolve()),
             str((output / BUILD_LOG).resolve()),
-            *(str((output / RUN_LOG.format(framework)).resolve()) for framework in FRAMEWORKS),
+            *(str((output / RUN_LOG.format(framework)).resolve()) for framework in frameworks),
         ],
     }
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     return receipt
+
+
+def require_source_head(root: Path, source_commit: str) -> None:
+    """The frameworks are read from --source-root, so it must be checked out at exactly the manifest's source commit."""
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=False)
+    if head.returncode != 0 or head.stdout.strip() != source_commit:
+        raise ValueError("Consumer source root HEAD is not the manifest source_commit")
 
 
 def main() -> None:
@@ -676,9 +689,13 @@ def main() -> None:
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--source-root", type=Path, required=True,
+                        help="Checkout that holds the manifest source_commit (its product props define the frameworks)")
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    receipt = prove(args.artifacts, manifest, args.output)
+    source_root = args.source_root.resolve(strict=True)
+    require_source_head(source_root, manifest["source_commit"])
+    receipt = prove(args.artifacts, manifest, args.output, source_root=source_root)
     print(json.dumps(receipt, indent=2))
 
 

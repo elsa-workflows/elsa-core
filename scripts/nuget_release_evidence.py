@@ -31,6 +31,10 @@ PRODUCER = f"{REPO}/.github/workflows/prepare-consolidated-release-candidate.yml
 CANDIDATE = "nuget-candidate-index.json"
 BUNDLE = "nuget-sboms.zip"
 INDEX = "nuget-release-index.json"
+SHORT_RETRY_DELAYS = (1, 4, 15)
+NUGET_INDEXING_SECONDS = 45 * 60
+NUGET_INDEXING_CAP_SECONDS = 60
+RETRYABLE_HTTP = {404, 429, 500, 502, 503, 504}
 
 
 def require(value, message):
@@ -42,18 +46,56 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def download(url):
-    for delay in (1, 4, 15, None):
+def nuget_nupkg(url):
+    return url.startswith(FEEDS["nuget"] + "/") and url.endswith(".nupkg")
+
+
+def retry_delays(url):
+    # nuget.org's flat container often lags 15-30 minutes after a successful push.
+    if not nuget_nupkg(url):
+        return SHORT_RETRY_DELAYS
+    delays = []
+    delay = 1
+    waited = 0
+    while waited < NUGET_INDEXING_SECONDS:
+        step = min(delay, NUGET_INDEXING_SECONDS - waited)
+        delays.append(step)
+        waited += step
+        delay = min(delay * 2, NUGET_INDEXING_CAP_SECONDS)
+    return tuple(delays)
+
+
+def download(url, *, sleep=time.sleep, clock=time.monotonic):
+    delays = retry_delays(url)
+    deadline = clock() + sum(delays) if nuget_nupkg(url) else None
+    last_error = None
+    for delay in (*delays, None):
+        remaining = None if deadline is None else deadline - clock()
+        if remaining is not None and remaining <= 0:
+            break
         try:
-            with urllib.request.urlopen(url, timeout=40) as response:
+            with urllib.request.urlopen(url, timeout=40 if remaining is None else min(40, remaining)) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
-            if delay is None or error.code not in {404, 429, 500, 502, 503, 504}:
+            last_error = error
+            if error.code not in RETRYABLE_HTTP:
                 raise
-        except (urllib.error.URLError, TimeoutError):
-            if delay is None:
-                raise
-        time.sleep(delay)
+        except (urllib.error.URLError, TimeoutError) as error:
+            last_error = error
+        if delay is None:
+            break
+        if deadline is not None:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                break
+            wait = min(delay, remaining)
+        else:
+            wait = delay
+        print(f"Retrying {url} in {wait:.0f}s", file=sys.stderr, flush=True)
+        sleep(wait)
+    if isinstance(last_error, urllib.error.HTTPError) and last_error.code not in RETRYABLE_HTTP:
+        raise last_error
+    raise TimeoutError(f"Timed out waiting for {url}") from last_error
 
 
 def payload(archive):

@@ -60,6 +60,8 @@ VERSION_KEY = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 PACKAGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# The only package a 3.11.x pin may hold back, and only from nuget.org. Feedz always gets the full inventory.
+NUGET_ONLY_EXCLUSION_311 = "Elsa.Platform.Integration"
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 
@@ -167,8 +169,10 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
         require(isinstance(entry["tooling_sha"], str) and HEX40.fullmatch(entry["tooling_sha"]),
                 f"Pin {version}.tooling_sha must be 40 lowercase hex characters.")
         expected = load_expected_ids(expected_ids_file(version))
-        require(entry["feedz_count"] == len(expected) and entry["nuget_count"] == len(expected) and not exclude,
-                f"Pin {version} must use the full reviewed 3.11 inventory on both feeds, with no exclusions.")
+        require(entry["feedz_count"] == len(expected),
+                f"Pin {version} must use the full reviewed 3.11 inventory on Feedz.")
+        require(exclude in ([], [NUGET_ONLY_EXCLUSION_311]) and (not exclude or NUGET_ONLY_EXCLUSION_311 in expected),
+                f"Pin {version} may exclude only {NUGET_ONLY_EXCLUSION_311}, from nuget.org, and it must be in the reviewed inventory.")
     if legacy:
         from validate_packages_id_set import expected_ids_file, load_expected_ids
         expected = load_expected_ids(expected_ids_file(version))

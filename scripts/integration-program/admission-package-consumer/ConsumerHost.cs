@@ -261,7 +261,7 @@ internal sealed class ConsumerHost(IHost host, Probe probe, HostLifetimes lifeti
         var runtime = new[]
         {
             "ResumeDispatchWorkflowActivity", "ResumeBulkDispatchWorkflowActivity", "ProcessWorkflowDispatchOutbox", "ResumeExecuteWorkflowActivity",
-            "IndexTriggers", "CancelBackgroundActivities", "DeleteBookmarks", "DeleteTriggers", "DeleteActivityExecutionLogRecords",
+            "IndexTriggers", "CancelBackgroundActivities", "DeleteBookmarks", "DeleteBookmarkQueueItems", "DeleteTriggers", "DeleteActivityExecutionLogRecords",
             "DeleteWorkflowExecutionLogRecords", "RefreshActivityRegistry", "SignalBookmarkQueueWorker", "EvaluateParentLogPersistenceModes",
             "CaptureActivityExecutionState", "ValidateWorkflowRequestHandler"
         }.Select(name => typeof(WorkflowRuntimeFeature).Assembly.GetType("Elsa.Workflows.Runtime.Handlers." + name, true)!);

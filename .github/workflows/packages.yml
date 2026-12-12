@@ -769,10 +769,14 @@ jobs:
           sparse-checkout: |
             scripts
             .github/release-pins
+            .github/workflows
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      - name: Install the pinned workflow parser
+        run: |
+          python3 -m pip install --only-binary :all: --require-hashes -r scripts/gate-requirements.txt
       - name: Check the verifier before trusting it
         run: python3 -B -m unittest scripts.test_consolidated_candidate
       - name: Fetch run, artifact and ancestry metadata and the artifact; verify run, artifact, source, ancestry and hashes
@@ -982,9 +986,11 @@ jobs:
   build_release_evidence:
     name: Build release SBOM evidence
     needs: select_release_evidence
-    if: ${{ needs.select_release_evidence.outputs.version != '' }}
+    # !cancelled() so a skipped publisher on the verify-only path does not skip this job.
+    if: ${{ !cancelled() && needs.select_release_evidence.result == 'success' && needs.select_release_evidence.outputs.version != '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Assemble waits up to 45 minutes for nuget.org indexing, then verifies every nupkg.
+    timeout-minutes: 120
     permissions:
       actions: read
       contents: read
@@ -1030,7 +1036,7 @@ jobs:
   attest_release_evidence:
     name: Attest the release index
     needs: [select_release_evidence, build_release_evidence]
-    if: ${{ needs.build_release_evidence.outputs.digest != '' && needs.select_release_evidence.outputs.release == 'true' }}
+    if: ${{ !cancelled() && needs.build_release_evidence.result == 'success' && needs.build_release_evidence.outputs.digest != '' && needs.select_release_evidence.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -1046,7 +1052,7 @@ jobs:
   attach_release_evidence:
     name: Attach release evidence assets
     needs: [select_release_evidence, build_release_evidence, attest_release_evidence]
-    if: ${{ needs.select_release_evidence.outputs.release == 'true' }}
+    if: ${{ !cancelled() && needs.attest_release_evidence.result == 'success' && needs.select_release_evidence.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     concurrency:
       group: release-evidence-${{ needs.select_release_evidence.outputs.version }}
@@ -1102,7 +1108,7 @@ jobs:
   consume_release_evidence:
     name: Verify public release evidence
     needs: [select_release_evidence, attach_release_evidence]
-    if: ${{ needs.select_release_evidence.outputs.release == 'true' }}
+    if: ${{ !cancelled() && needs.attach_release_evidence.result == 'success' && needs.select_release_evidence.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

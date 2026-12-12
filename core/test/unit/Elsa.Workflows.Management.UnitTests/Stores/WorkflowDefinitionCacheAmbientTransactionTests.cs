@@ -45,18 +45,39 @@ public class WorkflowDefinitionCacheAmbientTransactionTests
     }
 
     [Fact]
+    public async Task Store_ReadOnlyTransaction_UsesCache()
+    {
+        var inner = CreateInnerStore();
+        var store = CreateStore(inner);
+        using var scope = Ambient();
+        await store.FindAsync(Filter);
+        await store.FindAsync(Filter);
+        await inner.Received(1).FindAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
+        scope.Complete();
+    }
+
+    [Fact]
     public async Task Store_ReadInsideAmbientTransaction_IsNotServedAfterRollback()
     {
-        var store = CreateStore();
+        var inner = CreateInnerStore();
+        var store = CreateStore(inner);
 
         using (Ambient())
         {
+            await store.SaveAsync(Version("draft"));
+            using (Suppressed())
+                Assert.Equal("v1", (await store.FindAsync(Filter))!.Id);
+
             _visible = Version("draft");
+            using var clone = Transaction.Current!.Clone();
+            using var nested = new TransactionScope(clone, TransactionScopeAsyncFlowOption.Enabled);
             Assert.Equal("draft", (await store.FindAsync(Filter))!.Id);
+            nested.Complete();
         }
 
         _visible = Version("v1");
         Assert.Equal("v1", (await store.FindAsync(Filter))!.Id);
+        await inner.Received(2).FindAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -80,6 +101,8 @@ public class WorkflowDefinitionCacheAmbientTransactionTests
         }
 
         _visible = Version("v2");
+        Assert.Equal("v2", (await store.FindAsync(Filter))!.Id);
+        _visible = Version("v3");
         Assert.Equal("v2", (await store.FindAsync(Filter))!.Id);
     }
 
@@ -159,10 +182,11 @@ public class WorkflowDefinitionCacheAmbientTransactionTests
     [Fact]
     public async Task DefinitionService_ReadInsideAmbientTransaction_IsNotServedAfterRollback()
     {
-        var service = CreateDefinitionService(out _);
+        var service = CreateDefinitionService(out var cacheManager);
 
         using (Ambient())
         {
+            await cacheManager.EvictWorkflowDefinitionAsync(DefinitionId);
             _visible = Version("draft");
             Assert.Equal("draft", (await service.FindWorkflowDefinitionAsync(DefinitionId, VersionOptions.Latest))!.Id);
         }

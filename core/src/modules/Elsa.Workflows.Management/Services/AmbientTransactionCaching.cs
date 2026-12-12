@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Transactions;
 using Microsoft.Extensions.Logging;
 
@@ -7,20 +8,18 @@ namespace Elsa.Workflows.Management.Services;
 /// Keeps the workflow definition caches consistent with a caller's ambient <see cref="Transaction"/>.
 /// </summary>
 /// <remarks>
-/// Inside an ambient transaction, a read can see the caller's uncommitted writes. Caching it would keep serving them
-/// after a rollback, so reads inside one go to the store. A write inside one invalidates immediately, as outside, and
-/// again when the transaction completes, because another caller's read before the commit can cache the previous
-/// version.
+/// After a definition write, reads in the same transaction can see uncommitted data and must bypass the cache.
+/// Invalidate again on commit because an outside reader may have cached the previous version in the meantime.
 /// </remarks>
 internal static class AmbientTransactionCaching
 {
-    /// <summary>
-    /// Gets whether the current call runs inside an ambient transaction, so its reads must not use the shared cache.
-    /// </summary>
-    public static bool BypassesCache => Transaction.Current != null;
+    private static readonly ConcurrentDictionary<string, byte> WrittenTransactions = new();
+
+    public static bool BypassesCache => Transaction.Current is { } transaction &&
+        WrittenTransactions.ContainsKey(transaction.TransactionInformation.LocalIdentifier);
 
     /// <summary>
-    /// Invalidates now and, inside an ambient transaction, again when it completes.
+    /// Invalidates now and, inside an ambient transaction, again when it commits.
     /// </summary>
     /// <remarks>
     /// The completion callback is registered first, so the write is still invalidated after the commit when the
@@ -29,7 +28,16 @@ internal static class AmbientTransactionCaching
     public static async ValueTask InvalidateAsync(Func<CancellationToken, ValueTask> invalidate, ILogger logger, CancellationToken cancellationToken)
     {
         if (Transaction.Current is { } transaction)
-            transaction.TransactionCompleted += (_, _) => InvalidateAfterCompletion(invalidate, logger);
+        {
+            var id = transaction.TransactionInformation.LocalIdentifier;
+            WrittenTransactions.TryAdd(id, 0);
+            transaction.TransactionCompleted += (sender, args) =>
+            {
+                WrittenTransactions.TryRemove(id, out _);
+                if (args.Transaction?.TransactionInformation.Status == TransactionStatus.Committed)
+                    InvalidateAfterCompletion(invalidate, logger);
+            };
+        }
 
         await invalidate(cancellationToken);
     }

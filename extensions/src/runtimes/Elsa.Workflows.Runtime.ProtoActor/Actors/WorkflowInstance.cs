@@ -22,6 +22,7 @@ internal class WorkflowInstance(
     : WorkflowInstanceBase(context)
 {
     private string? _workflowInstanceId;
+    private string? _tenantId;
     private WorkflowGraph? _workflowGraph;
     private WorkflowState? _workflowState;
     private CancellationTokenSource _linkedTokenSource = null!;
@@ -299,6 +300,8 @@ internal class WorkflowInstance(
     {
         using var executionScope = WorkflowExecutionScope.Begin(WorkflowState.Id);
         runWorkflowOptions.WorkflowInstanceId = _workflowInstanceId;
+        // The bookmark tenant must come from the owning instance, not from the caller's ambient tenant.
+        runWorkflowOptions.TenantId ??= _tenantId;
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var workflowRunner = scope.ServiceProvider.GetRequiredService<IWorkflowRunner>();
@@ -326,6 +329,7 @@ internal class WorkflowInstance(
 
         WorkflowGraph = workflowGraph;
         WorkflowState = workflowInstance.WorkflowState;
+        _tenantId = workflowInstance.TenantId;
     }
 
     private bool HasState()
@@ -363,6 +367,7 @@ internal class WorkflowInstance(
         var workflowInstance = await workflowInstanceManager.CreateAndCommitWorkflowInstanceAsync(workflowGraph.Workflow, workflowInstanceOptions, cancellationToken);
         var workflowState = workflowInstance.WorkflowState;
         _workflowInstanceId = workflowState.Id;
+        _tenantId = workflowInstance.TenantId;
         WorkflowGraph = workflowGraph;
         WorkflowState = workflowInstance.WorkflowState;
     }

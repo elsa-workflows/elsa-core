@@ -77,7 +77,9 @@
       ".agents/skills/elsa-release/references/elsa-profile.json",
       ".agents/skills/elsa-release/references/runbook.md",
       ".agents/skills/elsa-release/scripts/release_train.py",
-      ".agents/skills/elsa-release/tests/test_release_train.py"
+      ".agents/skills/elsa-release/tests/test_release_train.py",
+      "scripts/integration-program/source_frameworks.py",
+      "scripts/integration-program/test_source_frameworks.py"
     ],
     "push": true,
     "manual": false
@@ -91,6 +93,7 @@
       "scripts/integration-program/consolidated-build/studio-clientlib-lockfiles/**",
       "studio/react/vendor/picomatch-build/**",
       "studio/src/**/ClientLib/**",
+      "studio/src/hosts/Elsa.ServerAndStudio.Web/**",
       "studio/src/hosts/Elsa.Studio.Host.Server/**",
       "core/test/TlsSmoke/**"
     ],
@@ -122,7 +125,9 @@
       "core/src/Directory.*",
       "core/test/Directory.*",
       "global.json",
-      "NuGet.Config"
+      "NuGet.Config",
+      "scripts/integration-program/source_frameworks.py",
+      "scripts/integration-program/test_source_frameworks.py"
     ],
     "manual": true
   },
@@ -139,7 +144,9 @@
       "core/test/integration/Elsa.Alterations.IntegrationTests/**",
       "extensions/test/modules/runtimes/Elsa.Workflows.Runtime.ProtoActor.UnitTests/**",
       "scripts/integration-program/run_execution_cycle_proof.py",
-      "scripts/integration-program/test_execution_cycle_proof.py"
+      "scripts/integration-program/test_execution_cycle_proof.py",
+      "scripts/integration-program/source_frameworks.py",
+      "scripts/integration-program/test_source_frameworks.py"
     ],
     "manual": true
   },
@@ -162,7 +169,9 @@
       "extensions/test/Directory.Packages.props",
       "scripts/integration-program/run_mongo_atomic_proof.py",
       "scripts/integration-program/test_mongo_atomic_proof.py",
-      "scripts/integration-program/run_execution_cycle_proof.py"
+      "scripts/integration-program/run_execution_cycle_proof.py",
+      "scripts/integration-program/source_frameworks.py",
+      "scripts/integration-program/test_source_frameworks.py"
     ],
     "manual": true
   },
@@ -282,7 +291,9 @@
       "Directory.Packages.props",
       "NuGet.Config",
       "global.json",
-      "icon.png"
+      "icon.png",
+      "scripts/integration-program/source_frameworks.py",
+      "scripts/integration-program/test_source_frameworks.py"
     ],
     "manual": true
   },
@@ -297,7 +308,9 @@
       "Directory.Build.props",
       "Directory.Packages.props",
       "NuGet.Config",
-      "icon.png"
+      "icon.png",
+      "scripts/integration-program/source_frameworks.py",
+      "scripts/integration-program/test_source_frameworks.py"
     ],
     "manual": true
   },
@@ -321,7 +334,9 @@
       "scripts/integration-program/release_unit_manifest.py",
       "scripts/integration-program/package_impact.py",
       "scripts/integration-program/verify_import_source_tip_refresh*.py",
-      "docs/integration-program/inventory/inventory.json"
+      "docs/integration-program/inventory/inventory.json",
+      "scripts/integration-program/source_frameworks.py",
+      "scripts/integration-program/test_source_frameworks.py"
     ],
     "manual": true
   },
