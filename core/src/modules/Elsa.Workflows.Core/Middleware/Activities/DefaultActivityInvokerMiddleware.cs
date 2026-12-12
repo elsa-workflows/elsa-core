@@ -34,47 +34,59 @@ public class DefaultActivityInvokerMiddleware(ActivityMiddlewareDelegate next, I
         context.CancellationToken.ThrowIfCancellationRequested();
 
         var workflowExecutionContext = context.WorkflowExecutionContext;
+        IDisposable? enteredExecution = null;
+        ActivityStatus previousActivityStatus;
 
-        // Evaluate input properties.
-        await EvaluateInputPropertiesAsync(context);
-
-        // Prevent the activity from being started if cancellation is requested.
-        if (context.CancellationToken.IsCancellationRequested)
-        {
-            context.TransitionTo(ActivityStatus.Canceled);
-            context.AddExecutionLogEntry("Activity cancelled");
-            return;
-        }
-
-        // Check if the activity can be executed.
-        if (!await context.Activity.CanExecuteAsync(context))
-        {
-            context.TransitionTo(ActivityStatus.Pending);
-            context.AddExecutionLogEntry("Precondition Failed", "Cannot execute at this time");
-            return;
-        }
-
-        // Mark workflow and activity as executing.
-        using var executionState = context.EnterExecution();
-
-        // Conditionally commit the workflow state.
-        if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuting))
-            await context.WorkflowExecutionContext.CommitAsync();
-
-        var previousActivityStatus = context.Status;
-        context.TransitionTo(ActivityStatus.Running);
-
-        // Execute activity.
+        // Everything from input evaluation through execution runs under a finally that resets the execute delegate, so a
+        // resume callback never outlives this invocation: not on a throw (an ancestor can claim the fault, see FaultSignal,
+        // and the workflow keeps running) and not on an early return. Otherwise the next scheduled activity would run it.
         try
         {
+            // Evaluate input properties.
+            await EvaluateInputPropertiesAsync(context);
+
+            // Prevent the activity from being started if cancellation is requested.
+            if (context.CancellationToken.IsCancellationRequested)
+            {
+                context.TransitionTo(ActivityStatus.Canceled);
+                context.AddExecutionLogEntry("Activity cancelled");
+                return;
+            }
+
+            // Check if the activity can be executed.
+            if (!await context.Activity.CanExecuteAsync(context))
+            {
+                context.TransitionTo(ActivityStatus.Pending);
+                context.AddExecutionLogEntry("Precondition Failed", "Cannot execute at this time");
+                return;
+            }
+
+            // Mark workflow and activity as executing.
+            enteredExecution = context.EnterExecution();
+
+            // Conditionally commit the workflow state.
+            if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuting))
+                await context.WorkflowExecutionContext.CommitAsync();
+
+            previousActivityStatus = context.Status;
+            context.TransitionTo(ActivityStatus.Running);
+
+            // Execute activity.
             await ExecuteActivityAsync(context);
+        }
+        catch
+        {
+            // Leave the executing state on a throw, as the using declaration below does once execution has returned.
+            enteredExecution?.Dispose();
+            throw;
         }
         finally
         {
-            // Reset execute delegate, also when the activity throws: an ancestor can claim the fault (see FaultSignal) and
-            // the workflow keeps running, so the next scheduled activity must not run this activity's resume callback.
+            // Reset execute delegate.
             workflowExecutionContext.ExecuteDelegate = null;
         }
+
+        using var executionState = enteredExecution;
 
         var currentActivityStatus = context.Status;
         var activityDidComplete = previousActivityStatus != ActivityStatus.Completed && currentActivityStatus == ActivityStatus.Completed;
