@@ -35,73 +35,80 @@ public class DefaultActivityInvokerMiddleware(ActivityMiddlewareDelegate next, I
 
         var workflowExecutionContext = context.WorkflowExecutionContext;
 
-        // Evaluate input properties.
-        await EvaluateInputPropertiesAsync(context);
-
-        // Prevent the activity from being started if cancellation is requested.
-        if (context.CancellationToken.IsCancellationRequested)
+        // Clear the resume callback on every exit from this invocation, including a throw and an early return,
+        // so the next scheduled activity never runs this activity's resume callback.
+        try
         {
-            context.TransitionTo(ActivityStatus.Canceled);
-            context.AddExecutionLogEntry("Activity cancelled");
-            return;
-        }
+            // Evaluate input properties.
+            await EvaluateInputPropertiesAsync(context);
 
-        // Check if the activity can be executed.
-        if (!await context.Activity.CanExecuteAsync(context))
+            // Prevent the activity from being started if cancellation is requested.
+            if (context.CancellationToken.IsCancellationRequested)
+            {
+                context.TransitionTo(ActivityStatus.Canceled);
+                context.AddExecutionLogEntry("Activity cancelled");
+                return;
+            }
+
+            // Check if the activity can be executed.
+            if (!await context.Activity.CanExecuteAsync(context))
+            {
+                context.TransitionTo(ActivityStatus.Pending);
+                context.AddExecutionLogEntry("Precondition Failed", "Cannot execute at this time");
+                return;
+            }
+
+            // Mark workflow and activity as executing.
+            using var executionState = context.EnterExecution();
+
+            // Conditionally commit the workflow state.
+            if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuting))
+                await context.WorkflowExecutionContext.CommitAsync();
+
+            var previousActivityStatus = context.Status;
+            context.TransitionTo(ActivityStatus.Running);
+
+            // Execute activity.
+            await ExecuteActivityAsync(context);
+
+            var currentActivityStatus = context.Status;
+            var activityDidComplete = previousActivityStatus != ActivityStatus.Completed && currentActivityStatus == ActivityStatus.Completed;
+
+            // If a bookmark was used to resume, burn it if not burnt already by the activity.
+            var resumedBookmark = workflowExecutionContext.ResumedBookmarkContext?.Bookmark;
+
+            if (resumedBookmark is { AutoBurn: true })
+            {
+                logger.LogDebug("Auto-burning bookmark {BookmarkId}", resumedBookmark.Id);
+                workflowExecutionContext.Bookmarks.Remove(resumedBookmark);
+            }
+
+            // Update execution count.
+            context.IncrementExecutionCount();
+
+            // Invoke next middleware.
+            await next(context);
+
+            // If the activity completed, send a notification.
+            if (activityDidComplete)
+            {
+                var mediator = context.GetRequiredService<INotificationSender>();
+                await mediator.SendAsync(new Notifications.ActivityCompleted(context), workflowExecutionContext.CancellationToken);
+            }
+
+            // The activity has run, so it must not look interrupted in the commit below; otherwise recovery would run it again.
+            // The workflow-level flag stays set until the execution state is disposed.
+            context.IsExecuting = false;
+
+            // Conditionally commit the workflow state.
+            if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuted))
+                await context.WorkflowExecutionContext.CommitAsync();
+        }
+        finally
         {
-            context.TransitionTo(ActivityStatus.Pending);
-            context.AddExecutionLogEntry("Precondition Failed", "Cannot execute at this time");
-            return;
+            // Reset execute delegate.
+            workflowExecutionContext.ExecuteDelegate = null;
         }
-
-        // Mark workflow and activity as executing.
-        using var executionState = context.EnterExecution();
-
-        // Conditionally commit the workflow state.
-        if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuting))
-            await context.WorkflowExecutionContext.CommitAsync();
-
-        var previousActivityStatus = context.Status;
-        context.TransitionTo(ActivityStatus.Running);
-
-        // Execute activity.
-        await ExecuteActivityAsync(context);
-
-        var currentActivityStatus = context.Status;
-        var activityDidComplete = previousActivityStatus != ActivityStatus.Completed && currentActivityStatus == ActivityStatus.Completed;
-
-        // Reset execute delegate.
-        workflowExecutionContext.ExecuteDelegate = null;
-
-        // If a bookmark was used to resume, burn it if not burnt already by the activity.
-        var resumedBookmark = workflowExecutionContext.ResumedBookmarkContext?.Bookmark;
-
-        if (resumedBookmark is { AutoBurn: true })
-        {
-            logger.LogDebug("Auto-burning bookmark {BookmarkId}", resumedBookmark.Id);
-            workflowExecutionContext.Bookmarks.Remove(resumedBookmark);
-        }
-
-        // Update execution count.
-        context.IncrementExecutionCount();
-
-        // Invoke next middleware.
-        await next(context);
-
-        // If the activity completed, send a notification.
-        if (activityDidComplete)
-        {
-            var mediator = context.GetRequiredService<INotificationSender>();
-            await mediator.SendAsync(new Notifications.ActivityCompleted(context), workflowExecutionContext.CancellationToken);
-        }
-
-        // The activity has run, so it must not look interrupted in the commit below; otherwise recovery would run it again.
-        // The workflow-level flag stays set until the execution state is disposed.
-        context.IsExecuting = false;
-
-        // Conditionally commit the workflow state.
-        if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuted))
-            await context.WorkflowExecutionContext.CommitAsync();
     }
 
     /// <summary>
