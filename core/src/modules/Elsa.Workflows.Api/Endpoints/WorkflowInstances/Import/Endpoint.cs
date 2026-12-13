@@ -84,6 +84,10 @@ internal class Import(
 
         foreach (var archive in archives)
         {
+            // The importing tenant owns the restored instance: pin the state tenant to the ambient tenant,
+            // so a crafted archive cannot restore under another tenant via the state→instance mapping
+            // (the archive metadata tenant is validated, the state's embedded tenant is not).
+            archive.State.TenantId = tenantAccessor.TenantId;
             await workflowInstanceManager.CreateAsync(archive.State, cancellationToken);
             var executionIds = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var record in archive.Activities)
