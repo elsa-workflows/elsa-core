@@ -189,7 +189,7 @@ public class KeyValueWorkflowDispatchOutboxStore(
 
         var nowTicks = DateTimeOffset.UtcNow.UtcTicks;
         var parsedRecords = recoveryRecords
-            .Select(record => (Record: record, Parsed: ParseRecoveryValue(record.SerializedValue)))
+            .Select(record => (Record: record, Parsed: ParseRecoveryValue(record.Key, record.SerializedValue)))
             .ToList();
 
         var itemKeys = parsedRecords.Select(x => GetItemKey(x.Parsed.Id)).ToList();
@@ -341,18 +341,22 @@ public class KeyValueWorkflowDispatchOutboxStore(
     /// <summary>
     /// Reads the item id and the write timestamp of a recovery value.
     /// </summary>
+    /// <param name="recoveryKey">The key of the recovery record, from which the complete item id is derived.</param>
     /// <param name="value">The serialized recovery value.</param>
     /// <returns>The item id and the UTC ticks at which <c>SaveAsync</c> wrote the key. A value written by an
     /// earlier version holds the id only; such a value has no timestamp and is treated as written at the
-    /// beginning of time, so the recovery scan cleans it up as before.</returns>
-    private static (string Id, long WrittenAtTicks) ParseRecoveryValue(string value)
+    /// beginning of time, so the recovery scan cleans it up as before. Deriving the id from the key keeps
+    /// ids that contain <c>|</c> working: only a value that extends the key-derived id is read as
+    /// <c>&lt;id&gt;|&lt;ticks&gt;</c>, never a legacy value that merely ends in a numeric suffix.</returns>
+    private static (string Id, long WrittenAtTicks) ParseRecoveryValue(string recoveryKey, string value)
     {
-        var separatorIndex = value.LastIndexOf('|');
+        var id = recoveryKey[RecoveryKeyPrefix.Length..];
 
-        if (separatorIndex >= 0 && long.TryParse(value.AsSpan(separatorIndex + 1), out var writtenAtTicks))
-            return (value[..separatorIndex], writtenAtTicks);
+        if (value.Length > id.Length && value.StartsWith(id, StringComparison.Ordinal) && value[id.Length] == '|'
+            && long.TryParse(value.AsSpan(id.Length + 1), out var writtenAtTicks))
+            return (id, writtenAtTicks);
 
-        return (value, 0L);
+        return (id, 0L);
     }
 
     /// <summary>

@@ -346,6 +346,46 @@ public class KeyValueWorkflowDispatchOutboxStoreTests
     }
 
     [Fact]
+    public async Task FindManyAsync_RecoversLegacyRecoveryKey_WhenIdEndsWithPipeAndDigits()
+    {
+        var keyValueStore = new MemoryKeyValueStore(new MemoryStore<SerializedKeyValuePair>());
+        var payloadSerializer = new TestPayloadSerializer();
+        var store = new KeyValueWorkflowDispatchOutboxStore(keyValueStore, payloadSerializer);
+        // A custom id generator can produce ids that end in a numeric suffix after a pipe.
+        var item = CreateItem("x|5", new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero));
+        payloadSerializer.Items[item.Id] = item;
+        await SaveAsync(keyValueStore, CreateRecoveryRecord(item));
+        await SaveAsync(keyValueStore, CreateItemRecord(item));
+        await SaveAsync(keyValueStore, CreateLegacyScanCompletedRecord());
+
+        var result = (await store.FindManyAsync(10)).ToList();
+
+        // The legacy value equals the key-derived id: it has no timestamp, and the whole id stays intact.
+        Assert.Equal([item.Id], result.Select(x => x.Id));
+        Assert.Null(await FindAsync(keyValueStore, $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}"));
+    }
+
+    [Fact]
+    public async Task FindManyAsync_RecoversTimestampedRecoveryKey_WhenIdContainsPipe()
+    {
+        var keyValueStore = new MemoryKeyValueStore(new MemoryStore<SerializedKeyValuePair>());
+        var payloadSerializer = new TestPayloadSerializer();
+        var store = new KeyValueWorkflowDispatchOutboxStore(keyValueStore, payloadSerializer);
+        var item = CreateItem("x|5", new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero));
+        payloadSerializer.Items[item.Id] = item;
+        await SaveAsync(keyValueStore, CreateTimestampedRecoveryRecord(item, DateTimeOffset.UtcNow - TimeSpan.FromHours(1)));
+        await SaveAsync(keyValueStore, CreateItemRecord(item));
+        await SaveAsync(keyValueStore, CreateLegacyScanCompletedRecord());
+
+        var result = (await store.FindManyAsync(10)).ToList();
+
+        // The id contains a pipe, so only the part after the complete id is the timestamp: the item is
+        // found and the recovery key is consumed instead of being dropped as stale.
+        Assert.Equal([item.Id], result.Select(x => x.Id));
+        Assert.Null(await FindAsync(keyValueStore, $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}"));
+    }
+
+    [Fact]
     public async Task FindManyAsync_DoesNotRemoveIndexOfItemBeingSaved()
     {
         var keyValues = new SteppedKeyValueStore();
