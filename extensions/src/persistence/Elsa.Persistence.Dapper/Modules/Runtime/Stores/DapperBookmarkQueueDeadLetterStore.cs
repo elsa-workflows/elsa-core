@@ -96,8 +96,21 @@ internal sealed class DapperBookmarkQueueDeadLetterStore(Store<BookmarkQueueDead
         return new(page.Items.Select(Map).ToList(), page.TotalCount);
     }
 
-    public Task<long> DeleteAsync(BookmarkQueueDeadLetterFilter filter, CancellationToken cancellationToken = default) =>
-        store.DeleteAsync(query => ApplyFilter(query, filter), cancellationToken);
+    public async Task<long> DeleteAsync(BookmarkQueueDeadLetterFilter filter, CancellationToken cancellationToken = default)
+    {
+        // Each ID becomes a bound parameter and SQL Server rejects commands with more than 2,098
+        // of them, so delete very large instance sets in tenant-scoped batches.
+        var workflowInstanceIds = filter.WorkflowInstanceIds;
+        if (workflowInstanceIds is not { Count: > MaxIdsPerDelete })
+            return await store.DeleteAsync(query => ApplyFilter(query, filter), cancellationToken);
+
+        long deleted = 0;
+        foreach (var batch in workflowInstanceIds.Chunk(MaxIdsPerDelete))
+            deleted += await store.DeleteAsync(query => ApplyFilter(query, filter, batch), cancellationToken);
+        return deleted;
+    }
+
+    private const int MaxIdsPerDelete = 1000;
 
     private static string OrderKey<T>(BookmarkQueueDeadLetterItemOrder<T> order)
     {
@@ -105,14 +118,14 @@ internal sealed class DapperBookmarkQueueDeadLetterStore(Store<BookmarkQueueDead
         return key == nameof(BookmarkQueueDeadLetterItem.OriginalCreatedAt) ? nameof(BookmarkQueueDeadLetterRecord.CreatedAt) : key;
     }
 
-    private static void ApplyFilter(ParameterizedQuery query, BookmarkQueueDeadLetterFilter filter)
+    private static void ApplyFilter(ParameterizedQuery query, BookmarkQueueDeadLetterFilter filter, IEnumerable<string>? workflowInstanceIds = null)
     {
         query.Is(nameof(BookmarkQueueDeadLetterRecord.Id), filter.Id)
             .In(nameof(BookmarkQueueDeadLetterRecord.Id), filter.Ids)
             .Is(nameof(BookmarkQueueDeadLetterRecord.OriginalQueueItemId), filter.OriginalQueueItemId)
             .In(nameof(BookmarkQueueDeadLetterRecord.OriginalQueueItemId), filter.OriginalQueueItemIds)
             .Is(nameof(BookmarkQueueDeadLetterRecord.WorkflowInstanceId), filter.WorkflowInstanceId)
-            .In(nameof(BookmarkQueueDeadLetterRecord.WorkflowInstanceId), filter.WorkflowInstanceIds)
+            .In(nameof(BookmarkQueueDeadLetterRecord.WorkflowInstanceId), workflowInstanceIds ?? filter.WorkflowInstanceIds)
             .LessThan(nameof(BookmarkQueueDeadLetterRecord.DeadLetteredAt), filter.DeadLetteredAtLessThan);
     }
 
