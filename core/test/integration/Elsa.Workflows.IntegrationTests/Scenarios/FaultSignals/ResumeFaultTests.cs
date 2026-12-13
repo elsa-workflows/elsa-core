@@ -19,7 +19,7 @@ public class ResumeFaultTests(ITestOutputHelper testOutputHelper)
 {
     private readonly WorkflowTestFixture _fixture = new(testOutputHelper);
 
-    [Fact(DisplayName = "A resume callback that throws does not leak into the next scheduled activity")]
+    [Fact(DisplayName = "A resume callback that throws does not carry over to the next scheduled activity")]
     public async Task ClaimedResumeFault_NextActivityRunsItsOwnCode()
     {
         // Arrange: the container claims the fault and completes the faulted child, so it schedules the next child.
@@ -45,7 +45,7 @@ public class ResumeFaultTests(ITestOutputHelper testOutputHelper)
         // Act: resuming the bookmark runs the throwing callback.
         state = (await ResumeAsync(runner, workflow, state, faultingActivity.Id)).WorkflowState;
 
-        // Assert: the callback ran once, and the next activity ran its own ExecuteAsync rather than the leaked callback.
+        // Assert: the callback ran once, and the next activity ran its own ExecuteAsync rather than a callback that remained set.
         Assert.Equal(1, faultingActivity.ResumeCount);
         Assert.Equal(1, container.FaultsSeen);
         Assert.Equal(new[] { "after" }, _fixture.CapturingTextWriter.Lines);
@@ -54,7 +54,7 @@ public class ResumeFaultTests(ITestOutputHelper testOutputHelper)
         Assert.Empty(state.Incidents);
     }
 
-    [Fact(DisplayName = "An input that throws on resume does not leak the resume callback into the next scheduled activity")]
+    [Fact(DisplayName = "An input that throws on resume does not carry the resume callback over to the next scheduled activity")]
     public async Task ClaimedInputFaultOnResume_NextActivityRunsItsOwnCode()
     {
         // Arrange: inputs are evaluated again on resume, and this one throws only then, before the resume callback runs.

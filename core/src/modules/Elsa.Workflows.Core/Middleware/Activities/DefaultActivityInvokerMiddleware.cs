@@ -34,12 +34,9 @@ public class DefaultActivityInvokerMiddleware(ActivityMiddlewareDelegate next, I
         context.CancellationToken.ThrowIfCancellationRequested();
 
         var workflowExecutionContext = context.WorkflowExecutionContext;
-        IDisposable? enteredExecution = null;
-        ActivityStatus previousActivityStatus;
 
-        // Everything from input evaluation through execution runs under a finally that resets the execute delegate, so a
-        // resume callback never outlives this invocation: not on a throw (an ancestor can claim the fault, see FaultSignal,
-        // and the workflow keeps running) and not on an early return. Otherwise the next scheduled activity would run it.
+        // Clear the resume callback on every exit from this invocation, including a throw and an early return,
+        // so the next scheduled activity never runs this activity's resume callback.
         try
         {
             // Evaluate input properties.
@@ -62,64 +59,56 @@ public class DefaultActivityInvokerMiddleware(ActivityMiddlewareDelegate next, I
             }
 
             // Mark workflow and activity as executing.
-            enteredExecution = context.EnterExecution();
+            using var executionState = context.EnterExecution();
 
             // Conditionally commit the workflow state.
             if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuting))
                 await context.WorkflowExecutionContext.CommitAsync();
 
-            previousActivityStatus = context.Status;
+            var previousActivityStatus = context.Status;
             context.TransitionTo(ActivityStatus.Running);
 
             // Execute activity.
             await ExecuteActivityAsync(context);
-        }
-        catch
-        {
-            // Leave the executing state on a throw, as the using declaration below does once execution has returned.
-            enteredExecution?.Dispose();
-            throw;
+
+            var currentActivityStatus = context.Status;
+            var activityDidComplete = previousActivityStatus != ActivityStatus.Completed && currentActivityStatus == ActivityStatus.Completed;
+
+            // If a bookmark was used to resume, burn it if not burnt already by the activity.
+            var resumedBookmark = workflowExecutionContext.ResumedBookmarkContext?.Bookmark;
+
+            if (resumedBookmark is { AutoBurn: true })
+            {
+                logger.LogDebug("Auto-burning bookmark {BookmarkId}", resumedBookmark.Id);
+                workflowExecutionContext.Bookmarks.Remove(resumedBookmark);
+            }
+
+            // Update execution count.
+            context.IncrementExecutionCount();
+
+            // Invoke next middleware.
+            await next(context);
+
+            // If the activity completed, send a notification.
+            if (activityDidComplete)
+            {
+                var mediator = context.GetRequiredService<INotificationSender>();
+                await mediator.SendAsync(new Notifications.ActivityCompleted(context), workflowExecutionContext.CancellationToken);
+            }
+
+            // The activity has run, so it must not look interrupted in the commit below; otherwise recovery would run it again.
+            // The workflow-level flag stays set until the execution state is disposed.
+            context.IsExecuting = false;
+
+            // Conditionally commit the workflow state.
+            if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuted))
+                await context.WorkflowExecutionContext.CommitAsync();
         }
         finally
         {
             // Reset execute delegate.
             workflowExecutionContext.ExecuteDelegate = null;
         }
-
-        using var executionState = enteredExecution;
-
-        var currentActivityStatus = context.Status;
-        var activityDidComplete = previousActivityStatus != ActivityStatus.Completed && currentActivityStatus == ActivityStatus.Completed;
-
-        // If a bookmark was used to resume, burn it if not burnt already by the activity.
-        var resumedBookmark = workflowExecutionContext.ResumedBookmarkContext?.Bookmark;
-
-        if (resumedBookmark is { AutoBurn: true })
-        {
-            logger.LogDebug("Auto-burning bookmark {BookmarkId}", resumedBookmark.Id);
-            workflowExecutionContext.Bookmarks.Remove(resumedBookmark);
-        }
-
-        // Update execution count.
-        context.IncrementExecutionCount();
-
-        // Invoke next middleware.
-        await next(context);
-
-        // If the activity completed, send a notification.
-        if (activityDidComplete)
-        {
-            var mediator = context.GetRequiredService<INotificationSender>();
-            await mediator.SendAsync(new Notifications.ActivityCompleted(context), workflowExecutionContext.CancellationToken);
-        }
-
-        // The activity has run, so it must not look interrupted in the commit below; otherwise recovery would run it again.
-        // The workflow-level flag stays set until the execution state is disposed.
-        context.IsExecuting = false;
-
-        // Conditionally commit the workflow state.
-        if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuted))
-            await context.WorkflowExecutionContext.CommitAsync();
     }
 
     /// <summary>
