@@ -19,7 +19,10 @@ public class WorkflowStateExtractor(ILogger<WorkflowStateExtractor> logger) : IW
             DefinitionVersionId = workflowExecutionContext.Workflow.Identity.Id,
             DefinitionVersion = workflowExecutionContext.Workflow.Identity.Version,
             CorrelationId = workflowExecutionContext.CorrelationId,
-            TenantId = workflowExecutionContext.TenantId,
+
+            // The default tenant ("") is omitted so its states serialize byte-identically to pre-tenant
+            // states, matching the factory's creation-time stamping; concrete tenants are preserved.
+            TenantId = string.IsNullOrEmpty(workflowExecutionContext.TenantId) ? null : workflowExecutionContext.TenantId,
             Name = workflowExecutionContext.Name,
             ParentWorkflowInstanceId = workflowExecutionContext.ParentWorkflowInstanceId,
             Status = workflowExecutionContext.Status,

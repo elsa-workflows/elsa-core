@@ -14,6 +14,14 @@ public class WorkflowInstanceFactory(
     ISystemClock systemClock,
     ITenantAccessor? tenantAccessor = null) : IWorkflowInstanceFactory
 {
+    /// <summary>
+    /// Preserves the pre-3.12 two-parameter constructor signature for consumers compiled against it.
+    /// </summary>
+    public WorkflowInstanceFactory(IIdentityGenerator identityGenerator, ISystemClock systemClock)
+        : this(identityGenerator, systemClock, null)
+    {
+    }
+
     /// <inheritdoc />
     public WorkflowState CreateWorkflowState(Workflow workflow, WorkflowInstanceOptions? options = null)
     {
