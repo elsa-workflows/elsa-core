@@ -23,9 +23,14 @@ public class BookmarkQueueFilter
     public string? BookmarkId { get; set; }
 
     /// <summary>
-    /// Gets or sets the IDs of the workflow instance.
+    /// Gets or sets the ID of the workflow instance.
     /// </summary>
     public string? WorkflowInstanceId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the IDs of the workflow instances.
+    /// </summary>
+    public ICollection<string>? WorkflowInstanceIds { get; set; }
 
     /// <summary>
     /// Gets or sets the bookmark hash of the bookmark queue item to find.
@@ -69,6 +74,7 @@ public class BookmarkQueueFilter
         if (filter.ActivityInstanceId != null) query = query.Where(x => x.ActivityInstanceId == filter.ActivityInstanceId);
         if (filter.ActivityTypeName != null) query = query.Where(x => x.ActivityTypeName == filter.ActivityTypeName);
         if (filter.WorkflowInstanceId != null) query = query.Where(x => x.WorkflowInstanceId == filter.WorkflowInstanceId);
+        if (filter.WorkflowInstanceIds != null) query = query.Where(x => filter.WorkflowInstanceIds.Contains(x.WorkflowInstanceId));
         if (filter.CreatedAtLessThan != null) query = query.Where(x => x.CreatedAt < filter.CreatedAtLessThan);
 
         return query;
