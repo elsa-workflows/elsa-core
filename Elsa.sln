@@ -938,6 +938,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Elsa.Studio.Bpmn.BpmnJs", "
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "BpmnImportEquivalence", "studio\test\browser\BpmnDesigner\ImportEquivalence\BpmnImportEquivalence.csproj", "{F13854CF-957E-403E-92D2-017FA1969617}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Elsa.Agents.Api.UnitTests", "extensions\test\modules\agents\Elsa.Agents.Api.UnitTests\Elsa.Agents.Api.UnitTests.csproj", "{C06B115A-9083-4DDE-ADE4-92130CC7BE53}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Elsa.Agents.Core.UnitTests", "extensions\test\modules\agents\Elsa.Agents.Core.UnitTests\Elsa.Agents.Core.UnitTests.csproj", "{A97B813D-248E-4C5C-B86F-8E20B0CA93EE}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Elsa.Studio.Bpmn.X6", "studio\src\modules\Elsa.Studio.Bpmn.X6\Elsa.Studio.Bpmn.X6.csproj", "{C5590426-88EB-4054-A863-794B6E48F306}"
@@ -5696,6 +5698,18 @@ Global
 		{A97B813D-248E-4C5C-B86F-8E20B0CA93EE}.Release|x64.Build.0 = Release|Any CPU
 		{A97B813D-248E-4C5C-B86F-8E20B0CA93EE}.Release|x86.ActiveCfg = Release|Any CPU
 		{A97B813D-248E-4C5C-B86F-8E20B0CA93EE}.Release|x86.Build.0 = Release|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Debug|x64.Build.0 = Debug|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Debug|x86.Build.0 = Debug|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Release|x64.ActiveCfg = Release|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Release|x64.Build.0 = Release|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Release|x86.ActiveCfg = Release|Any CPU
+		{C06B115A-9083-4DDE-ADE4-92130CC7BE53}.Release|x86.Build.0 = Release|Any CPU
 		{C5590426-88EB-4054-A863-794B6E48F306}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{C5590426-88EB-4054-A863-794B6E48F306}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{C5590426-88EB-4054-A863-794B6E48F306}.Debug|x64.ActiveCfg = Debug|Any CPU

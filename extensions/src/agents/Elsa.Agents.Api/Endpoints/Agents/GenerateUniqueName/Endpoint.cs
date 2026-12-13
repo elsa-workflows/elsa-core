@@ -1,4 +1,5 @@
 using Elsa.Abstractions;
+using Elsa.Agents.Api.Permissions;
 using Elsa.Agents.Persistence.Contracts;
 using JetBrains.Annotations;
 
@@ -14,7 +15,7 @@ public class Endpoint(IAgentManager agentManager) : ElsaEndpointWithoutRequest<G
     public override void Configure()
     {
         Post("/ai/actions/agents/generate-unique-name");
-        ConfigurePermissions("ai/agents:write");
+        RequirePermission(AgentResourcePermissions.Agents, AgentResourcePermissions.Write);
     }
 
     /// <inheritdoc />

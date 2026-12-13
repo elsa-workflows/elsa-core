@@ -1,4 +1,5 @@
 using Elsa.Abstractions;
+using Elsa.Agents.Api.Permissions;
 using Elsa.Extensions;
 using Elsa.Agents.Persistence.Contracts;
 using Elsa.Agents.Persistence.Entities;
@@ -18,7 +19,7 @@ public class Endpoint(IAgentManager agentManager, IIdentityGenerator identityGen
     public override void Configure()
     {
         Post("/ai/agents");
-        ConfigurePermissions("ai/agents:write");
+        RequirePermission(AgentResourcePermissions.Agents, AgentResourcePermissions.Write);
     }
 
     /// <inheritdoc />

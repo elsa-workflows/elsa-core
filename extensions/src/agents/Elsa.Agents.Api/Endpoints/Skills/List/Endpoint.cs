@@ -1,4 +1,5 @@
 using Elsa.Abstractions;
+using Elsa.Agents.Api.Permissions;
 using Elsa.Models;
 using JetBrains.Annotations;
 
@@ -14,7 +15,7 @@ public class Endpoint(ISkillDiscoverer skillDiscoverer) : ElsaEndpointWithoutReq
     public override void Configure()
     {
         Get("/ai/skills");
-        ConfigurePermissions("ai/skills:read");
+        RequirePermission(AgentResourcePermissions.Skills, AgentResourcePermissions.Read);
     }
 
     /// <inheritdoc />
