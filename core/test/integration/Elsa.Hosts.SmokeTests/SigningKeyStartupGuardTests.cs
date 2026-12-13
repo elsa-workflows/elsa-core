@@ -50,12 +50,20 @@ public class SigningKeyStartupGuardTests
     [Fact]
     public void ModularServerStartsInProductionWhenIdentityFeaturesAreDisabled()
     {
-        // Disabling identity bypasses its signing-key check. The Secrets feature still needs its encryption key.
+        // Disabling identity bypasses its signing-key check. ExternalAuthentication declares its dependency on
+        // Identity, so anything that pulls it in — the feature's own config section in appsettings.json, the
+        // external authentication features ConfigureAllShells enables, and their Sqlite persistence — would pull
+        // Identity (and its check) back in; turn them all off to exercise a server with no identity at all. The
+        // Secrets feature still needs its encryption key.
         AssertBootStartsAtStartup<ModularServerHost>(settings: new Dictionary<string, string>
         {
             [ModularFeatures + "Identity"] = "false",
             [ModularFeatures + "DefaultAuthentication"] = "false",
             [ModularFeatures + "SqliteIdentityPersistence"] = "false",
+            [ModularFeatures + "ExternalAuthentication"] = "false",
+            [ModularFeatures + "OpenIdConnectExternalAuthentication"] = "false",
+            [ModularFeatures + "ElsaSecretsExternalAuthentication"] = "false",
+            [ModularFeatures + "SqliteExternalAuthenticationPersistence"] = "false",
         }, configuration: new Dictionary<string, string?>
         {
             [ModularSecretsEncryptionKey] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using CShells.Features;
 using Elsa.Http;
 using Elsa.ModularServer.Web;
@@ -117,12 +118,12 @@ public class ShellHttpWorkflowHostFixture : WebApplicationFactory<ModularServerH
             ["CShells:Shells:Open:Features:Http"] = "true",
             ["CShells:Shells:Open:Features:SqliteWorkflowPersistence:ConnectionString"] = "Data Source=elsa_smoke_open.db;Cache=Shared",
             [$"CShells:Shells:Open:Features:{SmokeHttpWorkflowsFeature.Name}"] = "true",
-            // ConfigureAllShells enables OpenID Connect and Elsa Secrets external authentication on every
-            // shell. Those pull in ExternalAuthentication, which needs Identity's IUserProvider. This shell
-            // is the no-authentication case, so turn them off.
-            ["CShells:Shells:Open:Features:OpenIdConnectExternalAuthentication"] = "false",
-            ["CShells:Shells:Open:Features:ElsaSecretsExternalAuthentication"] = "false",
-            ["CShells:Shells:Open:Features:ExternalAuthentication"] = "false"
+            // ConfigureAllShells enables OpenID Connect and Elsa Secrets external authentication on every shell.
+            // Both pull in ExternalAuthentication, which declares its dependency on Identity, so this shell —
+            // defined without Identity — builds with Identity pulled in (issue #9384) and no per-shell feature
+            // exclusions. Identity still needs its signing key, which the shipped appsettings only scopes to the
+            // Default shell.
+            ["CShells:Shells:Open:Features:Identity:SigningKey"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
         }));
     }
 }
