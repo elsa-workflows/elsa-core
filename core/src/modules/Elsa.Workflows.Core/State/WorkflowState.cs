@@ -42,6 +42,15 @@ public class WorkflowState
     /// can restore the owner tenant. States persisted before this field existed deserialize as
     /// <c>null</c> and keep loading as before.
     /// </remarks>
+    /// <remarks>
+    /// New states are stamped at creation by <c>WorkflowInstanceFactory</c> from the ambient tenant (the
+    /// default tenant <c>""</c> is omitted so its JSON stays byte-identical to pre-tenant states), and stores
+    /// backfill <c>null</c> from their row's concrete tenant on load. Restoring a suspended parent does not
+    /// switch the ambient tenant accessor, so child workflows spawned during a resumed execution see the
+    /// caller's ambient tenant. When upgrading from a version without this field, instances in the middle of
+    /// an admission checkpoint (whose fingerprints were recorded over tenant-less JSON) must complete before
+    /// upgrading; afterwards, concrete-tenanted rows are backfilled on load and re-fingerprint correctly.
+    /// </remarks>
     public string? TenantId { get; set; }
 
     /// <summary>

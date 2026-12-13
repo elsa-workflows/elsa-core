@@ -326,7 +326,9 @@ internal class DapperWorkflowInstanceStore(Store<WorkflowInstanceRecord> store, 
     {
         var workflowState = workflowStateSerializer.Deserialize(source.WorkflowState);
         // States persisted before WorkflowState.TenantId existed deserialize without one; the row is the owner of record.
-        if (workflowState != null)
+        // Only a concrete row tenant is injected; the default tenant ("") adds nothing and would
+        // change the serialized state, breaking admission fingerprints recorded at creation.
+        if (workflowState != null && !string.IsNullOrEmpty(source.TenantId))
             workflowState.TenantId ??= source.TenantId;
         return new()
         {

@@ -293,7 +293,9 @@ public class EFCoreWorkflowInstanceStore : IWorkflowInstanceStore
             _logger.LogWarning(exp, "Exception while deserializing workflow instance state: {InstanceId}. Reverting to default state", entity.Id);
         }
 
-        if (data != null)
+        // Only a concrete row tenant is injected; the default tenant ("") adds nothing and would
+        // change the serialized state, breaking admission fingerprints recorded at creation.
+        if (data != null && !string.IsNullOrEmpty(entity.TenantId))
             data.TenantId ??= entity.TenantId;
         entity.WorkflowState = data;
     }

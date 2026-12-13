@@ -52,7 +52,9 @@ public class WorkflowInstanceTenantTests
         await using var harness = new WorkflowInstanceTestHarness();
         var observedState = CaptureRunState(harness);
         var state = WorkflowInstanceTestHarness.CreateState();
-        state.TenantId = "tenant-b";
+
+        // The tenant is not set on the state by hand: the harness's manager stub stamps it the way the
+        // real factory + manager now do, exercising the first-run restore from a tenant-carrying state.
         harness.SetupNewInstance(state, "tenant-b");
 
         using var timeout = new CancellationTokenSource(TestTimeout);

@@ -1,4 +1,5 @@
 using Elsa.Common;
+using Elsa.Common.Multitenancy;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Management.Contracts;
 using Elsa.Workflows.Management.Entities;
@@ -8,12 +9,16 @@ using Elsa.Workflows.State;
 namespace Elsa.Workflows.Management.Services;
 
 /// <inheritdoc />
-public class WorkflowInstanceFactory(IIdentityGenerator identityGenerator, ISystemClock systemClock) : IWorkflowInstanceFactory
+public class WorkflowInstanceFactory(
+    IIdentityGenerator identityGenerator,
+    ISystemClock systemClock,
+    ITenantAccessor? tenantAccessor = null) : IWorkflowInstanceFactory
 {
     /// <inheritdoc />
     public WorkflowState CreateWorkflowState(Workflow workflow, WorkflowInstanceOptions? options = null)
     {
         var now = systemClock.UtcNow;
+        var tenantId = tenantAccessor?.TenantId;
         return new()
         {
             Id = string.IsNullOrEmpty(options?.WorkflowInstanceId) ? identityGenerator.GenerateId() : options.WorkflowInstanceId,
@@ -29,7 +34,12 @@ public class WorkflowInstanceFactory(IIdentityGenerator identityGenerator, ISyst
             CreatedAt = now,
             UpdatedAt = now,
             ParentWorkflowInstanceId = options?.ParentWorkflowInstanceId,
-            IsSystem = workflow.IsSystem
+            IsSystem = workflow.IsSystem,
+
+            // The owning tenant is stamped at creation so the first serialization already carries it and
+            // store-level backfills stay no-ops for new rows. The default tenant ("") is omitted, keeping
+            // its JSON byte-identical to states persisted before this field existed (ADR 0008).
+            TenantId = string.IsNullOrEmpty(tenantId) ? null : tenantId
         };
     }
 

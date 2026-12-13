@@ -31,7 +31,9 @@ public class MongoWorkflowInstanceStore(MongoDbStore<WorkflowInstance> mongoDbSt
     private static WorkflowInstance InjectRowTenant(WorkflowInstance instance)
     {
         // States persisted before WorkflowState.TenantId existed deserialize without one; the document is the owner of record.
-        if (instance.WorkflowState != null)
+        // Only a concrete row tenant is injected; the default tenant ("") adds nothing and would
+        // change the serialized state, breaking admission fingerprints recorded at creation.
+        if (instance.WorkflowState != null && !string.IsNullOrEmpty(instance.TenantId))
             instance.WorkflowState.TenantId ??= instance.TenantId;
         return instance;
     }
