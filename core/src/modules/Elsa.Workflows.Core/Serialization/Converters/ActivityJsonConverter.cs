@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Expressions.Contracts;
@@ -21,6 +22,16 @@ public class ActivityJsonConverter(
     IServiceProvider serviceProvider)
     : JsonConverter<IActivity>
 {
+    /*
+     * The copies of the incoming options this converter hands to the (de)serializer, cached per
+     * incoming options instance. System.Text.Json only shares metadata between options that hold
+     * the same converter instances, so cloning per read or write rebuilt the metadata for every
+     * activity of every call (see #9460). Each instance of this converter keeps its own cache, so
+     * each host or tenant keeps its own copy and never shares the stale converters of #8131.
+     */
+    private readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> _readerOptions = new();
+    private readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> _writerOptions = new();
+
     /// <inheritdoc />
     public override IActivity Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
@@ -38,7 +49,7 @@ public class ActivityJsonConverter(
             activityTypeName = GetActivityDetails(activityRoot, out activityTypeVersion, out activityDescriptor);
         }
 
-        var clonedOptions = GetClonedOptions(options);
+        var clonedOptions = _readerOptions.GetValue(options, GetClonedOptions);
         // If the activity type is not found, create a NotFoundActivity instead.
         if (activityDescriptor == null)
         {
@@ -97,11 +108,14 @@ public class ActivityJsonConverter(
     /// <inheritdoc />
     public override void Write(Utf8JsonWriter writer, IActivity value, JsonSerializerOptions options)
     {
-        var clonedOptions = GetClonedWriterOptions(options);
         var activityDescriptor = activityRegistry.Find(value.Type, value.Version);
 
-        // Give the activity descriptor a chance to customize the serializer options.
-        clonedOptions = activityDescriptor?.ConfigureSerializerOptions?.Invoke(clonedOptions) ?? clonedOptions;
+        // Give the activity descriptor a chance to customize the serializer options. A descriptor
+        // that does so always gets a fresh copy, so it never mutates the options shared through the
+        // cache, which becomes read-only after its first use.
+        var clonedOptions = activityDescriptor?.ConfigureSerializerOptions != null
+            ? activityDescriptor.ConfigureSerializerOptions(GetClonedWriterOptions(options))
+            : _writerOptions.GetValue(options, GetClonedWriterOptions);
 
         activityWriter.WriteActivity(writer, value, clonedOptions);
     }
