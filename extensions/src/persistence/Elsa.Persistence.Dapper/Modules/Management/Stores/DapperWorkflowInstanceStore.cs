@@ -325,6 +325,9 @@ internal class DapperWorkflowInstanceStore(Store<WorkflowInstanceRecord> store, 
     private WorkflowInstance Map(WorkflowInstanceRecord source)
     {
         var workflowState = workflowStateSerializer.Deserialize(source.WorkflowState);
+        // States persisted before WorkflowState.TenantId existed deserialize without one; the row is the owner of record.
+        if (workflowState != null)
+            workflowState.TenantId ??= source.TenantId;
         return new()
         {
             Id = source.Id,

@@ -25,14 +25,22 @@ public class MongoWorkflowInstanceStore(MongoDbStore<WorkflowInstance> mongoDbSt
     /// <inheritdoc />
     public async ValueTask<WorkflowInstance?> FindAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
-        return await mongoDbStore.FindManyAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken).FirstOrDefault();
+        return (await mongoDbStore.FindManyAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).FirstOrDefault();
+    }
+
+    private static WorkflowInstance InjectRowTenant(WorkflowInstance instance)
+    {
+        // States persisted before WorkflowState.TenantId existed deserialize without one; the document is the owner of record.
+        if (instance.WorkflowState != null)
+            instance.WorkflowState.TenantId ??= instance.TenantId;
+        return instance;
     }
 
     /// <inheritdoc />
     public async ValueTask<Page<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, PageArgs pageArgs, CancellationToken cancellationToken = default)
     {
         var count = await mongoDbStore.CountAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken);
-        var documents = await mongoDbStore.FindManyAsync(query => Paginate(Filter(query, filter), pageArgs), filter.TenantAgnostic, cancellationToken).ToList();
+        var documents = (await mongoDbStore.FindManyAsync(query => Paginate(Filter(query, filter), pageArgs), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).ToList();
         return Page.Of(documents, count);
     }
 
@@ -40,20 +48,20 @@ public class MongoWorkflowInstanceStore(MongoDbStore<WorkflowInstance> mongoDbSt
     public async ValueTask<Page<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, PageArgs pageArgs, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default)
     {
         var count = await mongoDbStore.CountAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken);
-        var documents = await mongoDbStore.FindManyAsync(query => OrderAndPaginate(Filter(query, filter), order, pageArgs), filter.TenantAgnostic, cancellationToken).ToList();
+        var documents = (await mongoDbStore.FindManyAsync(query => OrderAndPaginate(Filter(query, filter), order, pageArgs), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).ToList();
         return Page.Of(documents, count);
     }
 
     /// <inheritdoc />
     public async ValueTask<IEnumerable<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
-        return await mongoDbStore.FindManyAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken).ToList().AsEnumerable();
+        return (await mongoDbStore.FindManyAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).AsEnumerable();
     }
 
     /// <inheritdoc />
     public async ValueTask<IEnumerable<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default)
     {
-        return await mongoDbStore.FindManyAsync(query => Order(Filter(query, filter), order), filter.TenantAgnostic, cancellationToken).ToList().AsEnumerable();
+        return (await mongoDbStore.FindManyAsync(query => Order(Filter(query, filter), order), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).AsEnumerable();
     }
 
     /// <inheritdoc />

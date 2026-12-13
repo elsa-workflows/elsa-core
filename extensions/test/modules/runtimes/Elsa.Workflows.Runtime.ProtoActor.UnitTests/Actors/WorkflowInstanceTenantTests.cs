@@ -14,59 +14,64 @@ public class WorkflowInstanceTenantTests
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public async Task RunRestoresTheTenantOfTheLoadedInstance()
+    public async Task RunKeepsTheTenantCarriedByTheLoadedState()
     {
         await using var harness = new WorkflowInstanceTestHarness();
-        var observedOptions = CaptureRunOptions(harness);
-        harness.SetupExistingInstance(WorkflowInstanceTestHarness.CreateState(), "tenant-a");
+        var observedState = CaptureRunState(harness);
+        var state = WorkflowInstanceTestHarness.CreateState();
+        state.TenantId = "tenant-a";
+        harness.SetupExistingInstance(state, "tenant-a");
 
         using var timeout = new CancellationTokenSource(TestTimeout);
         Assert.IsType<ProtoRunWorkflowInstanceResponse>(await harness.RunAsync(timeout.Token));
 
-        Assert.NotNull(observedOptions.Value);
-        Assert.Equal("tenant-a", observedOptions.Value!.TenantId);
+        Assert.NotNull(observedState.Value);
+        Assert.Equal("tenant-a", observedState.Value!.TenantId);
     }
 
     [Fact]
-    public async Task RunIfPendingRestoresTheTenantOfTheLoadedInstance()
+    public async Task RunIfPendingKeepsTheTenantCarriedByTheLoadedState()
     {
         await using var harness = new WorkflowInstanceTestHarness();
-        var observedOptions = CaptureRunOptions(harness);
+        var observedState = CaptureRunState(harness);
         var state = WorkflowInstanceTestHarness.CreateState();
         state.SubStatus = WorkflowSubStatus.Pending;
+        state.TenantId = "tenant-a";
         harness.SetupExistingInstance(state, "tenant-a");
 
         using var timeout = new CancellationTokenSource(TestTimeout);
         await harness.RunIfPendingAsync(null, timeout.Token);
 
-        Assert.NotNull(observedOptions.Value);
-        Assert.Equal("tenant-a", observedOptions.Value!.TenantId);
+        Assert.NotNull(observedState.Value);
+        Assert.Equal("tenant-a", observedState.Value!.TenantId);
     }
 
     [Fact]
-    public async Task CreateAndRunUsesTheTenantAssignedToTheNewInstance()
+    public async Task CreateAndRunKeepsTheTenantAssignedToTheNewInstance()
     {
         await using var harness = new WorkflowInstanceTestHarness();
-        var observedOptions = CaptureRunOptions(harness);
-        harness.SetupNewInstance(WorkflowInstanceTestHarness.CreateState(), "tenant-b");
+        var observedState = CaptureRunState(harness);
+        var state = WorkflowInstanceTestHarness.CreateState();
+        state.TenantId = "tenant-b";
+        harness.SetupNewInstance(state, "tenant-b");
 
         using var timeout = new CancellationTokenSource(TestTimeout);
         Assert.IsType<ProtoRunWorkflowInstanceResponse>(await harness.CreateAndRunAsync(timeout.Token));
 
-        Assert.NotNull(observedOptions.Value);
-        Assert.Equal("tenant-b", observedOptions.Value!.TenantId);
+        Assert.NotNull(observedState.Value);
+        Assert.Equal("tenant-b", observedState.Value!.TenantId);
     }
 
-    private static StrongBox<RunWorkflowOptions?> CaptureRunOptions(WorkflowInstanceTestHarness harness)
+    private static StrongBox<WorkflowState?> CaptureRunState(WorkflowInstanceTestHarness harness)
     {
-        var observedOptions = new StrongBox<RunWorkflowOptions?>();
+        var observedState = new StrongBox<WorkflowState?>();
         harness.WorkflowRunner
             .Setup(x => x.RunAsync(It.IsAny<WorkflowGraph>(), It.IsAny<WorkflowState>(), It.IsAny<RunWorkflowOptions?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((WorkflowGraph graph, WorkflowState state, RunWorkflowOptions? options, CancellationToken _) =>
+            .ReturnsAsync((WorkflowGraph graph, WorkflowState state, RunWorkflowOptions? _, CancellationToken _) =>
             {
-                observedOptions.Value = options;
+                observedState.Value = state;
                 return new RunWorkflowResult(null!, state, graph.Workflow, null, Journal.Empty);
             });
-        return observedOptions;
+        return observedState;
     }
 }

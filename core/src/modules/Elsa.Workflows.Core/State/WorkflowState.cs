@@ -34,6 +34,17 @@ public class WorkflowState
     public string? ParentWorkflowInstanceId { get; set; }
 
     /// <summary>
+    /// The ID of the tenant that owns the workflow instance.
+    /// </summary>
+    /// <remarks>
+    /// The workflow definition can be tenant-agnostic (<c>*</c>) while the instance belongs to a concrete tenant.
+    /// The tenant is carried with the state so every runtime that receives only a <see cref="WorkflowState"/>
+    /// can restore the owner tenant. States persisted before this field existed deserialize as
+    /// <c>null</c> and keep loading as before.
+    /// </remarks>
+    public string? TenantId { get; set; }
+
+    /// <summary>
     /// The correlation ID of the workflow, if any.
     /// </summary>
     public string? CorrelationId { get; set; }

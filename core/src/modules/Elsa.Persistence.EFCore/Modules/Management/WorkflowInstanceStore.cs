@@ -292,6 +292,9 @@ public class EFCoreWorkflowInstanceStore : IWorkflowInstanceStore
         {
             _logger.LogWarning(exp, "Exception while deserializing workflow instance state: {InstanceId}. Reverting to default state", entity.Id);
         }
+
+        if (data != null)
+            data.TenantId ??= entity.TenantId;
         entity.WorkflowState = data;
     }
 
