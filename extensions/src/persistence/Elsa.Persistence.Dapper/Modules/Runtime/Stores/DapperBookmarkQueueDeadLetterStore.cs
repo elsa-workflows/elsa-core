@@ -112,6 +112,7 @@ internal sealed class DapperBookmarkQueueDeadLetterStore(Store<BookmarkQueueDead
             .Is(nameof(BookmarkQueueDeadLetterRecord.OriginalQueueItemId), filter.OriginalQueueItemId)
             .In(nameof(BookmarkQueueDeadLetterRecord.OriginalQueueItemId), filter.OriginalQueueItemIds)
             .Is(nameof(BookmarkQueueDeadLetterRecord.WorkflowInstanceId), filter.WorkflowInstanceId)
+            .In(nameof(BookmarkQueueDeadLetterRecord.WorkflowInstanceId), filter.WorkflowInstanceIds)
             .LessThan(nameof(BookmarkQueueDeadLetterRecord.DeadLetteredAt), filter.DeadLetteredAtLessThan);
     }
 

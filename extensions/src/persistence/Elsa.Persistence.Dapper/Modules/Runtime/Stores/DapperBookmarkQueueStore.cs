@@ -94,6 +94,7 @@ internal class DapperBookmarkQueueStore(Store<BookmarkQueueItemRecord> store, IP
             .Is(nameof(BookmarkQueueItemRecord.Id), filter.Id)
             .In(nameof(BookmarkQueueItemRecord.Id), filter.Ids)
             .Is(nameof(BookmarkQueueItemRecord.WorkflowInstanceId), filter.WorkflowInstanceId)
+            .In(nameof(BookmarkQueueItemRecord.WorkflowInstanceId), filter.WorkflowInstanceIds)
             .Is(nameof(BookmarkQueueItemRecord.BookmarkId), filter.BookmarkId)
             .Is(nameof(BookmarkQueueItemRecord.StimulusHash), filter.BookmarkHash)
             .Is(nameof(BookmarkQueueItemRecord.ActivityInstanceId), filter.ActivityInstanceId)
