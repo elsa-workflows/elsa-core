@@ -74,4 +74,30 @@ public class WorkflowInstanceFactoryTenantTests
 
         Assert.Equal("tenant-a", instance!.WorkflowState.TenantId);
     }
+
+    [Fact]
+    public void CreateWorkflowInstance_WithAmbientTenant_StampsTheRowTenant()
+    {
+        // The persisted row must carry the same owner tenant as its state: TenantId is a concurrency
+        // token, so a later state save against a row stamped with the entity default conflicts.
+        var tenantAccessor = new DefaultTenantAccessor();
+        var factory = CreateFactory(tenantAccessor);
+
+        WorkflowInstance? instance;
+        using (tenantAccessor.PushContext(new Tenant { Id = "tenant-a" }))
+            instance = factory.CreateWorkflowInstance(CreateWorkflow());
+
+        Assert.Equal("tenant-a", instance!.TenantId);
+    }
+
+    [Fact]
+    public void CreateWorkflowInstance_WithDefaultTenant_KeepsTheRowAndStateAgreed()
+    {
+        var tenantAccessor = new DefaultTenantAccessor();
+        var factory = CreateFactory(tenantAccessor);
+
+        var instance = factory.CreateWorkflowInstance(CreateWorkflow());
+
+        Assert.Equal(instance.WorkflowState.TenantId, instance.TenantId);
+    }
 }

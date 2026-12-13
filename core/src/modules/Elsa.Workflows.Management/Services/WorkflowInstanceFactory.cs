@@ -52,6 +52,11 @@ public class WorkflowInstanceFactory(
             Id = workflowState.Id,
             ParentWorkflowInstanceId = workflowState.ParentWorkflowInstanceId,
             WorkflowState = workflowState,
+
+            // The row must carry the same owner tenant as its state: TenantId is a concurrency token
+            // and a query-filter value, so inserting the entity default while the state carries the
+            // owning tenant makes every later state save conflict with the stored row.
+            TenantId = workflowState.TenantId,
             DefinitionId = workflowState.DefinitionId,
             DefinitionVersionId = workflowState.DefinitionVersionId,
             Version = workflowState.DefinitionVersion,
