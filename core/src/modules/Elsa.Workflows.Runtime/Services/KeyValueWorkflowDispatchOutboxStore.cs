@@ -22,13 +22,22 @@ public class KeyValueWorkflowDispatchOutboxStore(
     private const string StateKeyPrefix = "Elsa:WorkflowDispatchOutbox:State:";
     private const string LegacyScanCompletedKeyPrefix = $"{StateKeyPrefix}LegacyScanCompleted:";
 
+    /// <summary>
+    /// The age a recovery key may reach while its item is still missing before the recovery scan drops it.
+    /// A shorter period risks dropping the key of an in-flight save; a longer period delays cleanup of
+    /// keys whose save aborted before writing the item.
+    /// </summary>
+    private static readonly TimeSpan RecoveryGracePeriod = TimeSpan.FromMinutes(1);
+
     /// <inheritdoc />
     public async Task SaveAsync(WorkflowDispatchOutboxItem item, CancellationToken cancellationToken = default)
     {
+        // The timestamp lets the recovery scan distinguish the key of an in-flight save from a dangling
+        // key of a save that aborted before writing its item. See FindRecoveryItemsAsync.
         await keyValueStore.SaveAsync(new SerializedKeyValuePair
         {
             Key = GetRecoveryKey(item.Id),
-            SerializedValue = item.Id,
+            SerializedValue = $"{item.Id}|{DateTimeOffset.UtcNow.UtcTicks}",
             TenantId = item.TenantId
         }, cancellationToken);
 
@@ -178,20 +187,30 @@ public class KeyValueWorkflowDispatchOutboxStore(
         if (recoveryRecords.Count == 0)
             return [];
 
-        var itemKeys = recoveryRecords.Select(x => GetItemKey(x.SerializedValue)).ToList();
+        var nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        var parsedRecords = recoveryRecords
+            .Select(record => (Record: record, Parsed: ParseRecoveryValue(record.SerializedValue)))
+            .ToList();
+
+        var itemKeys = parsedRecords.Select(x => GetItemKey(x.Parsed.Id)).ToList();
         var itemRecords = (await keyValueStore.FindManyAsync(new KeyValueFilter { Keys = itemKeys }, cancellationToken)).ToDictionary(x => x.Key);
         var items = new List<WorkflowDispatchOutboxItem>();
 
-        foreach (var recoveryRecord in recoveryRecords)
+        foreach (var (recoveryRecord, parsed) in parsedRecords)
         {
-            var id = recoveryRecord.SerializedValue;
+            var id = parsed.Id;
 
             if (!itemRecords.TryGetValue(GetItemKey(id), out var itemRecord))
             {
                 // The item is missing, but a concurrent SaveAsync may be about to write it: SaveAsync writes the recovery key first.
-                // Only drop the recovery key here. Never delete indexes: SaveAsync writes them after the item, so an index
-                // seen now would belong to that save, and indexes without an item are cleaned up by FindIndexedItemsAsync.
-                // Residual: a crash between the item and index writes after this delete leaves an unindexed item; see #9412.
+                // Keep the key of an in-flight save so this pass cannot strand an item that is written after it. Never delete
+                // indexes: SaveAsync writes them after the item, so an index seen now would belong to that save, and indexes
+                // without an item are cleaned up by FindIndexedItemsAsync. Drop a stale key so dangling keys do not sit at the
+                // front of the ordered scan and starve later ones; a crash between the item and index writes is recovered on
+                // the next pass because the item is then present and indexed. See #9412.
+                if (nowTicks - parsed.WrittenAtTicks < RecoveryGracePeriod.Ticks)
+                    continue;
+
                 await keyValueStore.DeleteAsync(recoveryRecord.Key, cancellationToken);
                 continue;
             }
@@ -318,6 +337,23 @@ public class KeyValueWorkflowDispatchOutboxStore(
     private static string GetIndexByIdKey(string id) => $"{IndexByIdKeyPrefix}{id}";
 
     private static string GetRecoveryKey(string id) => $"{RecoveryKeyPrefix}{id}";
+
+    /// <summary>
+    /// Reads the item id and the write timestamp of a recovery value.
+    /// </summary>
+    /// <param name="value">The serialized recovery value.</param>
+    /// <returns>The item id and the UTC ticks at which <c>SaveAsync</c> wrote the key. A value written by an
+    /// earlier version holds the id only; such a value has no timestamp and is treated as written at the
+    /// beginning of time, so the recovery scan cleans it up as before.</returns>
+    private static (string Id, long WrittenAtTicks) ParseRecoveryValue(string value)
+    {
+        var separatorIndex = value.LastIndexOf('|');
+
+        if (separatorIndex >= 0 && long.TryParse(value.AsSpan(separatorIndex + 1), out var writtenAtTicks))
+            return (value[..separatorIndex], writtenAtTicks);
+
+        return (value, 0L);
+    }
 
     /// <summary>
     /// Per-tenant marker. The default tenant <c>""</c> yields a trailing colon, which is
