@@ -165,7 +165,26 @@ public class BackgroundActivityInvokerMiddleware(
             workflowExecutionContext.Bookmarks.Remove(resumedBookmark);
         }
 
-        throw new BackgroundActivityException(faultState);
+        throw ReconstructExceptionIfAny(faultState) ?? new BackgroundActivityException(faultState);
+    }
+
+    /// <summary>
+    /// Rebuilds the original exception from its captured state when its identity-carrying properties were preserved, so
+    /// that fault handlers that inspect the exception type see the same type as they would for a foreground fault
+    /// (#9256). Returns null when the state cannot be reconstructed; the caller then raises the background wrapper.
+    /// </summary>
+    private static Exception? ReconstructExceptionIfAny(ExceptionState faultState)
+    {
+        if (faultState.Type != typeof(FaultException)
+            || faultState.Metadata is not { } metadata
+            || !metadata.TryGetValue(nameof(FaultException.Code), out var code)
+            || !metadata.TryGetValue(nameof(FaultException.Category), out var category)
+            || !metadata.TryGetValue(nameof(FaultException.Type), out var type))
+        {
+            return null;
+        }
+
+        return new FaultException(code, category, type, faultState.Message);
     }
 
     /// <summary>

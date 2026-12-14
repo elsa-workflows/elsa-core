@@ -4,6 +4,7 @@ using Elsa.Testing.Shared;
 using Elsa.Testing.Shared.Activities;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Attributes;
+using Elsa.Workflows.Exceptions;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Memory;
@@ -146,6 +147,36 @@ public class BackgroundActivityFaultTests
         AssertFaultPropagated(settled);
     }
 
+    [Theory(DisplayName = "A fault handler sees the FaultException with its code whether the activity ran in the foreground or in the background")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FaultExceptionCodeReachesFaultHandlers(bool runAsynchronously)
+    {
+        FaultRecordingContainer.SeenFaults.Clear();
+        var root = new Sequence
+        {
+            Activities =
+            {
+                new FaultRecordingContainer
+                {
+                    Activities =
+                    {
+                        new FaultingActivity { Id = FaultingActivity.ActivityId, RunAsynchronously = runAsynchronously }
+                    }
+                },
+                new WriteLine("Runs after the claimed fault") { Id = NextActivityId }
+            }
+        };
+
+        var settled = await RunUntilSettledAsync(root);
+
+        Assert.Equal(WorkflowStatus.Finished, settled.State.Status);
+        Assert.Equal(WorkflowSubStatus.Finished, settled.State.SubStatus);
+        var fault = Assert.Single(FaultRecordingContainer.SeenFaults);
+        var faultException = Assert.IsType<FaultException>(fault);
+        Assert.Equal(FaultingActivity.FaultCode, faultException.Code);
+    }
+
     private static Sequence FailThenNext(IActivity failingActivity) => new()
     {
         Activities =
@@ -220,7 +251,9 @@ public class BackgroundActivityFaultTests
                     .AddActivity<FailingActivity>()
                     .AddActivity<FailingJobActivity>()
                     .AddActivity<CancellingActivity>()
+                    .AddActivity<FaultingActivity>()
                     .AddActivity<ClaimingContainer>()
+                    .AddActivity<FaultRecordingContainer>()
                     .AddActivity<WriteThenFailActivity>()
                     .AddActivity<RecordValueActivity>()
                     .UseWorkflowRuntime());
@@ -284,6 +317,17 @@ public class BackgroundActivityFaultTests
         protected override void Execute(ActivityExecutionContext context) => throw new TaskCanceledException(FailureMessage);
     }
 
+    /// <summary>Throws a coded FaultException, like an activity implementing a BPMN error would.</summary>
+    [Activity("Elsa.Test", Kind = ActivityKind.Task)]
+    private class FaultingActivity : CodeActivity
+    {
+        public const string ActivityId = "FaultingActivity";
+        public const string FaultCode = "OrderLimitExceeded";
+
+        protected override void Execute(ActivityExecutionContext context) =>
+            throw new FaultException(FaultCode, "Test", "Business", FailureMessage);
+    }
+
     /// <summary>Writes its output, journal data and a property, then throws.</summary>
     [Activity("Elsa.Test", Kind = ActivityKind.Task)]
     private class WriteThenFailActivity : CodeActivity<string>
@@ -342,6 +386,25 @@ public class BackgroundActivityFaultTests
 
         private static async ValueTask ClaimAndCancelChildAsync(FaultSignal signal, SignalContext context)
         {
+            context.StopPropagation();
+            await signal.FaultedContext.CancelActivityAsync();
+            await context.ReceiverActivityExecutionContext.CompleteActivityAsync();
+        }
+    }
+
+    /// <summary>Claims every fault of its children and records the exception each fault handler is offered.</summary>
+    private class FaultRecordingContainer : TestContainer
+    {
+        internal static readonly System.Collections.Concurrent.ConcurrentQueue<Exception> SeenFaults = new();
+
+        public FaultRecordingContainer()
+        {
+            OnSignalReceived<FaultSignal>(ClaimAndRecordAsync);
+        }
+
+        private async ValueTask ClaimAndRecordAsync(FaultSignal signal, SignalContext context)
+        {
+            SeenFaults.Enqueue(signal.Exception);
             context.StopPropagation();
             await signal.FaultedContext.CancelActivityAsync();
             await context.ReceiverActivityExecutionContext.CompleteActivityAsync();
