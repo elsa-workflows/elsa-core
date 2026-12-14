@@ -1,3 +1,4 @@
+using Elsa.Extensions;
 using Elsa.Persistence.EFCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -13,5 +14,7 @@ public abstract class EFCoreExternalAuthenticationPersistenceShellFeatureBase : 
     protected override void OnConfiguring(IServiceCollection services)
     {
         services.AddExternalAuthenticationEntityFrameworkCore();
+        // The persisted links refer to Elsa users; refuse to boot when this shell keeps those users in memory.
+        services.AddStartupTask<RequireDurableIdentityUserStoreStartupTask>();
     }
 }
