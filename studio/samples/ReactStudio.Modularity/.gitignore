@@ -1,4 +1,8 @@
-artifacts/
+artifacts/*
+# Keep the local feed folder present (empty) so restore does not fail when it is missing.
+!artifacts/feed/
+artifacts/feed/*
+!artifacts/feed/.gitkeep
 client/dist/
 client/test-results/
 client/playwright-report/
