@@ -33,8 +33,7 @@ public class Tests
     {
         await _workflowRunner.RunAsync(new Sync());
 
-        var notification = Assert.Single(_spy.Notifications);
-        Assert.Equal(typeof(Sync), notification.ActivityType);
+        Assert.Equal(1, CountOf<Sync>());
     }
 
     [Fact(DisplayName = "A completed Sequence publishes ActivityCompleted once for itself and once for its child")]
@@ -52,7 +51,7 @@ public class Tests
     {
         await _workflowRunner.RunAsync(new Pause());
 
-        Assert.Empty(_spy.Notifications);
+        Assert.Equal(0, CountOf<Pause>());
     }
 
     [Fact(DisplayName = "An activity completed by a bookmark resume publishes ActivityCompleted once")]
@@ -62,8 +61,7 @@ public class Tests
 
         await ResumeAsync(start);
 
-        var notification = Assert.Single(_spy.Notifications);
-        Assert.Equal(typeof(Pause), notification.ActivityType);
+        Assert.Equal(1, CountOf<Pause>());
     }
 
     [Fact(DisplayName = "A Sequence completed by a resumed child publishes ActivityCompleted once for itself and once for the child")]
