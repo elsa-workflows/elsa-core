@@ -22,7 +22,7 @@ public class DefaultCommitStateHandlerTests
         fixture.BookmarkPersister.When(x => x.PersistBookmarksAsync(Arg.Any<UpdateBookmarksRequest>())).Do(_ => Assert.True(fixture.Transaction.IsExecuting));
         fixture.ActivityExecutionLogSink.When(x => x.PersistExecutionLogsAsync(fixture.WorkflowExecutionContext, Arg.Any<CancellationToken>())).Do(_ => Assert.True(fixture.Transaction.IsExecuting));
         fixture.WorkflowExecutionLogSink.When(x => x.PersistExecutionLogsAsync(fixture.WorkflowExecutionContext, Arg.Any<CancellationToken>())).Do(_ => Assert.True(fixture.Transaction.IsExecuting));
-        fixture.VariablePersistenceManager.When(x => x.SaveVariablesAsync(fixture.WorkflowExecutionContext)).Do(_ => Assert.True(fixture.Transaction.IsExecuting));
+        fixture.VariablePersistenceManager.When(x => x.SaveVariablesAsync(fixture.WorkflowExecutionContext, Arg.Any<CancellationToken>())).Do(_ => Assert.True(fixture.Transaction.IsExecuting));
         fixture.WorkflowInstanceManager.When(x => x.SaveAsync(fixture.WorkflowState, Arg.Any<CancellationToken>())).Do(_ => Assert.True(fixture.Transaction.IsExecuting));
 
         await fixture.Handler.CommitAsync(fixture.WorkflowExecutionContext, fixture.WorkflowState);
@@ -71,6 +71,76 @@ public class DefaultCommitStateHandlerTests
             Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task CommitAsync_WhenCallerTokenIsAlreadyCancelled_DoesNotCommit()
+    {
+        var fixture = await CommitTestFixture.CreateAsync();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            fixture.Handler.CommitAsync(fixture.WorkflowExecutionContext, fixture.WorkflowState, cts.Token));
+
+        Assert.False(fixture.Transaction.Executed);
+        await fixture.BookmarkPersister.DidNotReceive().PersistBookmarksAsync(Arg.Any<UpdateBookmarksRequest>());
+        await fixture.WorkflowInstanceManager.DidNotReceive().SaveAsync(Arg.Any<WorkflowState>(), Arg.Any<CancellationToken>());
+        await fixture.NotificationSender.DidNotReceive().SendAsync(Arg.Any<WorkflowStateCommitted>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CommitAsync_WhenTokenIsCancelledDuringBookmarkPersist_StillSavesInstance()
+    {
+        using var contextCts = new CancellationTokenSource();
+        using var callerCts = new CancellationTokenSource();
+        var fixture = await CommitTestFixture.CreateAsync(contextCts.Token);
+        var variables = new RecordingVariablePersistenceManager();
+        var handler = new DefaultCommitStateHandler(
+            fixture.WorkflowInstanceManager,
+            fixture.BookmarkPersister,
+            variables,
+            fixture.Transaction,
+            fixture.NotificationBuffer,
+            fixture.NotificationSender,
+            fixture.ActivityExecutionLogSink,
+            fixture.WorkflowExecutionLogSink);
+        fixture.WorkflowInstanceManager.SaveAsync(fixture.WorkflowState, Arg.Any<CancellationToken>()).Returns(fixture.WorkflowInstance);
+        fixture.BookmarkPersister.When(x => x.PersistBookmarksAsync(Arg.Any<UpdateBookmarksRequest>())).Do(_ =>
+        {
+            contextCts.Cancel();
+            callerCts.Cancel();
+        });
+
+        await handler.CommitAsync(fixture.WorkflowExecutionContext, fixture.WorkflowState, callerCts.Token);
+
+        Assert.Equal(CancellationToken.None, variables.LastSaveToken);
+        await fixture.WorkflowInstanceManager.Received(1).SaveAsync(fixture.WorkflowState, CancellationToken.None);
+        Assert.True(fixture.Transaction.Completed);
+        await fixture.NotificationSender.Received(1).SendAsync(
+            Arg.Is<WorkflowStateCommitted>(x => x.WorkflowInstance == fixture.WorkflowInstance && x.WorkflowState == fixture.WorkflowState),
+            callerCts.Token);
+    }
+
+    private class RecordingVariablePersistenceManager : IVariablePersistenceManager
+    {
+        public CancellationToken? LastSaveToken { get; private set; }
+
+        public Task LoadVariablesAsync(WorkflowExecutionContext context, IEnumerable<string>? excludeTags = default) => Task.CompletedTask;
+
+        public Task SaveVariablesAsync(WorkflowExecutionContext context) =>
+            SaveVariablesAsync(context, context.CancellationToken);
+
+        public Task SaveVariablesAsync(WorkflowExecutionContext context, CancellationToken cancellationToken)
+        {
+            LastSaveToken = cancellationToken;
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        }
+
+        public Task DeleteVariablesAsync(ActivityExecutionContext context, IEnumerable<string>? includeTags = default) => Task.CompletedTask;
+
+        public Task DeleteVariablesAsync(WorkflowExecutionContext context, IEnumerable<string>? includeTags = default) => Task.CompletedTask;
+    }
+
     private class CommitTestFixture
     {
         private CommitTestFixture(ActivityExecutionContext activityExecutionContext)
@@ -108,10 +178,10 @@ public class DefaultCommitStateHandlerTests
         public RecordingWorkflowCommitTransaction Transaction { get; } = new();
         public DefaultCommitStateHandler Handler { get; }
 
-        public static async Task<CommitTestFixture> CreateAsync()
+        public static async Task<CommitTestFixture> CreateAsync(CancellationToken cancellationToken = default)
         {
             var fixture = new ActivityTestFixture(new WriteLine("Test"));
-            var activityExecutionContext = await fixture.BuildAsync();
+            var activityExecutionContext = await fixture.BuildAsync(cancellationToken);
             return new(activityExecutionContext);
         }
     }

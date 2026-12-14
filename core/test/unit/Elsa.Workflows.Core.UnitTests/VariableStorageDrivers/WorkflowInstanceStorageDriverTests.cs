@@ -1,3 +1,4 @@
+using System.Dynamic;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -132,6 +133,76 @@ public class WorkflowInstanceStorageDriverTests
     }
 
     [Fact]
+    public async Task WriteThenRead_WhenVariableIsExpandoObjectArray_RestoresElements()
+    {
+        // Arrange
+        var harness = CreateHarness(new Variable<ExpandoObject[]>("Items", []));
+        const string id = "itemsVariable";
+        var value = new ExpandoObject[] { CreateExpando(1), CreateExpando(2) };
+
+        // Act
+        await harness.Driver.WriteAsync(id, value, harness.Context);
+        var read = await harness.Driver.ReadAsync(id, harness.Context);
+
+        // Assert
+        var restored = Assert.IsType<ExpandoObject[]>(read);
+        Assert.Collection(
+            restored,
+            item => Assert.Equal(1L, Convert.ToInt64(((IDictionary<string, object?>)item)["id"])),
+            item => Assert.Equal(2L, Convert.ToInt64(((IDictionary<string, object?>)item)["id"])));
+    }
+
+    [Fact]
+    public async Task WriteThenRead_WhenVariableIsExpandoObject_RestoresProperties()
+    {
+        // Arrange
+        var harness = CreateHarness(new Variable<ExpandoObject>("Item", new ExpandoObject()));
+        const string id = "itemVariable";
+
+        // Act
+        await harness.Driver.WriteAsync(id, CreateExpando(1), harness.Context);
+        var read = await harness.Driver.ReadAsync(id, harness.Context);
+
+        // Assert
+        // A single ExpandoObject is deserialized without the payload serializer options, so JSON numbers stay JsonElement.
+        var restored = Assert.IsType<ExpandoObject>(read);
+        var storedId = Assert.IsType<JsonElement>(((IDictionary<string, object?>)restored)["id"]);
+        Assert.Equal(1, storedId.GetInt32());
+    }
+
+    [Fact]
+    public async Task WriteThenRead_WhenVariableIsDictionaryArray_RestoresDictionaries()
+    {
+        // Arrange
+        var harness = CreateHarness(new Variable<IDictionary<string, object>[]>("Items", []));
+        const string id = "itemsVariable";
+        IDictionary<string, object>[] value =
+        [
+            new Dictionary<string, object> { ["id"] = 1 },
+            new Dictionary<string, object> { ["id"] = 2 }
+        ];
+
+        // Act
+        await harness.Driver.WriteAsync(id, value, harness.Context);
+        var read = await harness.Driver.ReadAsync(id, harness.Context);
+
+        // Assert
+        var restored = Assert.IsType<IDictionary<string, object>[]>(read);
+        Assert.Collection(
+            restored,
+            item =>
+            {
+                var dictionary = Assert.IsType<Dictionary<string, object>>(item);
+                Assert.Equal(1L, Convert.ToInt64(dictionary["id"]));
+            },
+            item =>
+            {
+                var dictionary = Assert.IsType<Dictionary<string, object>>(item);
+                Assert.Equal(2L, Convert.ToInt64(dictionary["id"]));
+            });
+    }
+
+    [Fact]
     public async Task ReadAsync_WhenConvertFails_DoesNotReturnUntypedJsonNode()
     {
         var harness = CreateHarness(new Variable<int>("count", 0));
@@ -204,6 +275,13 @@ public class WorkflowInstanceStorageDriverTests
         {
             [id] = JsonNode.Parse("""{"foo":"bar"}""")!
         };
+    }
+
+    private static ExpandoObject CreateExpando(int id)
+    {
+        var expando = new ExpandoObject();
+        ((IDictionary<string, object?>)expando)["id"] = id;
+        return expando;
     }
 
     private static CyclicValue CreateUnserializableValue()

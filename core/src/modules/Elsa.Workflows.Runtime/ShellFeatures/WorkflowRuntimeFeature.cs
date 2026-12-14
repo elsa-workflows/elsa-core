@@ -382,6 +382,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddNotificationHandler<IndexTriggers>()
             .AddNotificationHandler<CancelBackgroundActivities>()
             .AddNotificationHandler<DeleteBookmarks>()
+            .AddNotificationHandler<DeleteBookmarkQueueItems>()
             .AddNotificationHandler<DeleteTriggers>()
             .AddNotificationHandler<DeleteActivityExecutionLogRecords>()
             .AddNotificationHandler<DeleteWorkflowExecutionLogRecords>()

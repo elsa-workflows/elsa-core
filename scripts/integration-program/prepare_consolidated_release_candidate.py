@@ -27,7 +27,7 @@ MANIFEST = "preupload-manifest.json"
 LEGACY_SECRETS = {f"Elsa.Secrets.{suffix}" for suffix in ("Api", "Core", "Management", "Models", "Scripting")}
 ORIGINAL_3100_SOURCE = "5cff67228e550b353b3483eb3b37dfdb73a41c74"
 ORIGINAL_3100_ARTIFACT = 12664519771
-VERSION_PATTERN = re.compile(r"([0-9]+)\.([0-9]+)\.[0-9]+")
+VERSION_PATTERN = re.compile(r"([0-9]+)\.([0-9]+)\.[0-9]+(?:-preview\.[0-9]+)?")
 # The reviewed pin floors below are defined for these frameworks. Which of them a candidate must satisfy is decided by
 # the packed source (source_frameworks), never by this list; a source framework without a floor fails closed.
 FLOOR_TFMS = ("net8.0", "net9.0", "net10.0")
@@ -151,7 +151,7 @@ def resolve_cpm_versions(path: Path, wanted: dict[str, dict[str, str]],
 
 
 def release_line(version: str) -> str:
-    """The branch a version ships from: 3.10.1 and 3.10.2 are both packed from release/3.10.0."""
+    """The branch a version ships from: 3.10.1 and 3.10.2 are both packed from release/3.10.0, and 3.12.0-preview.1 from release/3.12.0."""
     match = VERSION_PATTERN.fullmatch(version)
     packages.require(match is not None, f"{version!r} is not a version such as 3.10.1")
     return f"release/{match.group(1)}.{match.group(2)}.0"

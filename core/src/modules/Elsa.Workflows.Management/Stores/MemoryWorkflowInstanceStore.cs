@@ -249,8 +249,10 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
 
     private static string GetId(WorkflowInstance workflowInstance) => workflowInstance.Id;
 
-    private static WorkflowInstance Clone(WorkflowInstance instance) =>
-        new()
+    private static WorkflowInstance Clone(WorkflowInstance instance)
+    {
+        BackfillStateTenant(instance);
+        return new()
         {
             Id = instance.Id,
             TenantId = instance.TenantId,
@@ -258,7 +260,6 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
             DefinitionVersionId = instance.DefinitionVersionId,
             Version = instance.Version,
             ParentWorkflowInstanceId = instance.ParentWorkflowInstanceId,
-            WorkflowState = instance.WorkflowState,
             Status = instance.Status,
             SubStatus = instance.SubStatus,
             IsExecuting = instance.IsExecuting,
@@ -268,8 +269,19 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
             IsSystem = instance.IsSystem,
             CreatedAt = instance.CreatedAt,
             UpdatedAt = instance.UpdatedAt,
-            FinishedAt = instance.FinishedAt
+            FinishedAt = instance.FinishedAt,
+            WorkflowState = instance.WorkflowState
         };
+    }
+
+    private static void BackfillStateTenant(WorkflowInstance instance)
+    {
+        // States persisted before WorkflowState.TenantId existed deserialize without one; the entity is the owner of record.
+        // Only a concrete entity tenant is injected; the default tenant ("") adds nothing and would
+        // change the serialized state, breaking admission fingerprints recorded at creation.
+        if (instance.WorkflowState != null && !string.IsNullOrEmpty(instance.TenantId))
+            instance.WorkflowState.TenantId ??= instance.TenantId;
+    }
 
     private string CurrentTenantId => _tenantAccessor?.TenantId ?? Tenant.DefaultTenantId;
 
