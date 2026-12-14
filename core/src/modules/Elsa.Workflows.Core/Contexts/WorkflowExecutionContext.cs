@@ -293,6 +293,16 @@ public partial class WorkflowExecutionContext : IExecutionContext
     /// The ID of the workflow instance that triggered this instance.
     public string? ParentWorkflowInstanceId { get; set; }
 
+    /// <summary>
+    /// The ID of the tenant that owns the workflow instance.
+    /// </summary>
+    /// <remarks>
+    /// The workflow definition can be tenant-agnostic (<c>*</c>) while the instance belongs to a concrete tenant.
+    /// The runtime restores this value from the workflow instance so instance-scoped records, such as bookmarks,
+    /// are stamped with the owner tenant instead of the definition identity or the resuming caller's tenant.
+    /// </remarks>
+    public string? TenantId { get; set; }
+
     /// The date and time the workflow execution context was created.
     public DateTimeOffset CreatedAt { get; set; }
 

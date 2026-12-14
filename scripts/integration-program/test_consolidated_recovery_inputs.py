@@ -16,6 +16,7 @@ import consolidated_recovery_inputs as recovery
 import prepare_consolidated_release_candidate as candidate
 import prove_consolidated_package_consumers as consumers
 import prove_consolidated_packages as packages
+import source_frameworks
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,7 +57,8 @@ class RecoveryInputTests(unittest.TestCase):
         rows = []
         for index, source_row in enumerate(sorted(BASELINE["packages"], key=lambda row: row["project"])):
             package_id = source_row["id"]
-            frameworks = list(FRAMEWORKS) if package_id in consumers.REQUIRED_PACKAGES else ["net8.0"]
+            # Every row ships the product set: rows are checked against the props at the source commit.
+            frameworks = list(source_frameworks.FRAMEWORK_EXCEPTIONS.get(frozenset(FRAMEWORKS), {}).get(package_id, FRAMEWORKS))
             assembly_name = f"RecoveryAssembly{index:03d}"
             framework_properties = {
                 framework: {

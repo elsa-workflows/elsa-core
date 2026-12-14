@@ -76,7 +76,7 @@ public class DistributedWorkflowClient(
 
     private async Task<TReturn> WithLockAsync<TReturn>(Func<Task<TReturn>> func, CancellationToken cancellationToken = default)
     {
-        var lockKey = $"workflow-instance:{WorkflowInstanceId}";
+        var lockKey = WorkflowInstanceLock.GetKey(WorkflowInstanceId);
         var lockHandle = await AcquireLockWithRetryAsync(lockKey, cancellationToken);
 
         try

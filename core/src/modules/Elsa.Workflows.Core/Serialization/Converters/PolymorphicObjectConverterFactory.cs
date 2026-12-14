@@ -50,6 +50,11 @@ public class PolymorphicObjectConverterFactory : JsonConverterFactory
     /// <inheritdoc />
     public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)
     {
+        // ExpandoObject implements IDictionary<string, object>. The dictionary converter materializes a
+        // Dictionary, and System.Text.Json then fails the cast back to ExpandoObject.
+        if (typeToConvert == typeof(ExpandoObject))
+            return new PolymorphicExpandoObjectConverter(options, _workflowJsonTypeRegistry);
+
         if (typeof(IDictionary<string, object>).IsAssignableFrom(typeToConvert))
             return new PolymorphicDictionaryConverter(options, _workflowJsonTypeRegistry);
 

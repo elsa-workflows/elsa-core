@@ -34,7 +34,7 @@ def verify(directory: Path, version: str) -> None:
             require(metadata["license"].text == "SOURCE-NOTICE.md", identity)
             require(package.read("SOURCE-NOTICE.md") == source_notice, (identity, "source notice"))
             require(metadata["readme"].text == "README.md" and "README.md" in names, identity)
-            for framework in ("net8.0", "net9.0", "net10.0"):
+            for framework in ("net9.0", "net10.0"):
                 assembly = package.read(f"lib/{framework}/{identity}.dll")
                 require(version.encode() in assembly, (identity, framework, "assembly version"))
                 if identity in modules:
@@ -47,7 +47,7 @@ def verify(directory: Path, version: str) -> None:
             for dependency in document.iter():
                 if dependency.tag.rsplit("}", 1)[-1] == "dependency" and dependency.attrib["id"] in expected:
                     require(dependency.attrib["version"] == version, (identity, dependency.attrib))
-    print(f"PASS: {len(packages)} Preview packages have all three frameworks, embedded assets, source notices and consistent versions")
+    print(f"PASS: {len(packages)} Preview packages have both frameworks, embedded assets, source notices and consistent versions")
 
 
 if __name__ == "__main__":

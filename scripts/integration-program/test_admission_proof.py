@@ -10,7 +10,9 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import run_admission_proof as proof
+from test_source_frameworks import write_product_props
 
+FRAMEWORKS = ('net8.0', 'net9.0', 'net10.0')  # what a source still shipping net8 reports; see source_frameworks.py
 HEAD = 'a' * 40
 HASH = 'b' * 64
 CONTAINER = 'c' * 64
@@ -196,6 +198,7 @@ class AdmissionProofTests(unittest.TestCase):
     def fake_run(self, *, fail_compile=False, fail_tests=False, malformed_identity=False, mutate_source=False):
         repo = self.directory / 'repo'; repo.mkdir()
         (repo / '.gitignore').write_text('**/bin/\n**/obj/\n')
+        write_product_props(repo, 'net8.0;net9.0;net10.0')
         path = repo / proof.MANIFEST; path.parent.mkdir(parents=True)
         self.write_json(path, self.manifest)
         for project in [*(p['project'] for p in self.manifest['testProjects']), *self.manifest['buildProjects']]:
@@ -248,16 +251,16 @@ class AdmissionProofTests(unittest.TestCase):
                        lambda d: d['tests'][0].update(identities=[]),
                        lambda d: d['cases'][0].update(token='synthetic-access-token')):
             bad = copy.deepcopy(receipt); mutate(bad)
-            with self.assertRaises(ValueError): proof.validate_receipt(bad, self.manifest, receipt['sourceRevision'])
+            with self.assertRaises(ValueError): proof.validate_receipt(bad, self.manifest, receipt['sourceRevision'], FRAMEWORKS)
         partial = copy.deepcopy(receipt)
         partial['verificationComplete'] = False
         partial['tests'][0]['identities'].pop()
         with self.assertRaisesRegex(ValueError, 'receipt_trx_manifest_mismatch'):
-            proof.validate_receipt(partial, self.manifest, receipt['sourceRevision'])
+            proof.validate_receipt(partial, self.manifest, receipt['sourceRevision'], FRAMEWORKS)
         retained = self.directory / 'output/retained'
-        proof.validate_retained(retained, self.manifest, receipt['sourceRevision'])
+        proof.validate_retained(retained, self.manifest, receipt['sourceRevision'], FRAMEWORKS)
         (retained / 'extra.log').write_text('private')
-        with self.assertRaises(ValueError): proof.validate_retained(retained, self.manifest, receipt['sourceRevision'])
+        with self.assertRaises(ValueError): proof.validate_retained(retained, self.manifest, receipt['sourceRevision'], FRAMEWORKS)
 
     def test_compile_failure_collects_fixture_errors_without_tests_or_production_builds(self):
         self.manifest['testProjects'].append({'project': 'core/test/unit/Supplemental/Supplemental.csproj',
@@ -268,7 +271,7 @@ class AdmissionProofTests(unittest.TestCase):
         self.assertEqual(['build', 'build'], [c[1] for c in commands]); self.assertEqual([], receipt['tests'])
         self.assertTrue(all(c['status'] == 'not_run' for c in receipt['cases']))
         bad = copy.deepcopy(receipt); bad['verificationComplete'] = True
-        with self.assertRaises(ValueError): proof.validate_receipt(bad, self.manifest, receipt['sourceRevision'])
+        with self.assertRaises(ValueError): proof.validate_receipt(bad, self.manifest, receipt['sourceRevision'], FRAMEWORKS)
 
     def test_failed_suite_retains_sanitized_summary_without_accepting_observations(self):
         with patch.object(proof, 'validate_evidence', wraps=proof.validate_evidence) as validate:
@@ -284,11 +287,11 @@ class AdmissionProofTests(unittest.TestCase):
         self.assertTrue(all(c['outcome'] == 'Failed' for c in attempt['cases']))
         self.assertEqual([], receipt['serviceCleanup'])
         self.assertTrue(all(c['status'] == 'not_run' for c in receipt['cases']))
-        proof.validate_retained(self.directory / 'output/retained', self.manifest, receipt['sourceRevision'])
+        proof.validate_retained(self.directory / 'output/retained', self.manifest, receipt['sourceRevision'], FRAMEWORKS)
         bad = copy.deepcopy(receipt)
         bad.update(verificationComplete=True, postSourceVerified=True, failureCategory=None)
         with self.assertRaisesRegex(ValueError, 'receipt_trx_manifest_mismatch'):
-            proof.validate_receipt(bad, self.manifest, receipt['sourceRevision'])
+            proof.validate_receipt(bad, self.manifest, receipt['sourceRevision'], FRAMEWORKS)
 
     def test_passed_suite_with_invalid_identity_retains_only_sanitized_diagnostics(self):
         with patch.object(proof, 'validate_evidence', wraps=proof.validate_evidence) as validate:
@@ -303,7 +306,7 @@ class AdmissionProofTests(unittest.TestCase):
         self.assertTrue(all(c['status'] == 'not_run' for c in receipt['cases']))
         retained = self.directory / 'output/retained'
         self.assertNotIn('synthetic-secret', (retained / 'receipt.json').read_text())
-        proof.validate_retained(retained, self.manifest, receipt['sourceRevision'])
+        proof.validate_retained(retained, self.manifest, receipt['sourceRevision'], FRAMEWORKS)
 
     def test_source_mutation_after_tests_cannot_complete(self):
         receipt, _, _ = self.fake_run(mutate_source=True)
@@ -320,15 +323,15 @@ class AdmissionProofTests(unittest.TestCase):
     def test_upload_boundary_rejects_private_marker_and_source_hash_replacement(self):
         receipt, _, repo = self.fake_run()
         retained = self.directory / 'output/retained'
-        proof.validate_retained(retained, self.manifest, receipt['sourceRevision'], repo)
+        proof.validate_retained(retained, self.manifest, receipt['sourceRevision'], FRAMEWORKS, repo)
         receipt['inputSha256'][PROJECT] = 'f' * 64
         self.write_json(retained / 'receipt.json', receipt)
         with self.assertRaises(ValueError):
-            proof.validate_retained(retained, self.manifest, receipt['sourceRevision'], repo)
+            proof.validate_retained(retained, self.manifest, receipt['sourceRevision'], FRAMEWORKS, repo)
         receipt['extra'] = 'synthetic-secret'
         self.write_json(retained / 'receipt.json', receipt)
         with self.assertRaisesRegex(ValueError, 'private_marker'):
-            proof.validate_retained(retained, self.manifest, receipt['sourceRevision'])
+            proof.validate_retained(retained, self.manifest, receipt['sourceRevision'], FRAMEWORKS)
 
 
 if __name__ == '__main__': unittest.main()

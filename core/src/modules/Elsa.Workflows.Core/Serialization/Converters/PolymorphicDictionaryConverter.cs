@@ -10,12 +10,25 @@ namespace Elsa.Workflows.Serialization.Converters;
 public class PolymorphicDictionaryConverter : JsonConverter<IDictionary<string, object>>
 {
     private readonly JsonConverter<object> _objectConverter;
+    private readonly Func<IDictionary<string, object>> _createDictionary;
 
     /// <inheritdoc />
     public PolymorphicDictionaryConverter(JsonSerializerOptions options, ISerializationTypeRegistry workflowJsonTypeRegistry)
+        : this(options, workflowJsonTypeRegistry, CreateDictionary)
+    {
+    }
+
+    /// <summary>
+    /// Creates a converter that materializes each JSON object with <paramref name="createDictionary"/>.
+    /// </summary>
+    internal PolymorphicDictionaryConverter(
+        JsonSerializerOptions options,
+        ISerializationTypeRegistry workflowJsonTypeRegistry,
+        Func<IDictionary<string, object>> createDictionary)
     {
         var factory = (JsonConverterFactory)(options.Converters.FirstOrDefault(x => x is PolymorphicObjectConverterFactory) ?? new PolymorphicObjectConverterFactory(workflowJsonTypeRegistry));
         _objectConverter = (JsonConverter<object>)factory.CreateConverter(typeof(object), options)!;
+        _createDictionary = createDictionary;
     }
 
     /// <inheritdoc />
@@ -24,7 +37,7 @@ public class PolymorphicDictionaryConverter : JsonConverter<IDictionary<string, 
         if (reader.TokenType != JsonTokenType.StartObject)
             throw new JsonException("Expected start of object.");
 
-        var dictionary = new Dictionary<string, object>();
+        var dictionary = _createDictionary();
 
         while (reader.Read())
         {
@@ -53,4 +66,6 @@ public class PolymorphicDictionaryConverter : JsonConverter<IDictionary<string, 
 
         writer.WriteEndObject();
     }
+
+    private static IDictionary<string, object> CreateDictionary() => new Dictionary<string, object>();
 }

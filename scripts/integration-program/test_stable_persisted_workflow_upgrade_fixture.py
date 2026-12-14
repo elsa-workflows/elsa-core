@@ -29,7 +29,7 @@ class StableAdapterContracts(unittest.TestCase):
         manifest = {"version": "3.10.0", "source_commit": stable.SOURCE, "published": False, "packages": [], "exclusions": [],
                     "external_package_exceptions": {name: "Reviewed external package" for name in packages.AUDITED_EXTERNAL_ELSA_IDS}}
         for package_id in fixture.REQUIRED:
-            row = {"id": package_id, "frameworks": list(packages.FRAMEWORKS)}
+            row = {"id": package_id, "frameworks": list(fixture.PINNED_TFMS)}
             for suffix in ("nupkg", "snupkg"):
                 name = f"{package_id}.3.10.0.{suffix}"
                 data = name.encode()

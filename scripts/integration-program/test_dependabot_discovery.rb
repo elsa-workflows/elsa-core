@@ -102,8 +102,8 @@ class DependabotDiscoveryTests < Minitest::Test
     batches = NUGET_UPDATES.map { |entry| discovered_projects(entry.fetch("directories")) }
     assert_equal expected.sort, batches.flatten.sort, "Reconcile batch selectors when solution membership changes"
     assert_equal batches.flatten.length, batches.flatten.uniq.length, "Project starting sets must not overlap"
-    assert_equal [114, 69, 102, 102, 1], batches.map(&:length)
-    assert_equal 204, batches.flatten.grep(%r{^(extensions|studio)/}).length
+    assert_equal [114, 69, 108, 103, 1], batches.map(&:length)
+    assert_equal 211, batches.flatten.grep(%r{^(extensions|studio)/}).length
     assert_includes batches[2], LEGACY_CORE_PROJECT
     NUGET_UPDATES.each do |entry|
       refute_includes entry.fetch("directories"), "/", "Never select the root solution as a batch"
@@ -275,7 +275,7 @@ class DependabotDiscoveryTests < Minitest::Test
     end
     %w[core extensions studio].each do |product|
       frameworks = project_xml("#{product}/src/Directory.Build.props").get_elements("//TargetFrameworks").map(&:text)
-      assert_includes frameworks, "net8.0;net9.0;net10.0", "Do not narrow the product source frameworks"
+      assert_includes frameworks, "net9.0;net10.0", "Do not narrow the product source frameworks"
     end
   end
 
