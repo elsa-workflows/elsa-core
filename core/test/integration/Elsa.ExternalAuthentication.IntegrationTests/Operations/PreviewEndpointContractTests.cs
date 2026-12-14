@@ -91,7 +91,7 @@ public class PreviewEndpointContractTests : IAsyncLifetime
             options,
             new ExternalAuthenticationSecurityNotifier(new ServiceCollection().BuildServiceProvider()));
         const string nonce = "preview-nonce";
-        _previewHandle = callbackTenant.Protect("tenant-a", nonce, TimeSpan.FromMinutes(5));
+        _previewHandle = callbackTenant.ProtectNonce(nonce, TimeSpan.FromMinutes(5));
         var expiresAt = clock.UtcNow.AddMinutes(5);
         await stateStore.PutAsync("PreviewStart", handleHasher.Hash(nonce), new BrokerTransaction
         {
@@ -142,7 +142,7 @@ public class PreviewEndpointContractTests : IAsyncLifetime
     [Fact]
     public async Task AuthorizeReturnsProviderRedirectAndConsumedHandleReturnsGone()
     {
-        var authorizePath = $"/external-authentication/previews/{Uri.EscapeDataString(_previewHandle)}/authorize";
+        var authorizePath = $"/external-authentication/previews/{Uri.EscapeDataString(_previewHandle)}/authorize?tenant=tenant-a";
         var firstResponse = await _client!.GetAsync(authorizePath);
         var secondResponse = await _client.GetAsync(authorizePath);
 

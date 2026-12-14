@@ -34,6 +34,51 @@ public sealed class ExternalAuthenticationCallbackTenant(
     }
 
     /// <summary>
+    /// Protects a bare nonce for a URL route segment. Unlike <see cref="Protect"/>, the payload carries no tenant
+    /// id, so the protected handle's size stays constant no matter how long the tenant id is.
+    /// </summary>
+    public string ProtectNonce(string nonce, TimeSpan transactionLifetime)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(nonce);
+        if (transactionLifetime < TimeSpan.Zero)
+            transactionLifetime = TimeSpan.Zero;
+        return CreateProtector().Protect(nonce, transactionLifetime + ProtectorLifetimeMargin);
+    }
+
+    /// <summary>
+    /// Unprotects a <see cref="ProtectNonce"/> handle and returns its nonce, or <c>null</c> when the handle is not a
+    /// valid, unexpired protector payload. A legacy <see cref="Protect"/> handle, whose payload prefixes the nonce
+    /// with a tenant id and a separator, still yields its nonce, so handles issued before an upgrade keep working.
+    /// </summary>
+    public string? TryUnprotectNonce(string? state)
+    {
+        if (string.IsNullOrWhiteSpace(state))
+            return null;
+        try
+        {
+            var payload = CreateProtector().Unprotect(state);
+            var separator = payload.IndexOf('\n');
+            var nonce = separator >= 0 ? payload[(separator + 1)..] : payload;
+            return nonce.Length > 0 ? nonce : null;
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Resolves the tenant from a raw tenant id carried beside a <see cref="ProtectNonce"/> handle, outside the URL
+    /// segment. Returns <c>null</c> when the tenant cannot be resolved, without changing the ambient tenant.
+    /// </summary>
+    public async ValueTask<Resolved?> TryResolveTenantAsync(string? tenantId, CancellationToken cancellationToken = default)
+    {
+        var normalized = Normalize(tenantId);
+        var tenant = await ResolveAsync(normalized, cancellationToken);
+        return tenant is null ? null : new Resolved(normalized, string.Empty, tenant, tenantAccessor);
+    }
+
+    /// <summary>
     /// Unprotects <paramref name="state"/> and resolves the full tenant. Returns <c>null</c> when the state
     /// cannot be unprotected or the tenant cannot be resolved, without changing the ambient tenant, so the
     /// caller does not fall back to the host database.
