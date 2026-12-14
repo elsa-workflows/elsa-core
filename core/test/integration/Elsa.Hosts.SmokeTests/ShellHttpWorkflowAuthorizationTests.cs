@@ -122,8 +122,10 @@ public class ShellHttpWorkflowHostFixture : WebApplicationFactory<ModularServerH
             // Both pull in ExternalAuthentication, which declares its dependency on Identity, so this shell —
             // defined without Identity — builds with Identity pulled in (issue #9384) and no per-shell feature
             // exclusions. Identity still needs its signing key, which the shipped appsettings only scopes to the
-            // Default shell.
-            ["CShells:Shells:Open:Features:Identity:SigningKey"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
+            // Default shell. The key goes into the Configuration section, which supplies settings to a feature
+            // without enabling it — a Features:Identity entry here would enable Identity directly and the fixture
+            // would no longer prove that the ExternalAuthentication dependency pulls Identity in.
+            ["CShells:Shells:Open:Configuration:Identity:SigningKey"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
         }));
     }
 }
