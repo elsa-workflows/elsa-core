@@ -25,6 +25,7 @@ namespace Elsa.ExternalAuthentication.IntegrationTests.Operations;
 public class PreviewEndpointContractTests : IAsyncLifetime
 {
     private string _previewHandle = "";
+    private ExternalAuthenticationCallbackTenant _callbackTenant = null!;
     private static readonly Uri ProviderAuthorizationUri = new("https://provider.example/authorize?state=provider-state");
     private WebApplication? _app;
     private HttpClient? _client;
@@ -75,6 +76,7 @@ public class PreviewEndpointContractTests : IAsyncLifetime
             NullLogger<IdentityProviderConnectionManagementService>.Instance);
         var dataProtection = new EphemeralDataProtectionProvider();
         var callbackTenant = new ExternalAuthenticationCallbackTenant(dataProtection, new BrokerSecurityTests.AnyIdTenantFinder(), new DefaultTenantAccessor());
+        _callbackTenant = callbackTenant;
         var previews = new PreviewSignInService(
             management,
             adapters,
@@ -157,6 +159,31 @@ public class PreviewEndpointContractTests : IAsyncLifetime
         var response = await _client!.GetAsync("/external-authentication/previews/missing-handle");
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AuthorizeWithPreviousFormatHandleAndTenantQueryReturnsProviderRedirect()
+    {
+        // The seeded PreviewStart record carries the hash of the same nonce the previous-format handle embeds.
+        var legacyHandle = _callbackTenant.Protect("tenant-a", "preview-nonce", TimeSpan.FromMinutes(5));
+        var authorizePath = $"/external-authentication/previews/{Uri.EscapeDataString(legacyHandle)}/authorize?tenant=tenant-a";
+        var firstResponse = await _client!.GetAsync(authorizePath);
+        var secondResponse = await _client.GetAsync(authorizePath);
+
+        Assert.Equal(HttpStatusCode.Found, firstResponse.StatusCode);
+        Assert.Equal(ProviderAuthorizationUri, firstResponse.Headers.Location);
+        Assert.Equal(HttpStatusCode.Gone, secondResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task AuthorizeWithPreviousFormatHandleAndDisagreeingTenantQueryReturnsGone()
+    {
+        var legacyHandle = _callbackTenant.Protect("tenant-a", "preview-nonce", TimeSpan.FromMinutes(5));
+        var authorizePath = $"/external-authentication/previews/{Uri.EscapeDataString(legacyHandle)}/authorize?tenant=tenant-b";
+
+        var response = await _client!.GetAsync(authorizePath);
+
+        Assert.Equal(HttpStatusCode.Gone, response.StatusCode);
     }
 
     private static IdentityProviderConnection CreateConnection() => new()

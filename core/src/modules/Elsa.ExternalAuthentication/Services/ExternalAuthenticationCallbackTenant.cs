@@ -46,11 +46,12 @@ public sealed class ExternalAuthenticationCallbackTenant(
     }
 
     /// <summary>
-    /// Unprotects a <see cref="ProtectNonce"/> handle and returns its nonce, or <c>null</c> when the handle is not a
-    /// valid, unexpired protector payload. A legacy <see cref="Protect"/> handle, whose payload prefixes the nonce
-    /// with a tenant id and a separator, still yields its nonce, so handles issued before an upgrade keep working.
+    /// Unprotects a <see cref="ProtectNonce"/> handle, or <c>null</c> when the handle is not a valid, unexpired
+    /// protector payload. A legacy <see cref="Protect"/> handle, whose payload prefixes the nonce with a tenant id
+    /// and a separator, yields both parts, so handles issued before an upgrade keep working and can only be used
+    /// for the tenant they were issued for.
     /// </summary>
-    public string? TryUnprotectNonce(string? state)
+    public UnprotectedHandle? TryUnprotectHandle(string? state)
     {
         if (string.IsNullOrWhiteSpace(state))
             return null;
@@ -58,8 +59,10 @@ public sealed class ExternalAuthenticationCallbackTenant(
         {
             var payload = CreateProtector().Unprotect(state);
             var separator = payload.IndexOf('\n');
-            var nonce = separator >= 0 ? payload[(separator + 1)..] : payload;
-            return nonce.Length > 0 ? nonce : null;
+            if (separator < 0)
+                return new UnprotectedHandle(payload, null);
+            var nonce = payload[(separator + 1)..];
+            return nonce.Length > 0 ? new UnprotectedHandle(nonce, Normalize(payload[..separator])) : null;
         }
         catch (CryptographicException)
         {
@@ -133,12 +136,20 @@ public sealed class ExternalAuthenticationCallbackTenant(
     public sealed class Resolved(string tenantId, string nonce, Tenant tenant, ITenantAccessor tenantAccessor)
     {
         public string TenantId { get; } = tenantId;
+
+        /// <summary>
+        /// The nonce of a provider callback state payload. Empty for a tenant-only resolution from
+        /// <see cref="TryResolveTenantAsync"/>, which carries no protected state payload beside the tenant.
+        /// </summary>
         public string Nonce { get; } = nonce;
         public Tenant Tenant { get; } = tenant;
 
         /// <summary>Pushes the resolved tenant synchronously so store work on the calling stack sees it.</summary>
         public Opened Push() => new(TenantId, Nonce, Tenant, tenantAccessor.PushContext(Tenant));
     }
+
+    /// <summary>A preview handle's unprotected payload: its nonce, plus the tenant id embedded in it when the handle was issued in the previous <see cref="Protect"/> format.</summary>
+    public sealed record UnprotectedHandle(string Nonce, string? EmbeddedTenantId);
 
     public sealed class Opened(string tenantId, string nonce, Tenant tenant, IDisposable context) : IDisposable
     {

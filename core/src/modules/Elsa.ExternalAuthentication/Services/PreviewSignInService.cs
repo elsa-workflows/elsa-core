@@ -59,18 +59,31 @@ public sealed class PreviewSignInService(
     /// The browser navigation is anonymous because it cannot carry Studio's bearer credential. The handle stays
     /// free of the tenant id so a long one cannot push the authorize route segment past the IIS/HTTP.sys
     /// 260-character limit (#9342); the tenant rides beside it, and the stored PreviewStart record stays the
-    /// authority on both.
+    /// authority on both. A handle issued before that change keeps its tenant inside the protected payload:
+    /// the embedded tenant decides when the query has none, and a query tenant that disagrees with it is
+    /// rejected before any store access.
     /// </summary>
     public async ValueTask<PreviewAuthorizeResult> AuthorizeAsync(string previewHandle, string? tenantId, CancellationToken cancellationToken = default)
     {
-        var resolved = await callbackTenant.TryResolveTenantAsync(tenantId, cancellationToken);
+        // Validate the handle before the tenant lookup so an invalid or disagreeing handle never reaches the
+        // tenant finder.
+        var handle = callbackTenant.TryUnprotectHandle(previewHandle);
+        if (handle is null)
+            return new PreviewAuthorizeResult.Invalid();
+        string? effectiveTenantId;
+        if (handle.EmbeddedTenantId is null)
+            effectiveTenantId = tenantId;
+        else if (string.IsNullOrWhiteSpace(tenantId))
+            effectiveTenantId = handle.EmbeddedTenantId;
+        else if (callbackTenant.MatchesStoredTenantId(handle.EmbeddedTenantId, tenantId))
+            effectiveTenantId = tenantId;
+        else
+            return new PreviewAuthorizeResult.Invalid();
+        var resolved = await callbackTenant.TryResolveTenantAsync(effectiveTenantId, cancellationToken);
         if (resolved is null)
             return new PreviewAuthorizeResult.Invalid();
-        var handleNonce = callbackTenant.TryUnprotectNonce(previewHandle);
-        if (handleNonce is null)
-            return new PreviewAuthorizeResult.Invalid();
         using var opened = resolved.Push();
-        var taken = await stateStore.TryTakeAsync<BrokerTransaction>(StartPurpose, handles.Hash(handleNonce), cancellationToken);
+        var taken = await stateStore.TryTakeAsync<BrokerTransaction>(StartPurpose, handles.Hash(handle.Nonce), cancellationToken);
         if (taken is not TakeResult<BrokerTransaction>.Taken { Value: var transaction } || !callbackTenant.MatchesStoredTenantId(opened.TenantId, transaction.TenantId) || string.IsNullOrWhiteSpace(transaction.ClientId))
             return new PreviewAuthorizeResult.Invalid();
         var lookup = await management.FindAsync(transaction.ConnectionId!, transaction.TenantId, cancellationToken);
