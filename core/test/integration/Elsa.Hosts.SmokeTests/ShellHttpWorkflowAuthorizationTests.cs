@@ -67,6 +67,20 @@ public class ShellHttpWorkflowAuthorizationTests(ShellHttpWorkflowHostFixture ho
         Assert.Equal(SmokeHttpWorkflows.ResponseText, await response.Content.ReadAsStringAsync());
     }
 
+    [Fact]
+    public async Task ShellWithExternalAuthenticationWithoutExplicitIdentityServesHttpWorkflow()
+    {
+        // Arrange
+        using var client = host.CreateClient();
+
+        // Act
+        var response = await SendUntilRouteIsServedAsync(client, () => new(HttpMethod.Get, SmokeHttpWorkflows.AnonymousUrlInShellWithExternalAuthentication));
+
+        // Assert
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(SmokeHttpWorkflows.ResponseText, await response.Content.ReadAsStringAsync());
+    }
+
     private static async Task<string> LoginAsync(HttpClient client)
     {
         var response = await client.PostAsJsonAsync("/elsa/api/identity/login", new { username = "admin", password = "password" });
@@ -117,12 +131,13 @@ public class ShellHttpWorkflowHostFixture : WebApplicationFactory<ModularServerH
             ["CShells:Shells:Open:Features:Http"] = "true",
             ["CShells:Shells:Open:Features:SqliteWorkflowPersistence:ConnectionString"] = "Data Source=elsa_smoke_open.db;Cache=Shared",
             [$"CShells:Shells:Open:Features:{SmokeHttpWorkflowsFeature.Name}"] = "true",
-            // ConfigureAllShells enables OpenID Connect and Elsa Secrets external authentication on every
-            // shell. Those pull in ExternalAuthentication, which needs Identity's IUserProvider. This shell
-            // is the no-authentication case, so turn them off.
-            ["CShells:Shells:Open:Features:OpenIdConnectExternalAuthentication"] = "false",
-            ["CShells:Shells:Open:Features:ElsaSecretsExternalAuthentication"] = "false",
-            ["CShells:Shells:Open:Features:ExternalAuthentication"] = "false"
+            ["CShells:Shells:ExternalAuth:Configuration:WebRouting:Path"] = SmokeHttpWorkflows.ShellWithExternalAuthenticationPath,
+            ["CShells:Shells:ExternalAuth:Features:Resilience"] = "true",
+            ["CShells:Shells:ExternalAuth:Features:Http"] = "true",
+            ["CShells:Shells:ExternalAuth:Features:SqliteWorkflowPersistence:ConnectionString"] = "Data Source=elsa_smoke_external_auth.db;Cache=Shared",
+            ["CShells:Shells:ExternalAuth:Features:OpenIdConnectExternalAuthentication"] = "true",
+            ["CShells:Shells:ExternalAuth:Configuration:Identity:SigningKey"] = "smoke-test-signing-key-with-at-least-32-chars",
+            [$"CShells:Shells:ExternalAuth:Features:{SmokeHttpWorkflowsFeature.Name}"] = "true"
         }));
     }
 }
@@ -145,10 +160,12 @@ public static class SmokeHttpWorkflows
 {
     public const string ResponseText = "served";
     public const string ShellWithoutAuthenticationPath = "open";
+    public const string ShellWithExternalAuthenticationPath = "externalauth";
     public const string AuthorizedPath = "smoke/authorized";
     public const string AnonymousPath = "smoke/anonymous";
     public const string AuthorizedUrl = "/workflows/" + AuthorizedPath;
     public const string AnonymousUrlInShellWithoutAuthentication = "/" + ShellWithoutAuthenticationPath + "/workflows/" + AnonymousPath;
+    public const string AnonymousUrlInShellWithExternalAuthentication = "/" + ShellWithExternalAuthenticationPath + "/workflows/" + AnonymousPath;
 
     public static IActivity Create(string path, bool authorize) => new Sequence
     {
