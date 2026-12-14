@@ -1,4 +1,5 @@
 using Elsa.Abstractions;
+using Elsa.Agents.Api.Permissions;
 using Elsa.Extensions;
 using Elsa.Agents.Persistence.Contracts;
 using Elsa.Models;
@@ -16,7 +17,7 @@ public class Endpoint(IAgentManager agentManager) : ElsaEndpointWithoutRequest<L
     public override void Configure()
     {
         Get("/ai/agents");
-        ConfigurePermissions("ai/agents:read");
+        RequirePermission(AgentResourcePermissions.Agents, AgentResourcePermissions.Read);
     }
 
     /// <inheritdoc />
