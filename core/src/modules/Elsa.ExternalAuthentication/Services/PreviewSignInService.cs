@@ -106,6 +106,11 @@ public sealed class PreviewSignInService(
         finally { Dispose(secrets); }
     }
 
+    /// <summary>Kept for source and binary compatibility with callers of the pre-#9342 signature: the tenant comes from a previous-format handle's embedded value, or the default tenant otherwise.</summary>
+    [Obsolete("Use AuthorizeAsync(string, string?, CancellationToken) and pass the tenant id explicitly, or null to let the handle and the default tenant decide.")]
+    public ValueTask<PreviewAuthorizeResult> AuthorizeAsync(string previewHandle, CancellationToken cancellationToken = default)
+        => AuthorizeAsync(previewHandle, tenantId: null, cancellationToken);
+
     public async ValueTask<PreviewCallbackResult> CompleteAsync(string connectionId, string state, IReadOnlyDictionary<string, IReadOnlyCollection<string>> parameters, CancellationToken cancellationToken = default)
     {
         var resolved = await callbackTenant.TryResolveAsync(state, cancellationToken);

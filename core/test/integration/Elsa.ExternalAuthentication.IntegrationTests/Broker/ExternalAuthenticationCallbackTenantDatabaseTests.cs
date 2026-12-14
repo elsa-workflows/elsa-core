@@ -652,6 +652,33 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         Assert.Null(accessor.Tenant);
     }
 
+    [Fact(DisplayName = "The obsolete two-argument overload authorizes a previous-format handle for the tenant embedded in it")]
+    public async Task ObsoleteAuthorizeAsync_WhenALegacyHandleHasNoTenantQuery_UsesTheTenantEmbeddedInTheHandle()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var acme = TenantWithDatabase("acme", "Tenant-Acme-Database");
+        var log = new AmbientDatabaseLog(accessor);
+        var clock = new TestClock();
+        var stateStore = new RecordingStateStore(new InMemoryExternalAuthenticationStateStore(clock), log);
+        var hasher = new HmacExternalAuthenticationHandleHasher();
+        var harness = CreatePreviewService(new BrokerSecurityTests.RecordingAdapter(), accessor, acme, stateStore, hasher, clock);
+        var (handle, start) = SeedPreviewStart(harness.CallbackTenant, hasher, acme, clock, "acme", legacyFormat: true);
+
+        using (accessor.PushContext(acme))
+            await stateStore.PutAsync("PreviewStart", start.HandleHash, start, start.ExpiresAt);
+
+        log.Clear();
+
+#pragma warning disable CS0618 // The overload under test is intentionally obsolete.
+        var result = await harness.Service.AuthorizeAsync(handle);
+#pragma warning restore CS0618
+
+        Assert.IsType<PreviewAuthorizeResult.Redirect>(result);
+        Assert.Equal(["Tenant-Acme-Database"], log.OnTake);
+        Assert.DoesNotContain("Host-Database", log.All);
+        Assert.Null(accessor.Tenant);
+    }
+
     private static ExternalAuthenticationBroker CreateBroker(
         BrokerSecurityTests.RecordingAdapter adapter,
         ITenantAccessor accessor,
