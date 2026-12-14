@@ -1,6 +1,5 @@
 using System.Reflection;
 using Elsa.Extensions;
-using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.CommitStates;
 using Elsa.Workflows.Pipelines.ActivityExecution;
@@ -65,14 +64,10 @@ public class DefaultActivityInvokerMiddleware(ActivityMiddlewareDelegate next, I
             if (ShouldCommit(context, ActivityLifetimeEvent.ActivityExecuting))
                 await context.WorkflowExecutionContext.CommitAsync();
 
-            var previousActivityStatus = context.Status;
             context.TransitionTo(ActivityStatus.Running);
 
             // Execute activity.
             await ExecuteActivityAsync(context);
-
-            var currentActivityStatus = context.Status;
-            var activityDidComplete = previousActivityStatus != ActivityStatus.Completed && currentActivityStatus == ActivityStatus.Completed;
 
             // If a bookmark was used to resume, burn it if not burnt already by the activity.
             var resumedBookmark = workflowExecutionContext.ResumedBookmarkContext?.Bookmark;
@@ -88,13 +83,6 @@ public class DefaultActivityInvokerMiddleware(ActivityMiddlewareDelegate next, I
 
             // Invoke next middleware.
             await next(context);
-
-            // If the activity completed, send a notification.
-            if (activityDidComplete)
-            {
-                var mediator = context.GetRequiredService<INotificationSender>();
-                await mediator.SendAsync(new Notifications.ActivityCompleted(context), workflowExecutionContext.CancellationToken);
-            }
 
             // The activity has run, so it must not look interrupted in the commit below; otherwise recovery would run it again.
             // The workflow-level flag stays set until the execution state is disposed.
