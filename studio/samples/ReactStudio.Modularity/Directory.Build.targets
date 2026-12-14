@@ -1,6 +1,7 @@
 <Project>
   <!-- Skip the spike packages until verify.sh has packed them into the local feed, so a plain restore succeeds. -->
-  <ItemGroup Condition="!Exists('$(MSBuildThisFileDirectory)artifacts/feed/elsa.reactstudio.spike.0.0.1-spike.nupkg')">
+  <!-- dotnet pack names the file after the lowercased package id and $(Version) from Directory.Build.props. -->
+  <ItemGroup Condition="!Exists('$(MSBuildThisFileDirectory)artifacts/feed/elsa.reactstudio.spike.$(Version.ToLowerInvariant()).nupkg')">
     <PackageReference Remove="Elsa.ReactStudio.Spike" />
     <PackageReference Remove="Elsa.ReactStudio.Spike.Labels" />
     <PackageReference Remove="Example.ReactStudio.Spike.Weather" />

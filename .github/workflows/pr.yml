@@ -786,6 +786,52 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # Fresh-checkout restore of projects that only restore inside their own proof scripts (#9472)
+  fresh-checkout-restore:
+    needs: changes
+    if: ${{ fromJSON(needs.changes.outputs.suites)['integration-tools'] }}
+    name: Fixture and sample projects restore on a fresh checkout
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install pinned pnpm
+        run: npm install --global pnpm@10.33.0
+
+      - name: Restore the admission fixture without CandidateVersion
+        run: dotnet restore scripts/integration-program/admission-package-consumer/AdmissionPackageConsumer.csproj
+
+      - name: Build the admission fixture without CandidateVersion and expect the guard to fail
+        run: |
+          log="$RUNNER_TEMP/admission-build.log"
+          if dotnet build scripts/integration-program/admission-package-consumer/AdmissionPackageConsumer.csproj --no-restore > "$log" 2>&1; then
+            cat "$log"
+            echo "::error::The admission fixture built without CandidateVersion."
+            exit 1
+          fi
+          cat "$log"
+          grep -F "CandidateVersion is required" "$log"
+
+      - name: Restore the ReactStudio.Modularity projects before the local feed is packed
+        run: |
+          dotnet restore studio/samples/ReactStudio.Modularity/Host/Host.csproj
+          dotnet restore studio/samples/ReactStudio.Modularity/Labels/Elsa.ReactStudio.Spike.Labels.csproj
+          dotnet restore studio/samples/ReactStudio.Modularity/ThirdParty/Example.ReactStudio.Spike.Weather.csproj
+
+      - name: Run the ReactStudio.Modularity proof
+        env:
+          # verify.sh launches /usr/bin/chromium by default; the runner image ships Google Chrome instead.
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: bash studio/samples/ReactStudio.Modularity/verify.sh
+
   # Current imported-source test impact
   select-tests:
     needs: changes
@@ -2184,6 +2230,7 @@ jobs:
       - mongo-atomic-proof
       - retained-testing-helper
       - import-rehearsal-tests
+      - fresh-checkout-restore
       - select-tests
       - run-affected-tests
       - selector-and-plan
