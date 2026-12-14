@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Elsa.Common.Multitenancy;
 using System.Diagnostics.CodeAnalysis;
@@ -180,6 +181,14 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     public Action<BookmarkQueuePurgeOptions> BookmarkQueuePurgeOptions { get; set; } = _ => { };
 
     /// <summary>
+    /// A delegate to configure the <see cref="ExecutionLogRecordingOptions"/>.
+    /// </summary>
+    public Action<ExecutionLogRecordingOptions> ExecutionLogRecordingOptions { get; set; } = _ => { };
+
+    private bool? _activityExecutionRecordingEnabled;
+    private bool? _workflowExecutionLogRecordingEnabled;
+
+    /// <summary>
     /// Enables the workflow inbox cleanup job. 
     /// </summary>
     public WorkflowRuntimeFeature EnableWorkflowInboxCleanupJob()
@@ -196,6 +205,29 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure<WorkflowInboxCleanupOptions>(options => { options.IsEnabled = false; });
         return this;
     }
+
+    /// <summary>
+    /// Disables the recording of activity execution records. Recording is enabled by default.
+    /// </summary>
+    public WorkflowRuntimeFeature DisableActivityExecutionRecording()
+    {
+        _activityExecutionRecordingEnabled = false;
+        return this;
+    }
+
+    /// <summary>
+    /// Disables the recording of workflow execution log records. Recording is enabled by default.
+    /// </summary>
+    public WorkflowRuntimeFeature DisableWorkflowExecutionLogRecording()
+    {
+        _workflowExecutionLogRecordingEnabled = false;
+        return this;
+    }
+
+    /// <summary>
+    /// Disables the recording of both activity execution records and workflow execution log records.
+    /// </summary>
+    public WorkflowRuntimeFeature DisableExecutionLogs() => DisableActivityExecutionRecording().DisableWorkflowExecutionLogRecording();
 
     /// <summary>
     /// Register the specified workflow type.
@@ -285,6 +317,15 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure(WorkflowInboxCleanupOptions);
         Services.Configure(WorkflowDispatcherOptions);
         Services.Configure(BookmarkQueuePurgeOptions);
+        // Execution log recording: the configuration section provides the base values, the feature delegate and the
+        // Disable* methods made in code are applied after it, so explicit code always wins over appsettings.
+        Services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(sp.GetService<IConfiguration>()));
+        Services.Configure(ExecutionLogRecordingOptions);
+        Services.Configure<ExecutionLogRecordingOptions>(options =>
+        {
+            options.IsActivityExecutionRecordingEnabled = _activityExecutionRecordingEnabled ?? options.IsActivityExecutionRecordingEnabled;
+            options.IsWorkflowExecutionLogRecordingEnabled = _workflowExecutionLogRecordingEnabled ?? options.IsWorkflowExecutionLogRecordingEnabled;
+        });
         Services.Configure<SerializationTypeOptions>(RegisterWorkflowTypeAliases);
         Services.Configure<RuntimeOptions>(options => { options.Workflows = Workflows; });
         Services.Configure<WorkflowDispatcherOptions>(options =>
