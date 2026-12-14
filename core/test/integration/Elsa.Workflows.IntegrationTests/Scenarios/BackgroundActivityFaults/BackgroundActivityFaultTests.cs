@@ -1,4 +1,6 @@
-﻿using Elsa.Extensions;
+﻿using System.Collections.Concurrent;
+using System.Text.Json;
+using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
 using Elsa.Testing.Shared;
 using Elsa.Testing.Shared.Activities;
@@ -16,6 +18,7 @@ using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Notifications;
 using Elsa.Workflows.Runtime.Requests;
 using Elsa.Workflows.Runtime.Stimuli;
+using Elsa.Workflows.Serialization.Serializers;
 using Elsa.Workflows.Signals;
 using Elsa.Workflows.State;
 using Microsoft.Extensions.DependencyInjection;
@@ -173,8 +176,52 @@ public class BackgroundActivityFaultTests
         Assert.Equal(WorkflowStatus.Finished, settled.State.Status);
         Assert.Equal(WorkflowSubStatus.Finished, settled.State.SubStatus);
         var fault = Assert.Single(FaultRecordingContainer.SeenFaults);
-        var faultException = Assert.IsType<FaultException>(fault);
+        var faultException = Assert.IsAssignableFrom<FaultException>(fault);
         Assert.Equal(FaultingActivity.FaultCode, faultException.Code);
+        Assert.Equal(FaultingActivity.FaultCategory, faultException.Category);
+        Assert.Equal(FaultingActivity.FaultType, faultException.Type);
+        Assert.Equal(FailureMessage, faultException.Message);
+
+        // The stack the background run captured is kept for the reconstructed fault, instead of the stack of the throw on resume.
+        Assert.Contains(FaultingActivity.ExecuteFrame, faultException.StackTrace);
+    }
+
+    [Fact(DisplayName = "A background FaultException captured without metadata still reaches handlers as a BackgroundActivityException")]
+    public async Task BackgroundFaultExceptionWithoutMetadataFallsBackToBackgroundActivityException()
+    {
+        FaultRecordingContainer.SeenFaults.Clear();
+        var root = new Sequence
+        {
+            Activities =
+            {
+                new FaultRecordingContainer
+                {
+                    Activities =
+                    {
+                        new FaultingActivity { Id = FaultingActivity.ActivityId, RunAsynchronously = true }
+                    }
+                }
+            }
+        };
+
+        // A state captured before the invoker started recording safe exception metadata has no metadata to rebuild the fault from.
+        var settled = await RunUntilSettledAsync(root, services => services.AddSingleton<IPayloadSerializer>(sp => new MetadataStrippingPayloadSerializer(new JsonPayloadSerializer(sp))));
+
+        Assert.Equal(WorkflowStatus.Finished, settled.State.Status);
+        Assert.Equal(WorkflowSubStatus.Finished, settled.State.SubStatus);
+        var fault = Assert.Single(FaultRecordingContainer.SeenFaults);
+        var backgroundFault = Assert.IsType<BackgroundActivityException>(fault);
+        Assert.Equal(FailureMessage, backgroundFault.Message);
+    }
+
+    [Fact(DisplayName = "A background FaultException captured without metadata still faults the workflow and records an incident")]
+    public async Task BackgroundFaultExceptionWithoutMetadataStillRecordsAnIncident()
+    {
+        var settled = await RunUntilSettledAsync(
+            FailThenNext(new FaultingActivity { Id = FailingActivity.ActivityId, RunAsynchronously = true }),
+            services => services.AddSingleton<IPayloadSerializer>(sp => new MetadataStrippingPayloadSerializer(new JsonPayloadSerializer(sp))));
+
+        AssertFaultPropagated(settled);
     }
 
     private static Sequence FailThenNext(IActivity failingActivity) => new()
@@ -323,9 +370,14 @@ public class BackgroundActivityFaultTests
     {
         public const string ActivityId = "FaultingActivity";
         public const string FaultCode = "OrderLimitExceeded";
+        public const string FaultCategory = "Test";
+        public const string FaultType = "Business";
+
+        /// <summary>The method name of the frame the background run's stack trace is expected to contain.</summary>
+        public const string ExecuteFrame = "FaultingActivity.Execute";
 
         protected override void Execute(ActivityExecutionContext context) =>
-            throw new FaultException(FaultCode, "Test", "Business", FailureMessage);
+            throw new FaultException(FaultCode, FaultCategory, FaultType, FailureMessage);
     }
 
     /// <summary>Writes its output, journal data and a property, then throws.</summary>
@@ -392,10 +444,14 @@ public class BackgroundActivityFaultTests
         }
     }
 
-    /// <summary>Claims every fault of its children and records the exception each fault handler is offered.</summary>
+    /// <summary>
+    /// Claims every fault of its children and records the exception each fault handler is offered. The queue is static
+    /// because building the workflow materializes this container through DI, so the recording channel cannot travel
+    /// with the instance the test constructs. Each test clears it before it runs.
+    /// </summary>
     private class FaultRecordingContainer : TestContainer
     {
-        internal static readonly System.Collections.Concurrent.ConcurrentQueue<Exception> SeenFaults = new();
+        internal static readonly ConcurrentQueue<Exception> SeenFaults = new();
 
         public FaultRecordingContainer()
         {
@@ -409,6 +465,34 @@ public class BackgroundActivityFaultTests
             await signal.FaultedContext.CancelActivityAsync();
             await context.ReceiverActivityExecutionContext.CompleteActivityAsync();
         }
+    }
+
+    /// <summary>
+    /// Serializes FaultException states without their metadata, which is the shape persisted before the background
+    /// invoker started recording safe exception metadata, so the fallback path can be exercised.
+    /// </summary>
+    private class MetadataStrippingPayloadSerializer(IPayloadSerializer inner) : IPayloadSerializer
+    {
+        public string Serialize(object payload) => inner.Serialize(StripMetadata(payload));
+
+        public JsonElement SerializeToElement(object payload) => inner.SerializeToElement(StripMetadata(payload));
+
+        public object Deserialize(string serializedData) => inner.Deserialize(serializedData);
+
+        public object Deserialize(string serializedData, Type type) => inner.Deserialize(serializedData, type);
+
+        public object Deserialize(JsonElement serializedData) => inner.Deserialize(serializedData);
+
+        public T Deserialize<T>(string serializedData) => inner.Deserialize<T>(serializedData);
+
+        public T Deserialize<T>(JsonElement serializedData) => inner.Deserialize<T>(serializedData);
+
+        public JsonSerializerOptions GetOptions() => inner.GetOptions();
+
+        private static object StripMetadata(object payload) =>
+            payload is ExceptionState { Type: var type, Metadata: not null } state && type == typeof(FaultException)
+                ? state with { Metadata = null }
+                : payload;
     }
 
     private class StrongFlag

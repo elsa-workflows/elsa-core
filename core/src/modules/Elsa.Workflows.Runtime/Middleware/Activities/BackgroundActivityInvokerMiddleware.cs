@@ -184,7 +184,7 @@ public class BackgroundActivityInvokerMiddleware(
             return null;
         }
 
-        return new FaultException(code, category, type, faultState.Message);
+        return new ReconstructedFaultException(faultState, code, category, type, faultState.Message);
     }
 
     /// <summary>
