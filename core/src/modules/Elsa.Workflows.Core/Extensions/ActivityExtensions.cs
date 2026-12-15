@@ -81,7 +81,9 @@ public static class ActivityExtensions
 
         /// <summary>
         /// Finds the output of the specified activity that is visible to the reader, so that concurrent branches or iterations don't see each other's output.
-        /// When the reader is an execution of the activity or runs inside one, this is the output of that execution.
+        /// When the reader is an execution of the activity or runs inside one, this is the output of that execution, or, when that execution hasn't recorded
+        /// the output yet, the most recent output recorded in the reader's scope by a previous execution of the activity, so that an activity reading its
+        /// own output sees its previous execution's value instead of nothing.
         /// Otherwise, it is the most recent output recorded in the reader's own context or one of its ancestors.
         /// Unlike <c>GetOutput</c>, this method doesn't fall back to output recorded outside the reader's scope.
         /// </summary>
@@ -95,12 +97,12 @@ public static class ActivityExtensions
             var readerAndAncestors = context.GetAncestors().Prepend(context).ToList();
             var enclosingExecution = readerAndAncestors.FirstOrDefault(x => x.Activity.NodeId == activity.NodeId);
 
-            if (enclosingExecution != null)
-            {
-                value = outputRegister.FindOutputByActivityInstanceId(enclosingExecution.Id, outputName);
+            // An execution that already recorded the output wins over any earlier execution of the same activity.
+            if (enclosingExecution != null && outputRegister.TryFindOutputByActivityInstanceId(enclosingExecution.Id, outputName, out value))
                 return true;
-            }
 
+            // No enclosing execution recorded the output yet. For a self-reference (the reader evaluating getOutputFrom against itself while its
+            // current execution hasn't recorded anything), this returns the previous execution's value in scope instead of null (#9482).
             var containerIds = readerAndAncestors.Select(x => x.Id);
             return outputRegister.TryFindOutputByActivityId(activity.Id, outputName, containerIds, out value);
         }
