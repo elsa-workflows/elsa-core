@@ -195,6 +195,47 @@ Workflow and activity execution logs flow through sinks and stores:
 
 API endpoints under `WorkflowInstances/Journal`, `ActivityExecutions`, and `ActivityExecutionSummaries` expose this data.
 
+### Disabling Execution Log Recording
+
+Both log streams can be turned off to keep memory flat for long-running workflows on in-memory stores. Recording is enabled by default, and code configuration always wins over `appsettings.json`.
+
+```csharp
+// Disable both streams.
+workflowRuntimeFeature.DisableExecutionLogs();
+
+// Or disable each stream independently.
+workflowRuntimeFeature.DisableActivityExecutionRecording();
+workflowRuntimeFeature.DisableWorkflowExecutionLogRecording();
+```
+
+Or through configuration (`Elsa:WorkflowRuntime:ExecutionLogRecording`):
+
+```json
+{
+  "Elsa": {
+    "WorkflowRuntime": {
+      "ExecutionLogRecording": {
+        "IsActivityExecutionRecordingEnabled": false,
+        "IsWorkflowExecutionLogRecordingEnabled": false
+      }
+    }
+  }
+}
+```
+
+When a value is set in code (the `Disable*` methods or the `ExecutionLogRecordingOptions` delegate), it overrides the configuration-file setting.
+
+**What stops working when recording is disabled.** Everything that reads the records back silently returns nothing or less:
+
+- The journal endpoints and the Studio journal (workflow log recording).
+- The `ActivityExecutions` endpoints, the call stack endpoint, and `ActivityExecutionStatsService` — the blocked/faulted/count indicators in the Studio designer (activity recording).
+- `ActivityExecutionContextRetryAttemptReader` in Elsa.Resilience, which reads retry attempts from the stored record's `Properties` (activity recording).
+- `WorkflowInstanceFinder` in Alterations, when activity filters are used (activity recording).
+- Workflow instance export, and the retention collectors, which have nothing to clean up.
+- The `ActivityExecutionLogUpdated` and `WorkflowExecutionLogUpdated` notifications are not sent, so live progress in the Studio (`BroadcastWorkflowProgress`) goes quiet.
+
+**Exception:** `WorkflowInterrupted` entries written by the drain orchestrator during a shutdown drain bypass the workflow log toggle and are still stored; they are persisted directly by `DrainOrchestrator` as a shutdown audit trail.
+
 ## Cancellation And The Cancelling Sub-Status
 
 When a cancellation request arrives, [WorkflowCancellationService](../../src/modules/Elsa.Workflows.Runtime/Services/WorkflowCancellationService.cs) may persist `WorkflowSubStatus.Cancelling` (main status stays `WorkflowStatus.Running`) before dispatching the cancellation. Only a Running instance whose sub-status is `Suspended`, that is not currently executing, and that is unowned when an execution guard is registered, gets that mark. Executing instances keep their sub-status. `Pending` and `Interrupted` are cancelled without the interim mark, so the pending run path and the interrupted-workflow scan still own them.

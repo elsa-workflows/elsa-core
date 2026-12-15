@@ -185,11 +185,8 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     /// </summary>
     public Action<ExecutionLogRecordingOptions> ExecutionLogRecordingOptions { get; set; } = _ => { };
 
-    private bool? _activityExecutionRecordingEnabled;
-    private bool? _workflowExecutionLogRecordingEnabled;
-
     /// <summary>
-    /// Enables the workflow inbox cleanup job. 
+    /// Enables the workflow inbox cleanup job.
     /// </summary>
     public WorkflowRuntimeFeature EnableWorkflowInboxCleanupJob()
     {
@@ -211,7 +208,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     /// </summary>
     public WorkflowRuntimeFeature DisableActivityExecutionRecording()
     {
-        _activityExecutionRecordingEnabled = false;
+        ExecutionLogRecordingOptions += options => options.IsActivityExecutionRecordingEnabled = false;
         return this;
     }
 
@@ -220,7 +217,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     /// </summary>
     public WorkflowRuntimeFeature DisableWorkflowExecutionLogRecording()
     {
-        _workflowExecutionLogRecordingEnabled = false;
+        ExecutionLogRecordingOptions += options => options.IsWorkflowExecutionLogRecordingEnabled = false;
         return this;
     }
 
@@ -321,11 +318,6 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         // Disable* methods made in code are applied after it, so explicit code always wins over appsettings.
         Services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(sp.GetService<IConfiguration>()));
         Services.Configure(ExecutionLogRecordingOptions);
-        Services.Configure<ExecutionLogRecordingOptions>(options =>
-        {
-            options.IsActivityExecutionRecordingEnabled = _activityExecutionRecordingEnabled ?? options.IsActivityExecutionRecordingEnabled;
-            options.IsWorkflowExecutionLogRecordingEnabled = _workflowExecutionLogRecordingEnabled ?? options.IsWorkflowExecutionLogRecordingEnabled;
-        });
         Services.Configure<SerializationTypeOptions>(RegisterWorkflowTypeAliases);
         Services.Configure<RuntimeOptions>(options => { options.Workflows = Workflows; });
         Services.Configure<WorkflowDispatcherOptions>(options =>
