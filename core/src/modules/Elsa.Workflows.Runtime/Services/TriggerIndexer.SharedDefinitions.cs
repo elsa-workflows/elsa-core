@@ -513,8 +513,16 @@ public partial class TriggerIndexer
         }
         catch when (added.Count > 0)
         {
-            await _notificationSender.SendAsync(new WorkflowTriggersIndexed(new(sharedWorkflow, [], added, [])), NotificationStrategy.Sequential, CancellationToken.None);
-            await _triggerStore.ReplaceAsync(added, [], CancellationToken.None);
+            // The rows are removed even when unscheduling fails: a copy that is stored without a job would look unchanged to a retry.
+            try
+            {
+                await _notificationSender.SendAsync(new WorkflowTriggersIndexed(new(sharedWorkflow, [], added, [])), NotificationStrategy.Sequential, CancellationToken.None);
+            }
+            finally
+            {
+                await _triggerStore.ReplaceAsync(added, [], CancellationToken.None);
+            }
+
             throw;
         }
     }
