@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Bpmn.Interchange;
 using Bpmn.Model;
 using Elsa.Bpmn.Activities;
@@ -108,6 +109,71 @@ public class BpmnUserTaskTests(ITestOutputHelper testOutputHelper) : IAsyncLifet
         var statuses = await _host.ActivityStatusesOfAsync(instanceId);
         Assert.Equal(ActivityStatus.Completed, statuses[WorkActivityId(ProcessId, taken)]);
         Assert.False(statuses.ContainsKey(WorkActivityId(ProcessId, notTaken)), $"'{notTaken}' ran, though '{action}' does not select its flow.");
+    }
+
+    // The action list the Studio editor writes, as text: one action with a label, one without and one with metadata.
+    // Hand-written on purpose; the unit test UserTaskActionDefinitionJsonTests and the Studio test UserTaskActionsJsonTests
+    // (Elsa.Studio.UserTasks.Tests) use the same content, so keep the three in step.
+    private const string EditorActions = """[{"key":"approved","label":"Approve"},{"key":"rejected"},{"key":"escalated","label":"Escalate","metadata":{"queue":"managers","level":2}}]""";
+
+    [Theory(DisplayName = "A userTask whose actions come from the Studio editor's JSON offers those actions and routes on the one chosen")]
+    [InlineData(false, "approved", "Ship", "Notify")]
+    [InlineData(true, "approved", "Ship", "Notify")]
+    [InlineData(false, "rejected", "Notify", "Ship")]
+    [InlineData(true, "rejected", "Notify", "Ship")]
+    public async Task UserTask_WithActionsFromTheEditorJson_OffersThemAndTakesTheFlowForTheChosenOne(bool valueAsString, string action, string taken, string notTaken)
+    {
+        await _host.PublishAsync(ProcessId, BindEditorProcess(valueAsString));
+        var instanceId = await _host.StartAsync(ProcessId);
+
+        // The task offers the actions as the editor defined them: the missing label is the key, and metadata survives.
+        var bookmark = Assert.Single((await _host.StateOfAsync(instanceId)).Bookmarks);
+        var tenantId = TenantOf(bookmark);
+        var task = Assert.IsType<Elsa.UserTasks.Models.UserTask>(await _host.Services.GetRequiredService<IUserTaskRepository>().FindByBookmarkIdAsync(tenantId, bookmark.Id));
+
+        Assert.Equal(["approved", "rejected", "escalated"], task.Actions.Select(a => a.Key));
+        Assert.Equal(["Approve", "rejected", "Escalate"], task.Actions.Select(a => a.Label));
+        Assert.Equal("managers", task.Actions.Single(a => a.Key == "escalated").Metadata?["queue"]?.ToString());
+
+        await CompleteTaskAsync(instanceId, action);
+
+        var finished = await _host.StateOfAsync(instanceId);
+        Assert.Equal(WorkflowSubStatus.Finished, finished.SubStatus);
+        Assert.Empty(finished.Incidents);
+
+        var statuses = await _host.ActivityStatusesOfAsync(instanceId);
+        Assert.Equal(ActivityStatus.Completed, statuses[WorkActivityId(ProcessId, taken)]);
+        Assert.False(statuses.ContainsKey(WorkActivityId(ProcessId, notTaken)), $"'{notTaken}' ran, though '{action}' does not select its flow.");
+    }
+
+    /// <summary>
+    /// Like <see cref="BindDecisionProcess"/>, but the userTask is read from activity JSON the way the Studio sends it,
+    /// with the actions as an array or, as the server returns them after a save, as JSON text.
+    /// </summary>
+    private BpmnProcess BindEditorProcess(bool valueAsString)
+    {
+        var format = _host.Services.GetRequiredService<BpmnActivityBindingFormat>();
+        var actions = valueAsString ? JsonValue.Create(EditorActions)!.ToJsonString() : EditorActions;
+        var activityJson = """{"id":"task1","type":"Elsa.UserTask","version":1,"title":{"typeName":"String","expression":{"type":"Literal","value":"Approve order"}},"actionDefinitions":{"typeName":"ICollection","expression":{"type":"Literal","value":__ACTIONS__}}}""".Replace("__ACTIONS__", actions);
+        var approve = (UserTask)_host.Services.GetRequiredService<IActivitySerializer>().Deserialize(activityJson);
+        approve.Assignee = new(Alice(DefaultTenantId));
+
+        var definition = new BpmnProcessBuilder(ProcessId)
+            .StartEvent("Start")
+            .Element(Bound(format, "Approve", BpmnElementTypes.UserTask, approve))
+            .Element(Bound(format, "Ship", BpmnElementTypes.ServiceTask, new WriteLine("Shipping")))
+            .Element(Bound(format, "Notify", BpmnElementTypes.ServiceTask, new WriteLine("Rejected")))
+            .EndEvent("Shipped")
+            .EndEvent("Rejected")
+            .Connect("Start", "Approve")
+            .Connect("Approve", "Ship", condition: "approved")
+            .Connect("Approve", "Notify", condition: "rejected")
+            .Connect("Ship", "Shipped")
+            .Connect("Notify", "Rejected")
+            .Build();
+
+        return _host.Services.GetRequiredService<BpmnWorkBinder>().Bind(definition,
+            [Unbound("Approve", BpmnElementTypes.UserTask), Unbound("Ship", BpmnElementTypes.ServiceTask), Unbound("Notify", BpmnElementTypes.ServiceTask)]);
     }
 
     /// <summary>Completes the instance's one waiting user task with <paramref name="action"/>, as its assignee.</summary>
