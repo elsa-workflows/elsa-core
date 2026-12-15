@@ -237,17 +237,46 @@ public class TriggerIndexerFanOutTests
             Arg.Any<CancellationToken>());
     }
 
-    [Fact(DisplayName = "Repairing restores a missing shared row of an unscheduled trigger")]
-    public async Task Repair_RestoresMissingSharedRow()
+    [Fact(DisplayName = "Repairing restores a missing shared row of an unscheduled trigger when the host grants the shared write scope")]
+    public async Task Repair_WithSharedWriteGrant_RestoresMissingSharedRow()
+    {
+        AddTenant(CurrentTenantId);
+        ConfigureStoresAsPublished();
+
+        using (SharedTenantWriteScope.Enter<StoredTrigger>())
+            await RepairAsync(CreateWorkflow(triggerName: "Test.Http"));
+
+        await _triggerStore.Received(1).ReplaceAsync(
+            Arg.Is<IEnumerable<StoredTrigger>>(removed => !removed.Any()),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Count() == 1 && added.Single().TenantId == Tenant.AgnosticTenantId),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "Repairing does not write shared rows without the shared write scope")]
+    public async Task Repair_WithoutSharedWriteGrant_DoesNotWriteSharedRows()
     {
         AddTenant(CurrentTenantId);
         ConfigureStoresAsPublished();
 
         await RepairAsync(CreateWorkflow(triggerName: "Test.Http"));
 
+        await _triggerStore.DidNotReceive().ReplaceAsync(
+            Arg.Any<IEnumerable<StoredTrigger>>(),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Any()),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "Repairing without the shared write scope still repairs the copies of the tenants")]
+    public async Task Repair_WithoutSharedWriteGrant_StillAddsTenantCopies()
+    {
+        AddTenant(CurrentTenantId);
+        ConfigureStoresAsPublished();
+
+        await RepairAsync(CreateWorkflow());
+
         await _triggerStore.Received(1).ReplaceAsync(
             Arg.Is<IEnumerable<StoredTrigger>>(removed => !removed.Any()),
-            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Count() == 1 && added.Single().TenantId == Tenant.AgnosticTenantId),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Count() == 1 && added.Single().TenantId == CurrentTenantId),
             Arg.Any<CancellationToken>());
     }
 
@@ -285,6 +314,72 @@ public class TriggerIndexerFanOutTests
             Arg.Is<IEnumerable<StoredTrigger>>(removed => removed.SequenceEqual(addedCopy)),
             Arg.Is<IEnumerable<StoredTrigger>>(added => !added.Any()),
             Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "A copy whose scheduling fails is removed again even when unscheduling it also fails")]
+    public async Task ScheduleAndUnscheduleFailure_StillRemovesTheAddedCopy()
+    {
+        AddTenant(CurrentTenantId);
+        ConfigureStoresAsPublished();
+        _notifications
+            .When(x => x.SendAsync(Arg.Is<WorkflowTriggersIndexed>(n => n.IndexedWorkflowTriggers.AddedTriggers.Count > 0), Arg.Any<CancellationToken>()))
+            .Do(_ => throw new InvalidOperationException("The scheduler is unavailable."));
+        _notifications
+            .When(x => x.SendAsync(Arg.Is<WorkflowTriggersIndexed>(n => n.IndexedWorkflowTriggers.RemovedTriggers.Count > 0), Arg.Any<IEventPublishingStrategy?>(), Arg.Any<CancellationToken>()))
+            .Do(_ => throw new InvalidOperationException("The scheduler is unavailable."));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RepairAsync(CreateWorkflow()));
+
+        await _triggerStore.Received(1).ReplaceAsync(
+            Arg.Is<IEnumerable<StoredTrigger>>(removed => removed.Count() == 1),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => !added.Any()),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "Deleting a tenant-agnostic definition with required cleanup tries every tenant, then fails")]
+    public async Task DeleteWithRequiredCleanup_TriesEveryTenantThenThrows()
+    {
+        ConfigureTenantsWithCopiesToDelete();
+
+        using var grant = SharedTenantWriteScope.Enter<WorkflowDefinition>();
+        var exception = await Assert.ThrowsAsync<AggregateException>(() => _indexer.DeleteTriggersAsync(new TriggerFilter { WorkflowDefinitionId = DefinitionId, RequireCompleteCleanup = true }));
+
+        Assert.Equal(2, exception.InnerExceptions.Count);
+        await _triggerStore.Received(2).ReplaceAsync(Arg.Is<IEnumerable<StoredTrigger>>(removed => removed.Any()), Arg.Any<IEnumerable<StoredTrigger>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "Deleting a tenant-agnostic definition without required cleanup logs the failing tenants and does not fail")]
+    public async Task DeleteWithoutRequiredCleanup_TriesEveryTenantAndDoesNotThrow()
+    {
+        ConfigureTenantsWithCopiesToDelete();
+
+        using var grant = SharedTenantWriteScope.Enter<WorkflowDefinition>();
+        await _indexer.DeleteTriggersAsync(new TriggerFilter { WorkflowDefinitionId = DefinitionId });
+
+        await _triggerStore.Received(2).ReplaceAsync(Arg.Is<IEnumerable<StoredTrigger>>(removed => removed.Any()), Arg.Any<IEnumerable<StoredTrigger>>(), Arg.Any<CancellationToken>());
+        Assert.Contains(_logger.Entries, entry => entry.Level == LogLevel.Error && entry.Message.Contains("tenant-1, tenant-3"));
+    }
+
+    /// <summary>
+    /// Two other tenants hold a copy of a scheduled trigger of the tenant-agnostic definition, and removing a copy fails in both.
+    /// </summary>
+    private void ConfigureTenantsWithCopiesToDelete()
+    {
+        AddTenant("tenant-1");
+        AddTenant("tenant-3");
+        AddTenant(CurrentTenantId);
+        _rootDefinitionStore
+            .FindSummariesAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IEnumerable<WorkflowDefinitionSummary>>([new() { Id = VersionId, DefinitionId = DefinitionId, TenantId = Tenant.AgnosticTenantId }]));
+        _definitionService.FindWorkflowGraphAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((WorkflowGraph?)null);
+
+        StoredTrigger Copy(string tenantId) => new() { Id = $"copy-{tenantId}", WorkflowDefinitionId = DefinitionId, WorkflowDefinitionVersionId = VersionId, Name = TimerTriggerName, ActivityId = "activity", TenantId = tenantId };
+        _triggerStore
+            .FindManyAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ValueTask.FromResult<IEnumerable<StoredTrigger>>([Copy("tenant-1"), Copy("tenant-3")]));
+        _triggerStore
+            .When(x => x.ReplaceAsync(Arg.Is<IEnumerable<StoredTrigger>>(removed => removed.Any()), Arg.Any<IEnumerable<StoredTrigger>>(), Arg.Any<CancellationToken>()))
+            .Do(call => throw new InvalidOperationException($"The store is unavailable for {call.ArgAt<IEnumerable<StoredTrigger>>(0).Single().TenantId}."));
     }
 
     /// <summary>

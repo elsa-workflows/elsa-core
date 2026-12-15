@@ -414,10 +414,10 @@ public partial class TriggerIndexer
             var current = await DeriveTriggersAsync(workflow.Identity.Id, null, cancellationToken);
             var scheduledTriggers = current.ScheduledTriggers;
 
-            // The definition is published before its triggers are indexed, so its shared rows can be missing too. An unscheduled trigger
-            // derives the same row every time, so the rows that are in place are kept. As on tenant activation, the rows are derived again
-            // from the definition that is already persisted.
-            using (SharedTenantWriteScope.Enter<StoredTrigger>())
+            // The definition is published before its triggers are indexed, so its shared rows can be missing too. They are restored only when
+            // the host grants the authority to write them for this operation; Elsa does not grant it on a request. Without it, the tenant
+            // copies are still repaired. An unscheduled trigger derives the same row every time, so the rows that are in place are kept.
+            if (SharedTenantWriteScope.IsGranted(typeof(StoredTrigger)))
                 await ReconcileSharedTriggersAsync(current.Workflow, current.SharedTriggers.ToList(), cancellationToken);
 
             var currentTenantId = CurrentTenantId;
