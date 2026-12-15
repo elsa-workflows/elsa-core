@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Elsa.Caching;
 using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
@@ -690,8 +691,9 @@ public partial class TriggerIndexer
     /// <summary>
     /// Runs the action for every active tenant in a scope of that tenant, with a trigger indexer of that scope. Every tenant is tried even
     /// when an earlier one fails; each failure is logged with the tenant, and the failed tenants are named together, so that a change that
-    /// was only partly applied is visible. When <paramref name="throwOnFailure"/> is set, the failures are rethrown once every tenant has
-    /// been tried, so that the caller's operation fails rather than leaving the change half-applied.
+    /// was only partly applied is visible. The summary is logged even when the failures are rethrown, so it surfaces to the operator as
+    /// well as to the caller. When <paramref name="throwOnFailure"/> is set, the failures are rethrown once every tenant has been tried,
+    /// so that the caller's operation fails rather than leaving the change half-applied.
     /// </summary>
     private async Task ForEachTenantAsync(Func<TriggerIndexer, string, Task> action, bool excludeCurrent, bool throwOnFailure, CancellationToken cancellationToken)
     {
@@ -744,9 +746,12 @@ public partial class TriggerIndexer
                 string.Join(", ", failures.Select(x => x.TenantId)));
 
         if (throwOnFailure && failures.Count > 0)
-            throw failures.Count == 1
-                ? failures[0].Exception
-                : new AggregateException("Failed to reconcile the triggers of tenant-agnostic workflow definitions for one or more tenants.", failures.Select(x => x.Exception));
+        {
+            if (failures.Count == 1)
+                ExceptionDispatchInfo.Capture(failures[0].Exception).Throw();
+
+            throw new AggregateException("Failed to reconcile the triggers of tenant-agnostic workflow definitions for one or more tenants.", failures.Select(x => x.Exception));
+        }
     }
 
     private StoredTrigger CopyForTenant(StoredTrigger trigger, string tenantId) => new()

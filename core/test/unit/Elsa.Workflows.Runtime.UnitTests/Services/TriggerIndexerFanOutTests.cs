@@ -118,6 +118,33 @@ public class TriggerIndexerFanOutTests
         Assert.Contains(_logger.Entries, entry => entry.Level == LogLevel.Error && entry.Message.Contains("only partly applied"));
     }
 
+    [Fact(DisplayName = "Failing tenants are named in one AggregateException after every tenant was tried")]
+    public async Task PublishWithTwoFailingTenants_ThrowsAggregateExceptionNamingBoth()
+    {
+        AddTenant("tenant-1");
+        AddTenant("tenant-3");
+        AddTenant(CurrentTenantId);
+        _tenantDefinitionStores["tenant-1"]
+            .WhenForAnyArgs(x => x.AnyAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>()))
+            .Do(_ => throw new InvalidOperationException("The database of tenant-1 is unreachable."));
+        _tenantDefinitionStores["tenant-3"]
+            .WhenForAnyArgs(x => x.AnyAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>()))
+            .Do(_ => throw new InvalidOperationException("The database of tenant-3 is unreachable."));
+        _tenantDefinitionStores[CurrentTenantId].AnyAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(true));
+        _tenantDefinitionStores[CurrentTenantId]
+            .FindSummariesAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IEnumerable<WorkflowDefinitionSummary>>([]));
+
+        var exception = await Assert.ThrowsAsync<AggregateException>(() => _indexer.IndexTriggersAsync(CreateWorkflow()));
+
+        Assert.Equal(2, exception.InnerExceptions.Count);
+        Assert.Contains(exception.InnerExceptions, e => e.Message.Contains("tenant-1"));
+        Assert.Contains(exception.InnerExceptions, e => e.Message.Contains("tenant-3"));
+
+        // The healthy tenant was still reconciled, and both failed tenants were named in the logs.
+        Assert.Contains(_logger.Entries, entry => entry.Level == LogLevel.Error && entry.Message.Contains("tenant-1, tenant-3"));
+    }
+
     [Fact(DisplayName = "Publishing to tenants that are all reconciled succeeds and indexes the copies of every tenant")]
     public async Task PublishWithHealthyTenants_ReconcilesEveryTenant()
     {
