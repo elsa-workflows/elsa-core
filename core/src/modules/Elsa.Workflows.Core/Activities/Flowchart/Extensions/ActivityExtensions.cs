@@ -48,7 +48,12 @@ public static class ActivityExtensions
             return joinMode switch
             {
                 FlowJoinMode.WaitAny => MergeMode.Race,
-                _ => MergeMode.Merge // WaitAll maps to Merge (wait for all activated branches)
+                // WaitAllActive waits for every branch that actually activated to complete, while branches
+                // that never activated (e.g. the untaken side of an exclusive decision) must not block the
+                // join. Stream implements exactly that in the token-based scheduler: it proceeds once no
+                // inbound source holds an unconsumed token, so dead paths are ignored and nothing is cancelled.
+                FlowJoinMode.WaitAllActive => MergeMode.Stream,
+                _ => MergeMode.Merge // WaitAll maps to Merge (wait for a token on every forward inbound connection)
             };
         }
     }
