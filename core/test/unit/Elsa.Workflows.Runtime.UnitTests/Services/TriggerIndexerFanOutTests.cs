@@ -15,6 +15,7 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
+using Elsa.Workflows.Runtime.Notifications;
 using Elsa.Workflows.Runtime.Options;
 using Elsa.Workflows.Runtime.Stores;
 using Medallion.Threading;
@@ -53,6 +54,7 @@ public class TriggerIndexerFanOutTests
     private readonly List<Tenant> _tenants = [];
     private readonly Dictionary<string, IServiceProvider> _tenantServices = new();
     private readonly Dictionary<string, IWorkflowDefinitionStore> _tenantDefinitionStores = new();
+    private readonly IWorkflowDefinitionStore _rootDefinitionStore = Substitute.For<IWorkflowDefinitionStore>();
 
     public TriggerIndexerFanOutTests()
     {
@@ -71,7 +73,7 @@ public class TriggerIndexerFanOutTests
         _tenantAccessor.TenantId.Returns(CurrentTenantId);
         _tenantAccessor.PushContext(Arg.Any<Tenant?>()).Returns(new TestDisposable());
 
-        _rootServices.GetService(typeof(IWorkflowDefinitionStore)).Returns(Substitute.For<IWorkflowDefinitionStore>());
+        _rootServices.GetService(typeof(IWorkflowDefinitionStore)).Returns(_rootDefinitionStore);
         _rootServices.GetService(typeof(ITenantAccessor)).Returns(_tenantAccessor);
         _rootServices.GetService(typeof(ITenantService)).Returns(_tenantService);
         _rootServices.GetService(typeof(ITenantScopeFactory)).Returns(_tenantScopeFactory);
@@ -138,6 +140,77 @@ public class TriggerIndexerFanOutTests
             Arg.Any<CancellationToken>());
     }
 
+    [Fact(DisplayName = "Repairing a partly published definition creates the copies of every tenant and schedules them")]
+    public async Task Repair_CreatesMissingCopiesOfEveryTenant()
+    {
+        var notifications = new List<WorkflowTriggersIndexed>();
+        _notifications.SendAsync(Arg.Do<WorkflowTriggersIndexed>(notifications.Add), Arg.Any<CancellationToken>());
+        AddTenant("tenant-1");
+        AddTenant(CurrentTenantId);
+        ConfigureStoresAsPublished();
+
+        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow());
+
+        // Every tenant got its copy, and it was sent to the trigger scheduler to be scheduled.
+        await _triggerStore.Received(2).ReplaceAsync(
+            Arg.Is<IEnumerable<StoredTrigger>>(removed => !removed.Any()),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Count() == 1),
+            Arg.Any<CancellationToken>());
+        Assert.Equal(2, notifications.Count(n => n.IndexedWorkflowTriggers.AddedTriggers.Count == 1));
+    }
+
+    [Fact(DisplayName = "Repairing keeps an existing copy as it is and schedules it again from its persisted payload")]
+    public async Task Repair_KeepsExistingCopyAndSchedulesItAgain()
+    {
+        var notifications = new List<WorkflowTriggersIndexed>();
+        _notifications.SendAsync(Arg.Do<WorkflowTriggersIndexed>(notifications.Add), Arg.Any<CancellationToken>());
+        AddTenant(CurrentTenantId);
+        ConfigureStoresAsPublished();
+
+        // The first index stores the current tenant's copy of the trigger.
+        await _indexer.IndexTriggersAsync(CreateWorkflow("a"));
+        var storedRows = _triggerStore
+            .ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ITriggerStore.ReplaceAsync))
+            .Select(call => (IEnumerable<StoredTrigger>)call.GetArguments()[1])
+            .SelectMany(x => x)
+            .ToList();
+        var persistedCopy = Assert.Single(storedRows);
+
+        // The store now returns the persisted copy, while the definition derives the same trigger with a different payload.
+        _triggerStore
+            .FindManyAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ValueTask.FromResult<IEnumerable<StoredTrigger>>([persistedCopy]));
+        var notificationsBeforeRepair = notifications.Count;
+        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow("b"));
+
+        // The persisted copy was kept as it is: the re-derived payload never replaced it.
+        await _triggerStore.DidNotReceive().ReplaceAsync(
+            Arg.Any<IEnumerable<StoredTrigger>>(),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Any(x => x.Hash != persistedCopy.Hash)),
+            Arg.Any<CancellationToken>());
+
+        // And it was scheduled again, from what was persisted, so that a copy whose scheduling failed after it was stored gets its job back.
+        var tenantNotification = Assert.Single(
+            notifications.Skip(notificationsBeforeRepair),
+            n => n.IndexedWorkflowTriggers.AddedTriggers.Count > 0);
+        var scheduledCopy = Assert.Single(tenantNotification.IndexedWorkflowTriggers.AddedTriggers);
+        Assert.Equal(persistedCopy.Id, scheduledCopy.Id);
+        Assert.Equal(persistedCopy.Hash, scheduledCopy.Hash);
+    }
+
+    private void ConfigureStoresAsPublished()
+    {
+        _rootDefinitionStore.AnyAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(true));
+
+        foreach (var store in _tenantDefinitionStores.Values)
+        {
+            store.AnyAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(true));
+            store.FindSummariesAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<IEnumerable<WorkflowDefinitionSummary>>([]));
+        }
+    }
+
     private TriggerIndexer _indexer => CreateIndexer(_rootServices);
 
     private void AddTenant(string tenantId)
@@ -178,14 +251,14 @@ public class TriggerIndexerFanOutTests
         Microsoft.Extensions.Options.Options.Create(new DistributedLockingOptions()),
         _logger);
 
-    private static Workflow CreateWorkflow()
+    private static Workflow CreateWorkflow(string stimulus = "a")
     {
         var trigger = new TestTrigger
         {
             PayloadsFactory = context =>
             {
                 context.TriggerName = TimerTriggerName;
-                return [new TestStimulus("a")];
+                return [new TestStimulus(stimulus)];
             }
         };
         trigger.SetCanStartWorkflow(true);

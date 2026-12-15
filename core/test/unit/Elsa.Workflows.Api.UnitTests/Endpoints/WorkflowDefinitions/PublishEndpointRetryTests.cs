@@ -49,19 +49,19 @@ public class PublishEndpointRetryTests : IAsyncLifetime
         await _host.DisposeAsync();
     }
 
-    [Fact(DisplayName = "Republishing an already-published definition reconciles its triggers without publishing again")]
-    public async Task RepublishAlreadyPublished_RunsTriggerReconciliationWithoutRepublishing()
+    [Fact(DisplayName = "Republishing an already-published definition repairs its triggers without publishing again")]
+    public async Task RepublishAlreadyPublished_RunsTriggerRepairWithoutRepublishing()
     {
         await SeedAsync(published: true);
 
         using var response = await _host.SendAsync(HttpMethod.Post, $"/workflow-definitions/{DefinitionId}/publish", Permission, content: JsonContent.Create(new { }));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        await _triggerIndexer.Received(1).IndexTriggersAsync(Arg.Any<Workflow>(), Arg.Any<CancellationToken>());
+        await _triggerIndexer.Received(1).RepairScheduledTriggersAsync(Arg.Any<Workflow>(), Arg.Any<CancellationToken>());
         await _triggerIndexer.DidNotReceive().IndexTriggersAsync(Arg.Any<WorkflowDefinition>(), Arg.Any<CancellationToken>());
     }
 
-    [Fact(DisplayName = "Publishing a draft publishes it and does not run the retry reconciliation of the workflow overload")]
+    [Fact(DisplayName = "Publishing a draft publishes it and does not run the repair of the workflow overload")]
     public async Task PublishDraft_PublishesThroughTheDefinitionOverload()
     {
         await SeedAsync(published: false);
@@ -70,7 +70,7 @@ public class PublishEndpointRetryTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         await _triggerIndexer.Received(1).IndexTriggersAsync(Arg.Any<WorkflowDefinition>(), Arg.Any<CancellationToken>());
-        await _triggerIndexer.DidNotReceive().IndexTriggersAsync(Arg.Any<Workflow>(), Arg.Any<CancellationToken>());
+        await _triggerIndexer.DidNotReceive().RepairScheduledTriggersAsync(Arg.Any<Workflow>(), Arg.Any<CancellationToken>());
     }
 
     private Task SeedAsync(bool published) => _store.SaveAsync(new WorkflowDefinition

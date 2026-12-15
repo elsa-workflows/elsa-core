@@ -393,6 +393,44 @@ public partial class TriggerIndexer
         return currentTenantResult;
     }
 
+    /// <inheritdoc />
+    public async Task<IndexedWorkflowTriggers?> RepairScheduledTriggersAsync(Workflow workflow, CancellationToken cancellationToken = default)
+    {
+        if (!IsSharedDefinition(workflow))
+            return await IndexTriggersInternalAsync(workflow, cancellationToken);
+
+        await using (await AcquireDefinitionLockAsync(workflow.Identity.DefinitionId, cancellationToken))
+        {
+            // Retracted or replaced since it was published: whatever did that reconciled the rows, and there is nothing published to repair.
+            if (!await IsPublishedAsync(workflow.Identity.Id, cancellationToken))
+                return null;
+
+            // The definition is published, so its shared rows are in place; only a tenant's copies can be missing or left unscheduled.
+            var scheduledNames = ScheduledTriggerNames;
+            var scheduledTriggers = (await GetTriggersInternalAsync(workflow, cancellationToken).ToListAsync(cancellationToken))
+                .Where(x => IsScheduled(x, scheduledNames))
+                .ToList();
+            var currentTenantId = CurrentTenantId;
+            IndexedWorkflowTriggers? currentTenantResult = null;
+
+            await ForEachTenantAsync(async (indexer, tenantId) =>
+            {
+                // A tenant whose database does not hold the version as published, such as one with its own database, could not start it, so it
+                // gets no copies.
+                var resolvable = scheduledTriggers.Count == 0 || await indexer.IsPublishedAsync(workflow.Identity.Id, cancellationToken);
+
+                // A copy of the same version and activity is the same trigger, so an existing copy is kept as it is rather than replaced,
+                // which would schedule it again with a new start time.
+                var result = await indexer.ReconcileTenantCopiesAsync(workflow, resolvable ? scheduledTriggers : [], false, cancellationToken, SameVersionAndActivityComparer.Instance, scheduleUnchangedCopies: true);
+
+                if (tenantId == currentTenantId)
+                    currentTenantResult = result;
+            }, false, true, cancellationToken);
+
+            return currentTenantResult;
+        }
+    }
+
     /// <summary>
     /// Reconciles the current tenant's copies of the shared definition: its rows of the definition ID that do not belong to a version of
     /// its own definition with the same ID. They become one row per scheduled trigger, unless the definition is not published, the tenant
@@ -403,8 +441,9 @@ public partial class TriggerIndexer
     /// <param name="scheduledTriggers">Its scheduled triggers.</param>
     /// <param name="replaceAll">Whether every existing copy is replaced, so that it is scheduled again.</param>
     /// <param name="comparer">Tells an unchanged copy from a changed one; by default, every value of the trigger counts.</param>
+    /// <param name="scheduleUnchangedCopies">Whether unchanged copies are scheduled again from their persisted payload, so that a copy whose scheduling failed after it was stored gets its job back without changing its trigger, e.g. the start time of a timer.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    private async Task<IndexedWorkflowTriggers?> ReconcileTenantCopiesAsync(Workflow sharedWorkflow, IReadOnlyCollection<StoredTrigger> scheduledTriggers, bool replaceAll, CancellationToken cancellationToken, IEqualityComparer<StoredTrigger>? comparer = null)
+    private async Task<IndexedWorkflowTriggers?> ReconcileTenantCopiesAsync(Workflow sharedWorkflow, IReadOnlyCollection<StoredTrigger> scheduledTriggers, bool replaceAll, CancellationToken cancellationToken, IEqualityComparer<StoredTrigger>? comparer = null, bool scheduleUnchangedCopies = false)
     {
         var tenantId = CurrentTenantId;
         var scheduledNames = ScheduledTriggerNames;
@@ -447,7 +486,12 @@ public partial class TriggerIndexer
         await _triggerStore.ReplaceAsync(diff.Removed, diff.Added, cancellationToken);
 
         if (diff.Added.Count > 0 || diff.Unchanged.Count > 0)
-            await _notificationSender.SendAsync(new WorkflowTriggersIndexed(new(sharedWorkflow, diff.Added, [], diff.Unchanged)), cancellationToken);
+        {
+            // The trigger scheduler schedules the added triggers; sending the unchanged copies with them schedules each of their trigger IDs
+            // again, which replaces the job of that ID, so this repairs a copy whose scheduling failed after it was stored.
+            var addedTriggers = scheduleUnchangedCopies ? diff.Added.Concat(diff.Unchanged).ToList() : diff.Added;
+            await _notificationSender.SendAsync(new WorkflowTriggersIndexed(new(sharedWorkflow, addedTriggers, [], diff.Unchanged)), cancellationToken);
+        }
 
         return new(sharedWorkflow, diff.Added, diff.Removed, diff.Unchanged);
     }
