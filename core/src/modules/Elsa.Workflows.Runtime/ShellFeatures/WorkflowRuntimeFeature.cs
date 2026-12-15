@@ -28,6 +28,7 @@ using Elsa.Workflows.ShellFeatures;
 using Elsa.Platform.PackageManifest.Generator.Hints;
 using Medallion.Threading.FileSystem;
 using Medallion.Threading;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -219,6 +220,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
         {
             options.Channels.AddRange(WorkflowDispatcherChannels.Values);
         });
+        services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(ExecutionLogRecordingOptionsBinder.TryGetConfiguration(sp)));
         services.TryAddSingleton(TimeProvider.System);
         services.AddGracefulShutdownOptions(options =>
         {
