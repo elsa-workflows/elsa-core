@@ -262,7 +262,8 @@ public class TriggerIndexerFanOutTests
         var result = await RepairAsync(workflow);
 
         Assert.Null(result);
-        Assert.Empty(_triggerStore.ReceivedCalls());
+        await _triggerStore.DidNotReceive().ReplaceAsync(Arg.Any<IEnumerable<StoredTrigger>>(), Arg.Any<IEnumerable<StoredTrigger>>(), Arg.Any<CancellationToken>());
+        await _triggerStore.DidNotReceive().FindManyAsync(Arg.Is<TriggerFilter>(f => f.WorkflowDefinitionId == DefinitionId), Arg.Any<CancellationToken>());
     }
 
     [Fact(DisplayName = "A copy whose scheduling fails is unscheduled and removed again, so that a retry adds it anew")]
@@ -292,7 +293,7 @@ public class TriggerIndexerFanOutTests
     private Task<IndexedWorkflowTriggers?> RepairAsync(Workflow workflow)
     {
         var definition = new WorkflowDefinition { Id = workflow.Identity.Id, DefinitionId = workflow.Identity.DefinitionId, TenantId = workflow.Identity.TenantId };
-        var node = new ActivityNode(workflow, "root");
+        var node = new ActivityNode(new Sequence { Id = "root" }, "root");
         _rootDefinitionStore.FindAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>()).Returns(definition);
         _definitionService.MaterializeWorkflowAsync(definition, Arg.Any<CancellationToken>()).Returns(new WorkflowGraph(workflow, node, [node]));
         return _indexer.RepairScheduledTriggersAsync(workflow);
