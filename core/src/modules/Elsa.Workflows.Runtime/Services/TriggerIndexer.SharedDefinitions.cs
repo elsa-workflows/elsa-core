@@ -370,7 +370,9 @@ public partial class TriggerIndexer
 
     /// <summary>
     /// Reconciles the scheduled rows of the shared definition for every active tenant, each in its own tenant scope, so that the trigger
-    /// scheduler schedules and unschedules there. Returns the result for the current tenant.
+    /// scheduler schedules and unschedules there. Returns the result for the current tenant. A tenant that cannot be reconciled is logged,
+    /// but every tenant is still tried; once they all are, the failure is rethrown, so that the change that published the definition fails
+    /// instead of leaving some tenants with missing, outdated or removed copies until their next activation.
     /// </summary>
     private async Task<IndexedWorkflowTriggers?> ReconcileTenantCopiesForAllTenantsAsync(Workflow workflow, IReadOnlyCollection<StoredTrigger> scheduledTriggers, CancellationToken cancellationToken)
     {
@@ -386,7 +388,7 @@ public partial class TriggerIndexer
 
             if (tenantId == currentTenantId)
                 currentTenantResult = result;
-        }, false, false, cancellationToken);
+        }, false, true, cancellationToken);
 
         return currentTenantResult;
     }
@@ -638,19 +640,35 @@ public partial class TriggerIndexer
         };
     }
 
+    private const string FailedToReconcileForTenantLogMessage =
+        "Failed to reconcile the triggers of tenant-agnostic workflow definitions for tenant {TenantId}; its rows and schedules of them stay as they are until its next activation or a retry of the change.";
+
     /// <summary>
-    /// Runs the action for every active tenant in a scope of that tenant, with a trigger indexer of that scope.
+    /// Runs the action for every active tenant in a scope of that tenant, with a trigger indexer of that scope. Every tenant is tried even
+    /// when an earlier one fails; each failure is logged with the tenant, and the failed tenants are named together, so that a change that
+    /// was only partly applied is visible. When <paramref name="throwOnFailure"/> is set, the failures are rethrown once every tenant has
+    /// been tried, so that the caller's operation fails rather than leaving the change half-applied.
     /// </summary>
     private async Task ForEachTenantAsync(Func<TriggerIndexer, string, Task> action, bool excludeCurrent, bool throwOnFailure, CancellationToken cancellationToken)
     {
         var tenantService = _serviceProvider.GetService<ITenantService>();
         var tenantScopeFactory = _serviceProvider.GetService<ITenantScopeFactory>();
         var currentTenantId = CurrentTenantId;
+        var failures = new List<(string TenantId, Exception Exception)>();
 
         if (tenantService == null || tenantScopeFactory == null)
         {
             if (!excludeCurrent)
-                await action(this, currentTenantId);
+            {
+                try
+                {
+                    await action(this, currentTenantId);
+                }
+                catch (Exception e) when (!throwOnFailure && e is not OperationCanceledException)
+                {
+                    _logger.LogError(e, FailedToReconcileForTenantLogMessage, currentTenantId);
+                }
+            }
 
             return;
         }
@@ -668,11 +686,23 @@ public partial class TriggerIndexer
                 var indexer = AsTriggerIndexer(scope.ServiceProvider.GetRequiredService<ITriggerIndexer>(), _logger) ?? ActivatorUtilities.CreateInstance<TriggerIndexer>(scope.ServiceProvider);
                 await action(indexer, tenantId);
             }
-            catch (Exception e) when (!throwOnFailure && e is not OperationCanceledException)
+            catch (Exception e) when (e is not OperationCanceledException)
             {
-                _logger.LogError(e, "Failed to reconcile the triggers of tenant-agnostic workflow definitions for tenant {TenantId}; its rows and schedules of them stay as they are until its next activation.", tenant.Id);
+                _logger.LogError(e, FailedToReconcileForTenantLogMessage, tenant.Id);
+                failures.Add((tenantId, e));
             }
         }
+
+        if (failures.Count > 0)
+            _logger.LogError(
+                "The changes to the triggers of tenant-agnostic workflow definitions were only partly applied: {FailedTenantCount} tenant(s) failed ({FailedTenantIds}). Their rows and schedules of them stay as they are until their next activation or a retry of the change.",
+                failures.Count,
+                string.Join(", ", failures.Select(x => x.TenantId)));
+
+        if (throwOnFailure && failures.Count > 0)
+            throw failures.Count == 1
+                ? failures[0].Exception
+                : new AggregateException("Failed to reconcile the triggers of tenant-agnostic workflow definitions for one or more tenants.", failures.Select(x => x.Exception));
     }
 
     private StoredTrigger CopyForTenant(StoredTrigger trigger, string tenantId) => new()
