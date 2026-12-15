@@ -11,7 +11,7 @@ namespace Elsa.Activities.IntegrationTests.Branching;
 /// <summary>
 /// Regression tests for #9483: a FlowJoin in WaitAllActive mode must proceed once every
 /// branch that actually activated has completed, ignoring branches that never activated
-/// (exclusive decision) and waiting for all of them (fan-out). The counter-based scheduler
+/// (exclusive decision) and waiting for all of them (fan-out), however many hops deep. The counter-based scheduler
 /// already does this; the token-based one left the join unscheduled, silently dropping it
 /// and everything downstream of it.
 /// </summary>
@@ -58,7 +58,45 @@ public class FlowJoinWaitAllActiveTests
         // Assert
         Assert.Contains("left", _output.Lines);
         Assert.DoesNotContain("right", _output.Lines);
-        Assert.Contains("final", _output.Lines);
+        Assert.Single(_output.Lines, l => l == "final");
+    }
+
+    [Theory]
+    [InlineData(FlowchartExecutionMode.TokenBased)]
+    [InlineData(FlowchartExecutionMode.CounterBased)]
+    public async Task Join_Proceeds_After_Multi_Hop_Taken_Branch(FlowchartExecutionMode executionMode)
+    {
+        // Arrange: the decision takes a two-hop branch; the other branch never activates.
+        var decision = new FlowDecision(_ => true);
+        var left1 = new WriteLine("left1");
+        var left2 = new WriteLine("left2");
+        var right = new WriteLine("right");
+        var join = CreateJoin();
+        var final = new WriteLine("final");
+
+        var flowchart = new Flowchart
+        {
+            Start = decision,
+            Activities = { decision, left1, left2, right, join, final },
+            Connections =
+            {
+                new Connection(new Endpoint(decision, "True"), new Endpoint(left1)),
+                new Connection(new Endpoint(decision, "False"), new Endpoint(right)),
+                new Connection(left1, left2),
+                new Connection(left2, join),
+                new Connection(right, join),
+                new Connection(join, final),
+            }
+        };
+
+        // Act
+        await RunFlowchartAsync(_services, flowchart, executionMode);
+
+        // Assert: final runs once, after the taken branch has finished.
+        var lines = _output.Lines.ToList();
+        Assert.DoesNotContain("right", lines);
+        Assert.Single(lines, l => l == "final");
+        Assert.True(lines.IndexOf("left2") < lines.IndexOf("final"), string.Join(", ", lines));
     }
 
     [Theory]
@@ -94,6 +132,43 @@ public class FlowJoinWaitAllActiveTests
         Assert.Contains("left", _output.Lines);
         Assert.Contains("right", _output.Lines);
         Assert.Equal(1, _output.Lines.Count(l => l == "final"));
+    }
+
+    [Theory]
+    [InlineData(FlowchartExecutionMode.TokenBased)]
+    [InlineData(FlowchartExecutionMode.CounterBased)]
+    public async Task Join_Waits_For_Longer_Activated_Branch(FlowchartExecutionMode executionMode)
+    {
+        // Arrange: both branches activate, but the right one is two hops deep.
+        var start = new WriteLine("start");
+        var left = new WriteLine("left");
+        var right = new WriteLine("right");
+        var y = new WriteLine("y");
+        var join = CreateJoin();
+        var final = new WriteLine("final");
+
+        var flowchart = new Flowchart
+        {
+            Start = start,
+            Activities = { start, left, right, y, join, final },
+            Connections =
+            {
+                new Connection(start, left),
+                new Connection(start, right),
+                new Connection(left, join),
+                new Connection(right, y),
+                new Connection(y, join),
+                new Connection(join, final),
+            }
+        };
+
+        // Act
+        await RunFlowchartAsync(_services, flowchart, executionMode);
+
+        // Assert: final runs once, after the longer branch has finished.
+        var lines = _output.Lines.ToList();
+        Assert.Single(lines, l => l == "final");
+        Assert.True(lines.IndexOf("y") < lines.IndexOf("final"), string.Join(", ", lines));
     }
 
     private static FlowJoin CreateJoin() => new() { Mode = new(FlowJoinMode.WaitAllActive) };

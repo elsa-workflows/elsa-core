@@ -46,6 +46,24 @@ public partial class Flowchart
         foreach (var connection in activeOutboundConnections)
         {
             var targetActivity = connection.Target.Activity;
+
+            // A FlowJoin in WaitAllActive mode waits for every branch that is still active upstream and ignores branches that
+            // never activated (e.g. the untaken side of an exclusive decision). None of the merge modes below does both.
+            if (await IsWaitAllActiveJoinAsync(flowContext, targetActivity))
+            {
+                if (!HasActiveUpstreamWork(flowGraph, tokens, targetActivity) && !IsScheduled(flowContext, targetActivity))
+                {
+                    var options = new ScheduleWorkOptions
+                    {
+                        CompletionCallback = OnChildCompletedTokenBasedLogicAsync,
+                        SchedulingActivityExecutionId = ctx.ChildContext.Id
+                    };
+                    await flowContext.ScheduleActivityAsync(targetActivity, options);
+                }
+
+                continue;
+            }
+
             var mergeMode = await targetActivity.GetMergeModeAsync(ctx.ChildContext);
 
             switch (mergeMode)
@@ -207,6 +225,26 @@ public partial class Flowchart
 
         // Purge consumed tokens for the completed activity.
         tokens.RemoveWhere(t => t.ToActivityId == completedActivity.Id && t.Consumed);
+    }
+
+    private static async ValueTask<bool> IsWaitAllActiveJoinAsync(ActivityExecutionContext flowContext, IActivity activity)
+    {
+        return activity is FlowJoin && await GetMergeModeAsync(flowContext, activity) == FlowJoinMode.WaitAllActive;
+    }
+
+    /// <summary>
+    /// A branch is still active while an unconsumed token targets one of the join's forward ancestors: that activity was
+    /// reached but has not completed yet, so it may still lead to the join. Backward (loop) connections are not followed.
+    /// </summary>
+    private static bool HasActiveUpstreamWork(FlowGraph flowGraph, List<Token> tokens, IActivity join)
+    {
+        var ancestorIds = flowGraph.GetAncestorActivities(join).Select(x => x.Id).ToHashSet();
+        return tokens.Any(t => t is { Consumed: false, Blocked: false } && ancestorIds.Contains(t.ToActivityId));
+    }
+
+    private static bool IsScheduled(ActivityExecutionContext flowContext, IActivity activity)
+    {
+        return flowContext.WorkflowExecutionContext.Scheduler.List().Any(workItem => workItem.Owner == flowContext && workItem.Activity == activity);
     }
 
     private async ValueTask OnTokenFlowActivityCanceledAsync(CancelSignal signal, SignalContext context)
