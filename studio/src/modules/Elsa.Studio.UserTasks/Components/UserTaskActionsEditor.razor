@@ -1,0 +1,105 @@
+@inherits StudioComponentBase
+@inject ILocalizer Localizer
+
+@{
+    var inputDescriptor = EditorContext.InputDescriptor;
+    var displayName = inputDescriptor.DisplayName ?? inputDescriptor.Name;
+    var description = inputDescriptor.Description ?? string.Empty;
+    var busy = EditorContext.IsReadOnly || _editing != null || _saving;
+}
+
+<ExpressionInput EditorContext="@EditorContext">
+    <MudStack>
+        @if (_isUnreadable)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" data-testid="user-task-actions-unreadable">
+                @Localizer["The stored value is not a list of actions, so it is shown as it is and nothing is changed."]
+                <MudText Typo="Typo.caption" Style="word-break: break-all;">@GetStoredText()</MudText>
+            </MudAlert>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="align-self-start" Disabled="@(EditorContext.IsReadOnly || _saving)" OnClick="OnReplaceClickedAsync" data-testid="user-task-actions-replace">
+                @Localizer["Replace with an empty list"]
+            </MudButton>
+        }
+        else
+        {
+            @if (_loadedProblems.Count > 0)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" data-testid="user-task-actions-problems">
+                    @foreach (var problem in _loadedProblems)
+                    {
+                        <div>@DescribeProblem(problem)</div>
+                    }
+                </MudAlert>
+            }
+            <MudField Label="@Localizer[displayName]"
+                      HelperText="@Localizer[description]"
+                      Margin="Margin.None"
+                      Underline="true"
+                      Variant="Variant.Text">
+                <MudTable @ref="_table"
+                          Items="_rows"
+                          Dense="true"
+                          Elevation="0"
+                          Striped="true"
+                          Outlined="true"
+                          EditTrigger="TableEditTrigger.EditButton"
+                          EditButtonPosition="TableEditButtonPosition.Start"
+                          ApplyButtonPosition="TableApplyButtonPosition.Start"
+                          CanCancelEdit="true"
+                          IsEditRowSwitchingBlocked="true"
+                          RowEditPreview="OnRowEditPreview"
+                          RowEditCancel="OnRowEditCancel"
+                          RowEditCommit="OnRowEditCommit"
+                          ReadOnly="@(EditorContext.IsReadOnly || _saving)">
+                    <HeaderContent>
+                        <MudTh Style="width: 30%">@Localizer["Key"]</MudTh>
+                        <MudTh>@Localizer["Label"]</MudTh>
+                        <MudTh Style="width: 140px;"></MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="Key" Style="word-break: break-word;">@context.Key</MudTd>
+                        <MudTd DataLabel="Label" Style="word-break: break-word;">
+                            @if (string.IsNullOrWhiteSpace(context.Label))
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Secondary">@context.Key.Trim()</MudText>
+                            }
+                            else
+                            {
+                                @context.Label
+                            }
+                        </MudTd>
+                        <MudTd Style="white-space: nowrap;">
+                            @{ var index = _rows.IndexOf(context); }
+                            <MudIconButton Icon="@Icons.Material.Filled.ArrowUpward" Size="Size.Small" title="@Localizer["Move up"]" Disabled="@(busy || index <= 0)" OnClick="@(() => OnMoveAsync(context, -1))" />
+                            <MudIconButton Icon="@Icons.Material.Filled.ArrowDownward" Size="Size.Small" title="@Localizer["Move down"]" Disabled="@(busy || index >= _rows.Count - 1)" OnClick="@(() => OnMoveAsync(context, 1))" />
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" title="@Localizer["Remove"]" Disabled="busy" OnClick="@(() => OnRemoveAsync(context))" />
+                        </MudTd>
+                    </RowTemplate>
+                    <RowEditingTemplate>
+                        <MudTd DataLabel="Key">
+                            <MudTextField @bind-Value="@context.Key" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                        </MudTd>
+                        <MudTd DataLabel="Label">
+                            <MudTextField @bind-Value="@context.Label" Variant="Variant.Outlined" Margin="Margin.Dense" Placeholder="@context.Key.Trim()" />
+                        </MudTd>
+                        <MudTd></MudTd>
+                    </RowEditingTemplate>
+                    <NoRecordsContent>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary" data-testid="user-task-actions-empty">
+                            @Localizer["No actions: the task offers the default Complete action."]
+                        </MudText>
+                    </NoRecordsContent>
+                </MudTable>
+            </MudField>
+            @if (_rows.Any(x => x.Key.Trim() == "Done"))
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" data-testid="user-task-actions-done-warning">
+                    @Localizer["An action keyed \"Done\" cannot be told apart from completing the task without an action, which also uses the default outcome \"Done\", so a connection or BPMN flow cannot route it separately."]
+                </MudAlert>
+            }
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Add" Class="align-self-start" Disabled="busy" OnClick="OnAddClicked" data-testid="user-task-actions-add">
+                @Localizer["Add action"]
+            </MudButton>
+        }
+    </MudStack>
+</ExpressionInput>
