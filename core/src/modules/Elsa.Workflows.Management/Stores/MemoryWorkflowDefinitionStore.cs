@@ -155,8 +155,11 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
         lock (store.Sync)
         {
             var filter = new WorkflowDefinitionFilter { DefinitionId = definition.DefinitionId };
+            var sharedWrite = SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition));
             var current = store.Query(query => Filter(query, filter).Where(version =>
-                version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished))).ToList();
+                version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished)))
+                .Where(version => TenantVisibility.IsPublicationTenant(version.TenantId, CurrentTenantId, sharedWrite))
+                .ToList();
             if (current.Count == 0 || current.Any(version => !CanWrite(version.TenantId)) || !matchesExpected(current))
                 return Task.FromResult(false);
 

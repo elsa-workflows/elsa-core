@@ -27,6 +27,43 @@ public static class TenantVisibility
         || existingTenantId is null && writerTenantId == Tenant.DefaultTenantId;
 
     /// <summary>
+    /// A publish resets latest and published flags on rows of one tenant.
+    /// Under a shared-write grant that tenant is <see cref="Tenant.AgnosticTenantId"/>.
+    /// Otherwise it is <paramref name="ambientTenantId"/>, and shared rows stay as they are.
+    /// </summary>
+    public static bool IsPublicationTenant(string? versionTenantId, string ambientTenantId, bool sharedWriteGranted)
+    {
+        if (sharedWriteGranted)
+            return versionTenantId == Tenant.AgnosticTenantId;
+
+        if (ambientTenantId == Tenant.AgnosticTenantId)
+            return false;
+
+        if (string.IsNullOrEmpty(ambientTenantId))
+            return versionTenantId == Tenant.DefaultTenantId || versionTenantId is null;
+
+        return versionTenantId == ambientTenantId;
+    }
+
+    /// <summary>
+    /// Query form of <see cref="IsPublicationTenant"/>. EF Core can translate it; in-memory callers use the bool.
+    /// </summary>
+    public static IQueryable<TEntity> WherePublicationTenant<TEntity>(this IQueryable<TEntity> query, string ambientTenantId, bool sharedWriteGranted)
+        where TEntity : Entity
+    {
+        if (sharedWriteGranted)
+            return query.Where(entity => entity.TenantId == Tenant.AgnosticTenantId);
+
+        if (ambientTenantId == Tenant.AgnosticTenantId)
+            return query.Where(_ => false);
+
+        if (string.IsNullOrEmpty(ambientTenantId))
+            return query.Where(entity => entity.TenantId == Tenant.DefaultTenantId || entity.TenantId == null);
+
+        return query.Where(entity => entity.TenantId == ambientTenantId);
+    }
+
+    /// <summary>
     /// CAS match for an upsert. Named rows are owned by the <paramref name="ambientTenantId"/>
     /// (Memory <see cref="CanReplace"/>), not by a forged source <c>TenantId</c>. A <c>*</c> row
     /// is replaceable only when both the incoming entity and the ambient writer are <c>*</c>.

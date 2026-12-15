@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Elsa.Common;
 using Elsa.Common.Models;
+using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Management.Entities;
@@ -42,7 +43,8 @@ public class WorkflowDefinitionPublisherDraftTests
         serializer.Serialize(Arg.Any<object>()).Returns(call => JsonSerializer.Serialize(call.Arg<object>()));
         var publisher = new WorkflowDefinitionPublisher(Substitute.For<IWorkflowDefinitionService>(), store,
             Substitute.For<IWorkflowValidator>(), Substitute.For<IIdentityGenerator>(), serializer, mediator,
-            Substitute.For<ISystemClock>(), Microsoft.Extensions.Options.Options.Create(new ManagementOptions()));
+            Substitute.For<ISystemClock>(), Microsoft.Extensions.Options.Options.Create(new ManagementOptions()),
+            new DefaultTenantAccessor());
 
         var draft = await publisher.GetDraftAsync("definition", VersionOptions.Latest);
         Assert.NotNull(draft);

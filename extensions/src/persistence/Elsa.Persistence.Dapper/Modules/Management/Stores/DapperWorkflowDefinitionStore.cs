@@ -200,7 +200,10 @@ internal class DapperWorkflowDefinitionStore(Store<WorkflowDefinitionRecord> sto
         var visibleQuery = connectionProvider.CreateQuery().From(store.TableName);
         ApplyFilter(visibleQuery, targets);
         store.ApplyTenantVisibility(visibleQuery);
-        var current = (await connection.QueryAsync<WorkflowDefinitionRecord>(Command(visibleQuery))).ToList();
+        var sharedWrite = SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition));
+        var current = (await connection.QueryAsync<WorkflowDefinitionRecord>(Command(visibleQuery)))
+            .Where(version => TenantVisibility.IsPublicationTenant(version.TenantId, store.AmbientTenantId, sharedWrite))
+            .ToList();
         if (promoteDraft)
         {
             var draftQuery = connectionProvider.CreateQuery().From(store.TableName);
@@ -223,7 +226,7 @@ internal class DapperWorkflowDefinitionStore(Store<WorkflowDefinitionRecord> sto
 
         var writeScopeQuery = connectionProvider.CreateQuery().Count(store.TableName);
         ApplyFilter(writeScopeQuery, targets);
-        store.ApplyWriteTenantScope(writeScopeQuery);
+        ApplyPublicationTenant(writeScopeQuery, store.AmbientTenantId, sharedWrite);
         if (await connection.ExecuteScalarAsync<long>(Command(writeScopeQuery)) != (promoteDraft ? 1 : current.Count))
             return false;
 
@@ -533,6 +536,37 @@ internal class DapperWorkflowDefinitionStore(Store<WorkflowDefinitionRecord> sto
             .Is(nameof(WorkflowDefinition.IsSystem), filter.IsSystem)
             .Is(nameof(WorkflowDefinition.IsReadonly), filter.IsReadonly)
             .WorkflowDefinitionSearchTerm(filter.SearchTerm);
+    }
+
+    /// <summary>
+    /// Counts the same rows <see cref="TenantVisibility.IsPublicationTenant"/> keeps. A shared-write grant counts
+    /// only "*" rows; otherwise the ambient tenant's own rows, never the shared ones.
+    /// </summary>
+    private static void ApplyPublicationTenant(ParameterizedQuery query, string ambientTenantId, bool sharedWrite)
+    {
+        var ident = query.Dialect.QuoteIdentifier(nameof(WorkflowDefinitionRecord.TenantId));
+        if (sharedWrite)
+        {
+            query.Sql.AppendLine($"and {ident} = @PublicationTenantId");
+            query.Parameters.Add("@PublicationTenantId", Tenant.AgnosticTenantId);
+            return;
+        }
+
+        if (ambientTenantId == Tenant.AgnosticTenantId)
+        {
+            query.Sql.AppendLine("and 1 = 0");
+            return;
+        }
+
+        if (string.IsNullOrEmpty(ambientTenantId))
+        {
+            query.Sql.AppendLine($"and ({ident} is null or {ident} = @PublicationTenantId)");
+            query.Parameters.Add("@PublicationTenantId", Tenant.DefaultTenantId);
+            return;
+        }
+
+        query.Sql.AppendLine($"and {ident} = @PublicationTenantId");
+        query.Parameters.Add("@PublicationTenantId", ambientTenantId);
     }
 
     private Page<WorkflowDefinition> Map(Page<WorkflowDefinitionRecord> source) => new(Map(source.Items).ToList(), source.TotalCount);
