@@ -315,9 +315,10 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure(WorkflowDispatcherOptions);
         Services.Configure(BookmarkQueuePurgeOptions);
         // Execution log recording: the configuration section provides the base values, the feature delegate and the
-        // Disable* methods made in code are applied after it, so explicit code always wins over appsettings.
+        // Disable* methods made in code are applied after it, so explicit code always wins over appsettings. The delegate
+        // is read when the options resolve, so Disable* calls made after AddElsa returns still apply.
         Services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(ExecutionLogRecordingOptionsBinder.TryGetConfiguration(sp)));
-        Services.Configure(ExecutionLogRecordingOptions);
+        Services.Configure<ExecutionLogRecordingOptions>(options => ExecutionLogRecordingOptions(options));
         Services.Configure<SerializationTypeOptions>(RegisterWorkflowTypeAliases);
         Services.Configure<RuntimeOptions>(options => { options.Workflows = Workflows; });
         Services.Configure<WorkflowDispatcherOptions>(options =>

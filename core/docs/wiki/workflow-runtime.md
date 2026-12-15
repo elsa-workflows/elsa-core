@@ -232,7 +232,7 @@ When a value is set in code (the `Disable*` methods or the `ExecutionLogRecordin
 - `ActivityExecutionContextRetryAttemptReader` in Elsa.Resilience, which reads retry attempts from the stored record's `Properties` (activity recording).
 - `WorkflowInstanceFinder` in Alterations, when activity filters are used (activity recording).
 - Workflow instance export, and the retention collectors, which have nothing to clean up.
-- The `ActivityExecutionLogUpdated` and `WorkflowExecutionLogUpdated` notifications are not sent, so live progress in the Studio (`BroadcastWorkflowProgress`) goes quiet.
+- The `ActivityExecutionLogUpdated` and `WorkflowExecutionLogUpdated` notifications are not sent, so the log-derived live updates stop. The broadcaster is not silent: successful commits still publish `WorkflowInstanceSaved`, which `BroadcastWorkflowProgress` forwards as workflow-instance updates, so the Studio keeps receiving those.
 
 **Exception:** `WorkflowInterrupted` entries written by the drain orchestrator during a shutdown drain bypass the workflow log toggle and are still stored; they are persisted directly by `DrainOrchestrator` as a shutdown audit trail.
 

@@ -77,6 +77,25 @@ public class ExecutionLogRecordingFeatureTests
         Assert.False(options.IsWorkflowExecutionLogRecordingEnabled);
     }
 
+    [Fact]
+    public void DisableCallsMadeAfterApply_StillApplyWhenOptionsResolve()
+    {
+        var services = new ServiceCollection();
+        var module = services.CreateModule();
+        Elsa.Workflows.Runtime.Features.WorkflowRuntimeFeature? feature = null;
+        module.UseWorkflowRuntime(f => feature = f);
+        module.Apply();
+
+        // AddElsa applies the module before it returns; a Disable* call made after it must still take effect.
+        feature!.DisableWorkflowExecutionLogRecording();
+
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<ExecutionLogRecordingOptions>>().Value;
+
+        Assert.True(options.IsActivityExecutionRecordingEnabled);
+        Assert.False(options.IsWorkflowExecutionLogRecordingEnabled);
+    }
+
     private static ExecutionLogRecordingOptions BuildOptions(Action<Elsa.Workflows.Runtime.Features.WorkflowRuntimeFeature> configure, IConfiguration? configuration = default)
     {
         var services = new ServiceCollection();

@@ -13,6 +13,16 @@ namespace Elsa.Workflows.Runtime.Handlers;
 [UsedImplicitly]
 public class CaptureActivityExecutionState(IOptions<ExecutionLogRecordingOptions> recordingOptions) : INotificationHandler<ActivityCompleted>
 {
+    /// <summary>
+    /// Creates the handler with recording enabled. Prefer the constructor that accepts
+    /// <see cref="IOptions{ExecutionLogRecordingOptions}"/> so recording can be controlled through configuration.
+    /// </summary>
+    [Obsolete("Use the constructor that accepts IOptions<ExecutionLogRecordingOptions>; this overload always enables recording.")]
+    public CaptureActivityExecutionState()
+        : this(Microsoft.Extensions.Options.Options.Create(new ExecutionLogRecordingOptions()))
+    {
+    }
+
     public async Task HandleAsync(ActivityCompleted notification, CancellationToken cancellationToken)
     {
         // Skip the mapping and serialization cost when the record will never be persisted.

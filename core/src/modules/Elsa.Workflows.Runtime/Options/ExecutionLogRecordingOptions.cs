@@ -12,7 +12,7 @@ namespace Elsa.Workflows.Runtime.Options;
 /// in the Studio designer), the retry-attempt history read by <c>ActivityExecutionContextRetryAttemptReader</c> in
 /// Elsa.Resilience, <c>WorkflowInstanceFinder</c> activity filters in Alterations, workflow instance export, and the
 /// retention collectors. The <c>ActivityExecutionLogUpdated</c> and <c>WorkflowExecutionLogUpdated</c> notifications
-/// are also not sent, so live progress in the Studio goes quiet.
+/// are also not sent, so the log-derived live updates stop; workflow-instance updates from successful commits still reach the Studio.
 /// Exception: <c>WorkflowInterrupted</c> entries written during a shutdown drain bypass this toggle and are still
 /// stored, since the drain orchestrator persists them directly as an audit trail.
 /// </remarks>
