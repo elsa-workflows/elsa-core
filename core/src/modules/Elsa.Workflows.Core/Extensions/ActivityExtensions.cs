@@ -81,10 +81,9 @@ public static class ActivityExtensions
 
         /// <summary>
         /// Finds the output of the specified activity that is visible to the reader, so that concurrent branches or iterations don't see each other's output.
-        /// When the reader is an execution of the activity or runs inside one, this is the output of that execution, or, when that execution hasn't recorded
-        /// the output yet, the most recent output recorded in the reader's scope by a previous execution of the activity, so that an activity reading its
-        /// own output sees its previous execution's value instead of nothing.
+        /// When the reader is an execution of the activity or runs inside one, this is the output of that execution, or else the most recent output recorded in the reader's scope by a previous execution, or else <c>null</c>.
         /// Otherwise, it is the most recent output recorded in the reader's own context or one of its ancestors.
+        /// Executions that share the same container, such as the body of a <c>ParallelForEach</c>, are not told apart, so a reader there can still see the output of a concurrent iteration.
         /// Unlike <c>GetOutput</c>, this method doesn't fall back to output recorded outside the reader's scope.
         /// </summary>
         /// <param name="context">The activity execution context of the reader.</param>
@@ -101,10 +100,14 @@ public static class ActivityExtensions
             if (enclosingExecution != null && outputRegister.TryFindOutputByActivityInstanceId(enclosingExecution.Id, outputName, out value))
                 return true;
 
-            // No enclosing execution recorded the output yet. For a self-reference (the reader evaluating getOutputFrom against itself while its
-            // current execution hasn't recorded anything), this returns the previous execution's value in scope instead of null (#9482).
+            // No enclosing execution recorded the output yet. A self-reference sees the previous execution's output in scope (#9482).
             var containerIds = readerAndAncestors.Select(x => x.Id);
-            return outputRegister.TryFindOutputByActivityId(activity.Id, outputName, containerIds, out value);
+            if (outputRegister.TryFindOutputByActivityId(activity.Id, outputName, containerIds, out value))
+                return true;
+
+            // When the reader is the activity itself or runs inside it, report null instead of letting GetOutput fall back to an out-of-scope value.
+            value = null;
+            return enclosingExecution != null;
         }
 
         /// <summary>

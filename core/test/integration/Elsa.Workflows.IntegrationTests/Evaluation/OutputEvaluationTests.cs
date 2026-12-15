@@ -45,12 +45,14 @@ public class OutputEvaluationTests(ITestOutputHelper testOutputHelper)
         Assert.Equal(ExpectedLines, fixture.CapturingTextWriter.Lines.ToList());
     }
 
-    [Theory(DisplayName = "An activity reading its own output from an expression returns the value from its previous execution")]
+    [Theory(DisplayName = "An activity reading its own output returns the value from its previous execution")]
     [InlineData(OutputAccessor.CSharpDelegate, FlowchartExecutionMode.CounterBased)]
     [InlineData(OutputAccessor.CSharpDelegate, FlowchartExecutionMode.TokenBased)]
     [InlineData(OutputAccessor.JavaScript, FlowchartExecutionMode.CounterBased)]
     [InlineData(OutputAccessor.JavaScript, FlowchartExecutionMode.TokenBased)]
-    public async Task SelfOutputReadFromExpressionReturnsPreviousExecutionValue(OutputAccessor accessor, FlowchartExecutionMode executionMode)
+    [InlineData(OutputAccessor.CSharpGetResult, FlowchartExecutionMode.CounterBased)]
+    [InlineData(OutputAccessor.CSharpGetResult, FlowchartExecutionMode.TokenBased)]
+    public async Task SelfOutputReadReturnsPreviousExecutionValue(OutputAccessor accessor, FlowchartExecutionMode executionMode)
     {
         // Arrange
         var fixture = new WorkflowTestFixture(testOutputHelper).ConfigureElsa(elsa => elsa.UseJavaScript());
@@ -66,6 +68,24 @@ public class OutputEvaluationTests(ITestOutputHelper testOutputHelper)
         Assert.Equal(SelfReadExpectedLines, fixture.CapturingTextWriter.Lines.ToList());
     }
 
+    [Fact(DisplayName = "An activity reading its own output in a loop body doesn't see the output of a previous iteration")]
+    public async Task SelfOutputReadInLoopBodyDoesNotSeePreviousIterationOutput()
+    {
+        // Arrange
+        var fixture = new WorkflowTestFixture(testOutputHelper);
+        await fixture.BuildAsync();
+        var ownOutputSeenByProducer = new List<object?>();
+        var workflow = new LoopBodySelfReadWorkflow(ownOutputSeenByProducer);
+
+        // Act
+        var result = await fixture.RunWorkflowAsync(workflow);
+
+        // Assert
+        Assert.Equal(WorkflowStatus.Finished, result.WorkflowState.Status);
+        Assert.Equal(2, ownOutputSeenByProducer.Count);
+        Assert.All(ownOutputSeenByProducer, Assert.Null);
+    }
+
     private static readonly string[] SelfReadExpectedLines =
     [
         "Producer = 1",
@@ -77,7 +97,8 @@ public class OutputEvaluationTests(ITestOutputHelper testOutputHelper)
     public enum OutputAccessor
     {
         CSharpDelegate,
-        JavaScript
+        JavaScript,
+        CSharpGetResult
     }
 
     /// <summary>
@@ -121,13 +142,13 @@ public class OutputEvaluationTests(ITestOutputHelper testOutputHelper)
         {
             var counter = builder.WithVariable<int>("Counter", 0);
             var increment = new SetVariable<int>(counter, context => counter.Get(context) + 1);
-            IActivity producer = accessor == OutputAccessor.CSharpDelegate
-                ? new Inline<int>(context => SelfRead(context) * 10 + counter.Get(context)) { Name = "Producer" }
-                : new SelfEchoActivity
+            IActivity producer = accessor == OutputAccessor.JavaScript
+                ? new SelfEchoActivity
                 {
                     Name = "Producer",
                     Value = new Input<string>(JavaScriptExpression.Create("`${(getOutputFrom('Producer') ?? 0) * 10 + getCounter()}`"))
-                };
+                }
+                : new Inline<int>(context => SelfRead(context) * 10 + counter.Get(context)) { Name = "Producer" };
             var writeLine = new WriteLine(JavaScriptExpression.Create("`Producer = ${getOutputFrom('Producer')}`"));
             var decision = new FlowDecision(context => counter.Get(context) < 3);
 
@@ -145,8 +166,32 @@ public class OutputEvaluationTests(ITestOutputHelper testOutputHelper)
             };
         }
 
-        private static int SelfRead(ActivityExecutionContext context) =>
-            context.ExpressionExecutionContext.GetOutput("Producer", null) is int previous ? previous : 0;
+        private int SelfRead(ActivityExecutionContext context)
+        {
+            var previous = accessor == OutputAccessor.CSharpGetResult
+                ? context.GetResult(context.Activity)
+                : context.ExpressionExecutionContext.GetOutput("Producer", null);
+
+            return previous is int value ? value : 0;
+        }
+    }
+
+    /// <summary>
+    /// ForEach over [1, 2] with a Sequence body containing a Producer that reads its own Result (code-first) before it produces one.
+    /// Every iteration runs the Producer in a new Sequence, so no iteration has a previous output in scope.
+    /// </summary>
+    private class LoopBodySelfReadWorkflow(List<object?> ownOutputSeenByProducer) : WorkflowBase
+    {
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            var producer = new Inline<int>(context =>
+            {
+                ownOutputSeenByProducer.Add(context.GetResult(context.Activity));
+                return 1;
+            });
+
+            builder.Root = new ForEach<int>([1, 2]) { Body = new Sequence { Activities = { producer } } };
+        }
     }
 
     /// <summary>
