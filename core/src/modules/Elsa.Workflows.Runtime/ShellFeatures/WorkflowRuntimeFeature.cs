@@ -220,7 +220,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
         {
             options.Channels.AddRange(WorkflowDispatcherChannels.Values);
         });
-        services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(sp.GetService<IConfiguration>()));
+        services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(ExecutionLogRecordingOptionsBinder.TryGetConfiguration(sp)));
         services.TryAddSingleton(TimeProvider.System);
         services.AddGracefulShutdownOptions(options =>
         {
