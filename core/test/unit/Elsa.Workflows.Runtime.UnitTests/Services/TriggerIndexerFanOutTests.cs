@@ -176,7 +176,7 @@ public class TriggerIndexerFanOutTests
         AddTenant(CurrentTenantId);
         ConfigureStoresAsPublished();
 
-        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow());
+        await RepairAsync(CreateWorkflow());
 
         // Every tenant got its copy, and it was sent to the trigger scheduler to be scheduled.
         await _triggerStore.Received(2).ReplaceAsync(
@@ -201,7 +201,7 @@ public class TriggerIndexerFanOutTests
         _triggerStore.ClearReceivedCalls();
 
         // Deriving the timer again gives it a new start time.
-        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow([new TestTimerPayload(DateTimeOffset.UtcNow.AddHours(1), hourly)]));
+        await RepairAsync(CreateWorkflow([new TestTimerPayload(DateTimeOffset.UtcNow.AddHours(1), hourly)]));
 
         // The copy is neither replaced nor sent to the trigger scheduler, so its job keeps running as it was.
         await _triggerStore.DidNotReceive().ReplaceAsync(
@@ -228,7 +228,7 @@ public class TriggerIndexerFanOutTests
         _triggerStore.ClearReceivedCalls();
         var now = DateTimeOffset.UtcNow;
 
-        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow([new TestTimerPayload(now, TimeSpan.FromHours(1)), new TestTimerPayload(now, TimeSpan.FromHours(2))]));
+        await RepairAsync(CreateWorkflow([new TestTimerPayload(now, TimeSpan.FromHours(1)), new TestTimerPayload(now, TimeSpan.FromHours(2))]));
 
         // The two-hourly copy is added, and the hourly copy is kept.
         await _triggerStore.Received(1).ReplaceAsync(
@@ -243,7 +243,7 @@ public class TriggerIndexerFanOutTests
         AddTenant(CurrentTenantId);
         ConfigureStoresAsPublished();
 
-        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow(triggerName: "Test.Http"));
+        await RepairAsync(CreateWorkflow(triggerName: "Test.Http"));
 
         await _triggerStore.Received(1).ReplaceAsync(
             Arg.Is<IEnumerable<StoredTrigger>>(removed => !removed.Any()),
@@ -259,7 +259,7 @@ public class TriggerIndexerFanOutTests
         var workflow = CreateWorkflow();
         workflow.Identity = workflow.Identity with { TenantId = CurrentTenantId };
 
-        var result = await _indexer.RepairScheduledTriggersAsync(workflow);
+        var result = await RepairAsync(workflow);
 
         Assert.Null(result);
         Assert.Empty(_triggerStore.ReceivedCalls());
@@ -274,7 +274,7 @@ public class TriggerIndexerFanOutTests
             .When(x => x.SendAsync(Arg.Is<WorkflowTriggersIndexed>(n => n.IndexedWorkflowTriggers.AddedTriggers.Count > 0), Arg.Any<CancellationToken>()))
             .Do(_ => throw new InvalidOperationException("The scheduler is unavailable."));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _indexer.RepairScheduledTriggersAsync(CreateWorkflow()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RepairAsync(CreateWorkflow()));
 
         var addedCopy = (IEnumerable<StoredTrigger>)_triggerStore.ReceivedCalls()
             .Where(call => call.GetMethodInfo().Name == nameof(ITriggerStore.ReplaceAsync))
@@ -284,6 +284,18 @@ public class TriggerIndexerFanOutTests
             Arg.Is<IEnumerable<StoredTrigger>>(removed => removed.SequenceEqual(addedCopy)),
             Arg.Is<IEnumerable<StoredTrigger>>(added => !added.Any()),
             Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
+    /// Repairs the workflow. The repair derives the triggers from the version as it is persisted, so that version materializes as the workflow.
+    /// </summary>
+    private Task<IndexedWorkflowTriggers?> RepairAsync(Workflow workflow)
+    {
+        var definition = new WorkflowDefinition { Id = workflow.Identity.Id, DefinitionId = workflow.Identity.DefinitionId, TenantId = workflow.Identity.TenantId };
+        var node = new ActivityNode(workflow, "root");
+        _rootDefinitionStore.FindAsync(Arg.Any<WorkflowDefinitionFilter>(), Arg.Any<CancellationToken>()).Returns(definition);
+        _definitionService.MaterializeWorkflowAsync(definition, Arg.Any<CancellationToken>()).Returns(new WorkflowGraph(workflow, node, [node]));
+        return _indexer.RepairScheduledTriggersAsync(workflow);
     }
 
     /// <summary>

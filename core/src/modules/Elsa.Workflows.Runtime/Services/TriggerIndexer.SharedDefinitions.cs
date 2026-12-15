@@ -410,16 +410,15 @@ public partial class TriggerIndexer
             if (!await IsPublishedAsync(workflow.Identity.Id, cancellationToken))
                 return null;
 
-            var scheduledNames = ScheduledTriggerNames;
-            var triggers = await GetTriggersInternalAsync(workflow, cancellationToken).ToListAsync(cancellationToken);
-            var sharedTriggers = triggers.Where(x => !IsScheduled(x, scheduledNames)).Select(x => CopyForTenant(x, Tenant.AgnosticTenantId)).ToList();
-            var scheduledTriggers = triggers.Where(x => IsScheduled(x, scheduledNames)).ToList();
+            // Derived under the lock from the version as it is persisted now, which a provider import may have changed in place meanwhile.
+            var current = await DeriveTriggersAsync(workflow.Identity.Id, null, cancellationToken);
+            var scheduledTriggers = current.ScheduledTriggers;
 
             // The definition is published before its triggers are indexed, so its shared rows can be missing too. An unscheduled trigger
             // derives the same row every time, so the rows that are in place are kept. As on tenant activation, the rows are derived again
             // from the definition that is already persisted.
             using (SharedTenantWriteScope.Enter<StoredTrigger>())
-                await ReconcileSharedTriggersAsync(workflow, sharedTriggers, cancellationToken);
+                await ReconcileSharedTriggersAsync(current.Workflow, current.SharedTriggers.ToList(), cancellationToken);
 
             var currentTenantId = CurrentTenantId;
             IndexedWorkflowTriggers? currentTenantResult = null;
@@ -432,7 +431,7 @@ public partial class TriggerIndexer
 
                 // Existing copies are kept as they are and are not scheduled again: that would replace their job and, for a timer whose start
                 // time has passed, run it at once. Only the missing copies are added and scheduled.
-                var result = await indexer.ReconcileTenantCopiesAsync(workflow, resolvable ? scheduledTriggers : [], false, cancellationToken, indexer.SameScheduleComparer);
+                var result = await indexer.ReconcileTenantCopiesAsync(current.Workflow, resolvable ? scheduledTriggers : [], false, cancellationToken, indexer.SameScheduleComparer);
 
                 if (tenantId == currentTenantId)
                     currentTenantResult = result;
