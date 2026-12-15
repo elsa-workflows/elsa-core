@@ -86,7 +86,7 @@ public class WorkflowTriggerEqualityComparer : IEqualityComparer<StoredTrigger>
     /// This ensures that typed CLR objects and JsonElements (which preserve their original
     /// property name casing from DB storage) produce identical output when compared.
     /// </summary>
-    private string? NormalizePayload(object? payload)
+    internal string? NormalizePayload(object? payload)
     {
         if (payload == null)
             return null;
