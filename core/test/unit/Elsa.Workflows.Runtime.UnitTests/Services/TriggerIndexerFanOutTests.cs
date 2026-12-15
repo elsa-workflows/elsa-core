@@ -186,44 +186,121 @@ public class TriggerIndexerFanOutTests
         Assert.Equal(2, notifications.Count(n => n.IndexedWorkflowTriggers.AddedTriggers.Count == 1));
     }
 
-    [Fact(DisplayName = "Repairing keeps an existing copy as it is and schedules it again from its persisted payload")]
-    public async Task Repair_KeepsExistingCopyAndSchedulesItAgain()
+    [Fact(DisplayName = "Repairing leaves the copy of a timer that already fired, and its schedule, alone")]
+    public async Task Repair_LeavesTimerThatAlreadyFiredAlone()
     {
         var notifications = new List<WorkflowTriggersIndexed>();
         _notifications.SendAsync(Arg.Do<WorkflowTriggersIndexed>(notifications.Add), Arg.Any<CancellationToken>());
         AddTenant(CurrentTenantId);
         ConfigureStoresAsPublished();
+        var hourly = TimeSpan.FromHours(1);
 
-        // The first index stores the current tenant's copy of the trigger.
-        await _indexer.IndexTriggersAsync(CreateWorkflow("a"));
-        var storedRows = _triggerStore
-            .ReceivedCalls()
-            .Where(call => call.GetMethodInfo().Name == nameof(ITriggerStore.ReplaceAsync))
-            .Select(call => (IEnumerable<StoredTrigger>)call.GetArguments()[1])
-            .SelectMany(x => x)
-            .ToList();
-        var persistedCopy = Assert.Single(storedRows);
-
-        // The store now returns the persisted copy, while the definition derives the same trigger with a different payload.
-        _triggerStore
-            .FindManyAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
-            .Returns(_ => ValueTask.FromResult<IEnumerable<StoredTrigger>>([persistedCopy]));
+        // The copy was stored when the definition was published two hours ago, so its start time has passed and the timer already fired.
+        var persistedCopy = (await IndexAndGetStoredCopies(new TestTimerPayload(DateTimeOffset.UtcNow.AddHours(-2), hourly))).Single();
         var notificationsBeforeRepair = notifications.Count;
-        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow("b"));
+        _triggerStore.ClearReceivedCalls();
 
-        // The persisted copy was kept as it is: the re-derived payload never replaced it.
+        // Deriving the timer again gives it a new start time.
+        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow([new TestTimerPayload(DateTimeOffset.UtcNow.AddHours(1), hourly)]));
+
+        // The copy is neither replaced nor sent to the trigger scheduler, so its job keeps running as it was.
         await _triggerStore.DidNotReceive().ReplaceAsync(
             Arg.Any<IEnumerable<StoredTrigger>>(),
-            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Any(x => x.Hash != persistedCopy.Hash)),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Any()),
             Arg.Any<CancellationToken>());
+        Assert.DoesNotContain(notifications.Skip(notificationsBeforeRepair), n => n.IndexedWorkflowTriggers.AddedTriggers.Count > 0 || n.IndexedWorkflowTriggers.RemovedTriggers.Count > 0);
+        Assert.Contains(notifications.Skip(notificationsBeforeRepair), n => n.IndexedWorkflowTriggers.UnchangedTriggers.Any(x => x.Id == persistedCopy.Id));
+    }
 
-        // And it was scheduled again, from what was persisted, so that a copy whose scheduling failed after it was stored gets its job back.
-        var tenantNotification = Assert.Single(
-            notifications.Skip(notificationsBeforeRepair),
-            n => n.IndexedWorkflowTriggers.AddedTriggers.Count > 0);
-        var scheduledCopy = Assert.Single(tenantNotification.IndexedWorkflowTriggers.AddedTriggers);
-        Assert.Equal(persistedCopy.Id, scheduledCopy.Id);
-        Assert.Equal(persistedCopy.Hash, scheduledCopy.Hash);
+    [Fact(DisplayName = "Repairing a definition with two timers on one activity adds only the copy that is missing")]
+    public async Task Repair_WithTwoTimersOnOneActivity_AddsOnlyTheMissingCopy()
+    {
+        AddTenant(CurrentTenantId);
+        ConfigureStoresAsPublished();
+        var startAt = DateTimeOffset.UtcNow.AddHours(-2);
+        var storedCopies = await IndexAndGetStoredCopies(new TestTimerPayload(startAt, TimeSpan.FromHours(1)), new TestTimerPayload(startAt, TimeSpan.FromHours(2)));
+        var hourlyCopy = storedCopies.Single(x => ((TestTimerPayload)x.Payload!).Interval == TimeSpan.FromHours(1));
+
+        // Only the hourly copy was stored; the two-hourly one is missing.
+        _triggerStore
+            .FindManyAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ValueTask.FromResult<IEnumerable<StoredTrigger>>([hourlyCopy]));
+        _triggerStore.ClearReceivedCalls();
+        var now = DateTimeOffset.UtcNow;
+
+        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow([new TestTimerPayload(now, TimeSpan.FromHours(1)), new TestTimerPayload(now, TimeSpan.FromHours(2))]));
+
+        // The two-hourly copy is added, and the hourly copy is kept.
+        await _triggerStore.Received(1).ReplaceAsync(
+            Arg.Is<IEnumerable<StoredTrigger>>(removed => !removed.Any()),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Count() == 1 && ((TestTimerPayload)added.Single().Payload!).Interval == TimeSpan.FromHours(2)),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "Repairing restores a missing shared row of an unscheduled trigger")]
+    public async Task Repair_RestoresMissingSharedRow()
+    {
+        AddTenant(CurrentTenantId);
+        ConfigureStoresAsPublished();
+
+        await _indexer.RepairScheduledTriggersAsync(CreateWorkflow(triggerName: "Test.Http"));
+
+        await _triggerStore.Received(1).ReplaceAsync(
+            Arg.Is<IEnumerable<StoredTrigger>>(removed => !removed.Any()),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => added.Count() == 1 && added.Single().TenantId == Tenant.AgnosticTenantId),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "Repairing a definition that is not tenant-agnostic leaves its triggers alone")]
+    public async Task Repair_OfTenantDefinition_DoesNothing()
+    {
+        AddTenant(CurrentTenantId);
+        ConfigureStoresAsPublished();
+        var workflow = CreateWorkflow();
+        workflow.Identity = workflow.Identity with { TenantId = CurrentTenantId };
+
+        var result = await _indexer.RepairScheduledTriggersAsync(workflow);
+
+        Assert.Null(result);
+        Assert.Empty(_triggerStore.ReceivedCalls());
+    }
+
+    [Fact(DisplayName = "A copy whose scheduling fails is unscheduled and removed again, so that a retry adds it anew")]
+    public async Task ScheduleFailure_RemovesTheAddedCopy()
+    {
+        AddTenant(CurrentTenantId);
+        ConfigureStoresAsPublished();
+        _notifications
+            .When(x => x.SendAsync(Arg.Is<WorkflowTriggersIndexed>(n => n.IndexedWorkflowTriggers.AddedTriggers.Count > 0), Arg.Any<CancellationToken>()))
+            .Do(_ => throw new InvalidOperationException("The scheduler is unavailable."));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _indexer.RepairScheduledTriggersAsync(CreateWorkflow()));
+
+        var addedCopy = (IEnumerable<StoredTrigger>)_triggerStore.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ITriggerStore.ReplaceAsync))
+            .Select(call => call.GetArguments()[1]!)
+            .Single(added => ((IEnumerable<StoredTrigger>)added).Any());
+        await _triggerStore.Received(1).ReplaceAsync(
+            Arg.Is<IEnumerable<StoredTrigger>>(removed => removed.SequenceEqual(addedCopy)),
+            Arg.Is<IEnumerable<StoredTrigger>>(added => !added.Any()),
+            Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
+    /// Publishes a workflow with the payloads to the current tenant, and makes the trigger store return the copies that were stored.
+    /// </summary>
+    private async Task<List<StoredTrigger>> IndexAndGetStoredCopies(params object[] payloads)
+    {
+        await _indexer.IndexTriggersAsync(CreateWorkflow(payloads));
+        var storedCopies = _triggerStore
+            .ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ITriggerStore.ReplaceAsync))
+            .SelectMany(call => (IEnumerable<StoredTrigger>)call.GetArguments()[1]!)
+            .ToList();
+        _triggerStore
+            .FindManyAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ValueTask.FromResult<IEnumerable<StoredTrigger>>(storedCopies));
+        return storedCopies;
     }
 
     private void ConfigureStoresAsPublished()
@@ -278,14 +355,14 @@ public class TriggerIndexerFanOutTests
         Microsoft.Extensions.Options.Options.Create(new DistributedLockingOptions()),
         _logger);
 
-    private static Workflow CreateWorkflow(string stimulus = "a")
+    private static Workflow CreateWorkflow(object[]? payloads = null, string triggerName = TimerTriggerName)
     {
         var trigger = new TestTrigger
         {
             PayloadsFactory = context =>
             {
-                context.TriggerName = TimerTriggerName;
-                return [new TestStimulus(stimulus)];
+                context.TriggerName = triggerName;
+                return payloads ?? [new TestStimulus("a")];
             }
         };
         trigger.SetCanStartWorkflow(true);
@@ -315,6 +392,11 @@ public class TriggerIndexerFanOutTests
     }
 
     private sealed record LogEntry(LogLevel Level, string Message);
+
+    /// <summary>
+    /// Has the shape of the payload of a timer trigger: a start time that is set anew each time the trigger is derived, and an interval.
+    /// </summary>
+    private sealed record TestTimerPayload(DateTimeOffset StartAt, TimeSpan Interval);
 
     private sealed class NullScope : IDisposable
     {

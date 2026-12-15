@@ -27,13 +27,15 @@ public interface ITriggerIndexer
     Task<IndexedWorkflowTriggers> IndexTriggersAsync(Workflow workflow, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Repairs the scheduled triggers of an already published workflow whose indexing failed partly: every active tenant of a
-    /// tenant-agnostic definition gets the scheduled copies it is missing, and every persisted scheduled copy is scheduled again, so that a
-    /// copy whose scheduling failed after it was stored gets its job back. Existing copies are kept as they are, so the start time of a
-    /// timer does not move. For a workflow that is not tenant-agnostic, this is the same as indexing.
+    /// Repairs the triggers of an already published tenant-agnostic workflow whose indexing failed partly: the missing shared rows are
+    /// restored, and every active tenant gets the scheduled copies it is missing, which are then scheduled. Existing rows and copies are
+    /// kept as they are and keep their jobs, so the start time of a timer does not move. For any other workflow, this does nothing.
     /// </summary>
-    /// <returns>The result of the current tenant, or <c>null</c> when the tenant has no copies of the definition.</returns>
-    Task<IndexedWorkflowTriggers?> RepairScheduledTriggersAsync(Workflow workflow, CancellationToken cancellationToken = default);
+    /// <remarks>
+    /// The default implementation does nothing: an indexer that does not reconcile per-tenant copies has none to repair.
+    /// </remarks>
+    /// <returns>The result of the current tenant, or <c>null</c> when nothing was repaired for it.</returns>
+    Task<IndexedWorkflowTriggers?> RepairScheduledTriggersAsync(Workflow workflow, CancellationToken cancellationToken = default) => Task.FromResult<IndexedWorkflowTriggers?>(null);
 
     /// <summary>
     /// Returns triggers for the specified workflow definition.

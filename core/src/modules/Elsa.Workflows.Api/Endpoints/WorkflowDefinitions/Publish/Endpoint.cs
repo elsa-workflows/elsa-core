@@ -100,10 +100,10 @@ internal class Publish(
 
         var validationErrors = result?.ValidationErrors.Where(error => !error.IsWarning).Select(error => error.Message).ToList() ?? [];
 
-        // A retry of an already-published definition still repairs the per-tenant copies of its scheduled triggers, so a tenant whose
-        // fan-out failed during the original publish is repaired without retracting and publishing again. The repair is idempotent:
-        // existing copies are kept (so the start time of a timer does not move), every persisted copy is scheduled again (so a copy whose
-        // scheduling failed after it was stored gets its job back), and a tenant that still fails fails the request again.
+        // A retry of an already-published tenant-agnostic definition repairs its trigger rows, so a tenant whose fan-out failed during the
+        // original publish is repaired without retracting and publishing again. The repair is idempotent: missing rows and copies are added,
+        // existing ones keep their jobs (so a timer does not move or run again), and a tenant that still fails fails the request again.
+        // For any other definition, the repair does nothing.
         if (isPublished)
             await triggerIndexer.RepairScheduledTriggersAsync(workflowGraph.Workflow, cancellationToken);
 
