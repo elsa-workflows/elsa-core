@@ -172,7 +172,12 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
     {
         await using var dbContext = await store.CreateDbContextAsync(cancellationToken);
         await using var transaction = await BeginOwnTransactionAsync(dbContext, IsolationLevel.Serializable, cancellationToken);
+        // Compare and retire only the versions of the tenant that owns the proposed version (TenantVisibility.CanReplace).
+        // The tenant view also shows the "*" versions that share the definition ID; a tenant override must leave them published.
+        var ownerTenantId = definition.TenantId.NormalizeTenantId();
+        var ownerIsDefaultTenant = ownerTenantId == Tenant.DefaultTenantId;
         var versions = dbContext.WorkflowDefinitions.Where(version => version.DefinitionId == definition.DefinitionId &&
+            (version.TenantId == ownerTenantId || ownerIsDefaultTenant && version.TenantId == null) &&
             (version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished)));
         var current = await versions.AsTracking().ToListAsync(cancellationToken);
         if (current.Count == 0 || await versions.WhereTenantCanWrite(dbContext).CountAsync(cancellationToken) != current.Count)

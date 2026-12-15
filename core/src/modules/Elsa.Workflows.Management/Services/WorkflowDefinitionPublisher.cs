@@ -71,10 +71,14 @@ public class WorkflowDefinitionPublisher(
     public async Task<PublishWorkflowDefinitionResult> PublishAsync(WorkflowDefinition definition,
         IReadOnlyCollection<WorkflowDefinition> expectedVersions, CancellationToken cancellationToken)
     {
-        if (expectedVersions.Count == 0 || string.IsNullOrWhiteSpace(definition.Id) || string.IsNullOrWhiteSpace(definition.DefinitionId) || definition.Version <= 0)
+        // Callers pass every version they can see, which includes the "*" versions that share the definition ID.
+        // The store compares and retires only the publishing tenant's versions, so expect only those.
+        var writerTenantId = GetWriterTenantId(definition);
+        var ownVersions = expectedVersions.Where(version => TenantVisibility.CanReplace(version.TenantId, writerTenantId)).ToList();
+        if (ownVersions.Count == 0 || string.IsNullOrWhiteSpace(definition.Id) || string.IsNullOrWhiteSpace(definition.DefinitionId) || definition.Version <= 0)
             throw new WorkflowDefinitionEditConflictException();
 
-        var expected = expectedVersions.ToDictionary(version => version.Id, version => activitySerializer.Serialize(version), StringComparer.Ordinal);
+        var expected = ownVersions.ToDictionary(version => version.Id, version => activitySerializer.Serialize(version), StringComparer.Ordinal);
         var validationErrors = await ValidateForPublicationAsync(definition, cancellationToken);
         if (options.Value.FailOnValidationErrors && validationErrors.Any(error => !error.IsWarning))
             return new(false, validationErrors, new([]));
@@ -87,7 +91,7 @@ public class WorkflowDefinitionPublisher(
         if (!await workflowDefinitionStore.TryPublishAsync(proposed, MatchesExpected, cancellationToken))
             throw new WorkflowDefinitionEditConflictException();
 
-        foreach (var previous in expectedVersions.Where(version => version.IsPublished && version.Id != proposed.Id))
+        foreach (var previous in ownVersions.Where(version => version.IsPublished && version.Id != proposed.Id))
         {
             var retracted = previous.ShallowClone();
             retracted.IsPublished = false;
@@ -154,8 +158,10 @@ public class WorkflowDefinitionPublisher(
     /// <inheritdoc />
     public async Task<PublishWorkflowDefinitionResult> PublishAsync(string definitionId, CancellationToken cancellationToken = default)
     {
+        // A tenant view can show two latest versions: the tenant's own and the shared "*" one. Publish the tenant's own.
         var filter = WorkflowDefinitionHandle.ByDefinitionId(definitionId, VersionOptions.Latest).ToFilter();
-        var definition = await workflowDefinitionStore.FindAsync(filter, cancellationToken);
+        var latestVersions = (await workflowDefinitionStore.FindManyAsync(filter, cancellationToken)).ToList();
+        var definition = latestVersions.FirstOrDefault(version => version.TenantId != Tenant.AgnosticTenantId) ?? latestVersions.FirstOrDefault();
 
         if (definition == null)
             return new(false, new List<WorkflowValidationError>
@@ -186,7 +192,7 @@ public class WorkflowDefinitionPublisher(
             DefinitionId = definitionId,
             VersionOptions = VersionOptions.LatestOrPublished
         }, cancellationToken);
-        var writerTenantId = definition.TenantId ?? Tenant.DefaultTenantId;
+        var writerTenantId = GetWriterTenantId(definition);
 
         foreach (var publishedAndOrLatestWorkflow in publishedWorkflows.Where(workflow =>
                      TenantVisibility.CanReplace(workflow.TenantId, writerTenantId)))
@@ -210,6 +216,9 @@ public class WorkflowDefinitionPublisher(
         await mediator.SendAsync(new WorkflowDefinitionPublished(definition, affectedWorkflows), cancellationToken);
         return new(true, validationErrors, affectedWorkflows);
     }
+
+    // Callers publish versions loaded or cloned from stored rows, so TenantId is set. A null TenantId means the default tenant.
+    private static string GetWriterTenantId(WorkflowDefinition definition) => definition.TenantId ?? Tenant.DefaultTenantId;
 
     /// <inheritdoc />
     public async Task<WorkflowDefinition?> RetractAsync(string definitionId, CancellationToken cancellationToken = default)
