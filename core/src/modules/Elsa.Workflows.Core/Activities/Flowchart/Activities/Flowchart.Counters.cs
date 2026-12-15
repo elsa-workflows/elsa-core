@@ -27,8 +27,15 @@ public partial class Flowchart
         await ProcessChildCompletedAsync(flowchartContext, completedActivity, completedActivityContext, outcomes);
     }
 
-    private IActivity? GetStartActivity(ActivityExecutionContext context)
+    internal IActivity? GetStartActivity(ActivityExecutionContext context)
     {
+        // If this flowchart has already started, use the entry point it recorded.
+        var recordedStartActivityId = context.GetProperty<string>(StartActivityIdPropertyKey);
+        var recordedStartActivity = recordedStartActivityId != null ? Activities.FirstOrDefault(x => x.Id == recordedStartActivityId) : null;
+
+        if (recordedStartActivity != null)
+            return recordedStartActivity;
+
         // If there's a trigger that triggered this workflow, use that.
         var triggerActivityId = context.WorkflowExecutionContext.TriggerActivityId;
         var triggerActivity = triggerActivityId != null ? Activities.FirstOrDefault(x => x.Id == triggerActivityId) : null;
@@ -36,6 +43,20 @@ public partial class Flowchart
         if (triggerActivity != null)
             return triggerActivity;
 
+        var defaultStartActivity = GetDefaultStartActivity();
+
+        // A flowchart suspended before it recorded its entry point (3.11.1 and earlier) resumes by bookmark without a record or a trigger.
+        // Keep the default when it reaches the children that are still there; otherwise, use the start candidate that does.
+        var childActivities = context.Children.Select(x => x.Activity).Where(x => Activities.Contains(x)).ToList();
+
+        if (childActivities.Count == 0 || defaultStartActivity == null || Reaches(defaultStartActivity, childActivities))
+            return defaultStartActivity;
+
+        return Activities.Where(IsStartCandidate).FirstOrDefault(x => Reaches(x, childActivities)) ?? defaultStartActivity;
+    }
+
+    private IActivity? GetDefaultStartActivity()
+    {
         // If an explicit Start activity was provided, use that.
         if (Start != null)
             return Start;
@@ -60,6 +81,17 @@ public partial class Flowchart
 
         // If no start activity found, return the first activity.
         return Activities.FirstOrDefault();
+    }
+
+    private bool IsStartCandidate(IActivity activity)
+    {
+        return activity is Start || activity.GetCanStartWorkflow() || !Connections.Any(x => x.Target.Activity == activity);
+    }
+
+    private bool Reaches(IActivity startActivity, ICollection<IActivity> activities)
+    {
+        var flowGraph = new FlowGraph(Connections, startActivity);
+        return activities.All(x => !flowGraph.IsDanglingActivity(x));
     }
 
     /// <summary>
