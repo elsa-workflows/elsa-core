@@ -1,0 +1,13 @@
+{
+  "name": "elsa-user-task-actions-browser",
+  "private": true,
+  "scripts": {
+    "test": "playwright test --config playwright.config.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}
