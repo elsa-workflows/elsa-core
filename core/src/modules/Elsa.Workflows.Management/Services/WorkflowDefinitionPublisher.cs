@@ -177,14 +177,19 @@ public class WorkflowDefinitionPublisher(
         await mediator.SendAsync(new WorkflowDefinitionPublishing(definition), cancellationToken);
         var definitionId = definition.DefinitionId;
 
-        // Reset current latest and published definitions.
+        // Reset current latest and published definitions. The store's tenant view includes the "*"
+        // versions that share the definition ID, so reset only the versions the publishing context
+        // owns: a tenant's override must leave the shared "*" definition published for every other
+        // tenant, and a publish of the "*" definition must leave tenant overrides alone.
         var publishedWorkflows = await workflowDefinitionStore.FindManyAsync(new()
         {
             DefinitionId = definitionId,
             VersionOptions = VersionOptions.LatestOrPublished
         }, cancellationToken);
+        var writerTenantId = definition.TenantId ?? Tenant.DefaultTenantId;
 
-        foreach (var publishedAndOrLatestWorkflow in publishedWorkflows)
+        foreach (var publishedAndOrLatestWorkflow in publishedWorkflows.Where(workflow =>
+                     TenantVisibility.CanReplace(workflow.TenantId, writerTenantId)))
         {
             var isPublished = publishedAndOrLatestWorkflow.IsPublished;
             publishedAndOrLatestWorkflow.IsPublished = false;
