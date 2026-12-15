@@ -8,6 +8,7 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
+using Elsa.Workflows.Runtime;
 using JetBrains.Annotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -21,7 +22,8 @@ internal class Publish(
     IWorkflowDefinitionLinker linker,
     IAuthorizationService authorizationService,
     IWorkflowDefinitionService workflowDefinitionService,
-    WorkflowDefinitionScriptAuthorizationService scriptAuthorizationService)
+    WorkflowDefinitionScriptAuthorizationService scriptAuthorizationService,
+    ITriggerIndexer triggerIndexer)
     : ElsaEndpoint<Request, Response>
 {
     public override void Configure()
@@ -97,6 +99,13 @@ internal class Publish(
         }
 
         var validationErrors = result?.ValidationErrors.Where(error => !error.IsWarning).Select(error => error.Message).ToList() ?? [];
+
+        // A retry of an already-published definition still reconciles the per-tenant copies of its scheduled triggers, so a tenant whose
+        // fan-out failed during the original publish is repaired without retracting and publishing again. The reconciliation is idempotent:
+        // tenants that were already reconciled see no changes, and a tenant that still fails fails the request again.
+        if (isPublished)
+            await triggerIndexer.IndexTriggersAsync(workflowGraph.Workflow, cancellationToken);
+
         var mappedDefinition = await linker.MapAsync(definition, cancellationToken);
         var response = new Response(mappedDefinition, isPublished, result?.AffectedWorkflows.WorkflowDefinitions.Count ?? 0, validationErrors)
         {

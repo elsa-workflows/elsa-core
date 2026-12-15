@@ -1,4 +1,5 @@
 using Elsa.Common.DistributedHosting;
+using Elsa.Common.DistributedHosting.DistributedLocks;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Serialization;
 using Elsa.Expressions.Contracts;
@@ -11,13 +12,14 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Models;
+using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Options;
 using Elsa.Workflows.Runtime.Stores;
 using Medallion.Threading;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
 namespace Elsa.Workflows.Runtime.UnitTests.Services;
@@ -45,8 +47,9 @@ public class TriggerIndexerFanOutTests
     private readonly ITenantService _tenantService = Substitute.For<ITenantService>();
     private readonly ITenantScopeFactory _tenantScopeFactory = Substitute.For<ITenantScopeFactory>();
     private readonly ITenantAccessor _tenantAccessor = Substitute.For<ITenantAccessor>();
+    private readonly IDistributedLock _distributedLock = Substitute.For<IDistributedLock>();
     private readonly IDistributedLockProvider _distributedLockProvider = Substitute.For<IDistributedLockProvider>();
-    private readonly ILogger<TriggerIndexer> _logger = Substitute.For<ILogger<TriggerIndexer>>();
+    private readonly CapturingLogger _logger = new();
     private readonly List<Tenant> _tenants = [];
     private readonly Dictionary<string, IServiceProvider> _tenantServices = new();
     private readonly Dictionary<string, IWorkflowDefinitionStore> _tenantDefinitionStores = new();
@@ -58,9 +61,11 @@ public class TriggerIndexerFanOutTests
         _activityRegistry.Find(Arg.Any<string>(), Arg.Any<int>()).Returns(new ActivityDescriptor());
         _identityGenerator.GenerateId().Returns(_ => Guid.NewGuid().ToString("N"));
 
-        _distributedLockProvider
-            .AcquireLockAsync(Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IDistributedLockHandle>(new NullDistributedLockHandle()));
+        // The indexer composes the provider API: it creates the lock by name and acquires it, and never blocks the publish.
+        _distributedLock
+            .AcquireAsync(Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult<IDistributedSynchronizationHandle>(new NoopDistributedSynchronizationHandle()));
+        _distributedLockProvider.CreateLock(Arg.Any<string>()).Returns(_distributedLock);
 
         // The publishing tenant sees its own copies reconciled last, and receives the result of the fan-out.
         _tenantAccessor.TenantId.Returns(CurrentTenantId);
@@ -107,18 +112,8 @@ public class TriggerIndexerFanOutTests
             Arg.Any<CancellationToken>());
 
         // The failed tenant is named in the logs, together with the note that the change was only partly applied.
-        _logger.Received().Log(
-            LogLevel.Error,
-            Arg.Any<EventId>(),
-            Arg.Is<It.IsAnyType>((state, _) => state.ToString()!.Contains("tenant-1")),
-            Arg.Any<Exception?>(),
-            Arg.Any<Func<It.IsAnyType, Exception?, string>>());
-        _logger.Received().Log(
-            LogLevel.Error,
-            Arg.Any<EventId>(),
-            Arg.Is<It.IsAnyType>((state, _) => state.ToString()!.Contains("only partly applied")),
-            Arg.Any<Exception?>(),
-            Arg.Any<Func<It.IsAnyType, Exception?, string>>());
+        Assert.Contains(_logger.Entries, entry => entry.Level == LogLevel.Error && entry.Message.Contains("tenant-1"));
+        Assert.Contains(_logger.Entries, entry => entry.Level == LogLevel.Error && entry.Message.Contains("only partly applied"));
     }
 
     [Fact(DisplayName = "Publishing to tenants that are all reconciled succeeds and indexes the copies of every tenant")]
@@ -201,6 +196,34 @@ public class TriggerIndexerFanOutTests
         };
     }
 
+    private sealed class CapturingLogger : ILogger<TriggerIndexer>
+    {
+        public List<LogEntry> Entries { get; } = [];
+
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull => NullScope.Instance;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Entries.Add(new(logLevel, formatter(state, exception)));
+        }
+    }
+
+    private sealed record LogEntry(LogLevel Level, string Message);
+
+    private sealed class NullScope : IDisposable
+    {
+        public static readonly NullScope Instance = new();
+        public void Dispose()
+        {
+        }
+    }
+
     private sealed class TestDisposable : IDisposable
     {
         public void Dispose() { }
@@ -210,11 +233,5 @@ public class TriggerIndexerFanOutTests
     {
         public IServiceProvider ServiceProvider { get; } = serviceProvider;
         public void Dispose() { }
-    }
-
-    private sealed class NullDistributedLockHandle : IDistributedLockHandle
-    {
-        public CancellationToken HandleLostToken => default;
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }
