@@ -155,8 +155,13 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
         lock (store.Sync)
         {
             var filter = new WorkflowDefinitionFilter { DefinitionId = definition.DefinitionId };
+            // Compare and retire only the versions of the tenant that owns the proposed version. The tenant view also
+            // shows the "*" versions that share the definition ID; a tenant override must leave them published.
+            var ownerTenantId = definition.TenantId ?? CurrentTenantId;
             var current = store.Query(query => Filter(query, filter).Where(version =>
-                version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished))).ToList();
+                    version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished)))
+                .Where(version => TenantVisibility.CanReplace(version.TenantId, ownerTenantId))
+                .ToList();
             if (current.Count == 0 || current.Any(version => !CanWrite(version.TenantId)) || !matchesExpected(current))
                 return Task.FromResult(false);
 

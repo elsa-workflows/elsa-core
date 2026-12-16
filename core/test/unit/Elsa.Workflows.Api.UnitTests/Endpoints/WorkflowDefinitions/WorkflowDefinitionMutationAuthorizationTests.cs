@@ -346,6 +346,51 @@ public class WorkflowDefinitionMutationAuthorizationTests : IAsyncLifetime
         Assert.Equal(rejected ? "published" : "draft", Assert.Single(versions, version => version.IsPublished).Id);
     }
 
+    [Theory(DisplayName = "Publishing the tenant's own version succeeds and leaves the shared * version published")]
+    [InlineData("single")]
+    [InlineData("inline")]
+    [InlineData("bulk")]
+    public async Task PublishingOwnVersionLeavesSharedVersionPublished(string route)
+    {
+        await SeedAsync("first", "shared", published: true, version: 3, tenantId: "*");
+        await SeedAsync("first", "own", version: 1);
+
+        using var response = await PublishAsync(route, "first");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var versions = (await _store.FindManyAsync(new())).ToDictionary(version => version.Id);
+        Assert.True(versions["own"].IsPublished);
+        Assert.True(versions["own"].IsLatest);
+        Assert.True(versions["shared"].IsPublished);
+        Assert.True(versions["shared"].IsLatest);
+    }
+
+    [Theory(DisplayName = "A tenant cannot publish a shared * version")]
+    [InlineData("single")]
+    [InlineData("inline")]
+    [InlineData("bulk")]
+    public async Task PublishingASharedVersionRequiresOwnership(string route)
+    {
+        await SeedAsync("first", "shared-published", published: true, version: 1, isLatest: false, tenantId: "*");
+        await SeedAsync("first", "shared-draft", version: 2, tenantId: "*");
+
+        using var response = await PublishAsync(route, "first");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var versions = (await _store.FindManyAsync(new())).ToDictionary(version => version.Id);
+        Assert.True(versions["shared-published"].IsPublished);
+        Assert.False(versions["shared-draft"].IsPublished);
+        Assert.True(versions["shared-draft"].IsLatest);
+    }
+
+    private async Task<HttpResponseMessage> PublishAsync(string route, string definitionId) => route switch
+    {
+        "inline" => await _host.SendAsync(HttpMethod.Post, "/workflow-definitions", Permission,
+            content: JsonContent.Create(new { model = new { definitionId, name = "Changed" }, publish = true })),
+        "bulk" => await SendBulkAsync("publish", definitionId),
+        _ => await _host.SendAsync(HttpMethod.Post, $"/workflow-definitions/{definitionId}/publish", Permission, content: JsonContent.Create(new { }))
+    };
+
     private Task<HttpResponseMessage> SendBulkAsync(string operation, params string[] ids)
     {
         var (path, content) = operation switch
