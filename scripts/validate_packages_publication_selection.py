@@ -13,9 +13,9 @@ build and every publisher. The ref and inputs arrive as environment variables, n
     PROMOTE_CANDIDATE_VERSION
                            inputs.promote_candidate_version (optional; empty means not a candidate promotion)
     PROMOTE_TARGET         inputs.promote_target (all, feedz or nuget; anything else fails closed; only
-                           all is accepted without a promote_candidate_version). nuget is always rejected:
-                           nuget.org publishes from a GitHub Release, not from dispatch. all and feedz
-                           publish Feedz only.
+                           all is accepted without a promote_candidate_version). nuget and all publish
+                           nuget.org only after require_published_release confirms a published GitHub
+                           Release. publish_nuget remains rejected on this workflow.
     VERIFY_RELEASE_EVIDENCE_VERSION
                            inputs.verify_release_evidence_version (optional; empty means not a
                            release-evidence re-verify)
@@ -107,14 +107,12 @@ def selection_errors(
                 errors.append(f"verify_release_evidence_version cannot be combined with {name}.")
         return errors
     if promote:
-        # Candidate promotion is Feedz-only from dispatch: main only, a version, and none of the other
-        # publication switches. nuget.org publishes when the matching GitHub Release is published.
+        # Candidate promotion is main only, a version, and none of the other publication switches.
+        # nuget.org still requires a published GitHub Release (require_published_release), later.
         if ref != PROMOTE_REF:
             errors.append(f"Candidate promotion requires {PROMOTE_REF}.")
         if not is_allowed_promote_version(promote):
             errors.append(f"promote_candidate_version {promote!r} is not a version such as 3.10.1.")
-        if target == "nuget":
-            errors.append("nuget.org publication requires a published GitHub Release, not promote_target nuget.")
         for selected, name in ((feedz, "publish_preview_feedz"), (nuget, "publish_nuget"), (npm, "publish_npm"),
                                (coverage, "deploy_coverage"), (parse_exclude_ids(exclude_ids), "exclude_ids")):
             if selected:

@@ -415,33 +415,80 @@ class PinEntryTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             verify.main(["validate-pin", "--version", "9.9.9"])
 
-    def test_resolve_release_uses_the_pin_file_and_fails_closed_without_one(self):
-        from io import StringIO
-        buffer = StringIO()
-        with unittest.mock.patch("sys.stdout", buffer):
-            self.assertEqual(0, verify.main(["resolve-release", "--version", "3.11.3"]))
-        self.assertEqual("pinned=true\nversion=3.11.3\n", buffer.getvalue())
-        buffer = StringIO()
-        with unittest.mock.patch("sys.stdout", buffer):
-            self.assertEqual(0, verify.main(["resolve-release", "--version", "3.8.5"]))
-        self.assertEqual("pinned=false\nversion=3.8.5\n", buffer.getvalue())
-        with self.assertRaisesRegex(SystemExit, "requires a reviewed pin on main"):
-            verify.main(["resolve-release", "--version", "3.11.9"])
-        with self.assertRaisesRegex(SystemExit, "requires a reviewed pin on main"):
-            verify.main(["resolve-release", "--version", "3.10.9"])
-        with self.assertRaisesRegex(SystemExit, "not a release version"):
-            verify.main(["resolve-release", "--version", "v3.11.3"])
-        buffer = StringIO()
-        with unittest.mock.patch("sys.stdout", buffer):
-            self.assertEqual(0, verify.main(["resolve-release", "--version", "3.11.0-rc1"]))
-        self.assertEqual("pinned=false\nversion=3.11.0-rc1\n", buffer.getvalue())
+    def test_require_published_release_fails_closed_without_a_stable_release_matching_source(self):
+        pin = verify.load_pin("3.11.3")
+        release = {"tag_name": "3.11.3", "draft": False, "prerelease": False}
+        commit = {"sha": pin.source_sha}
+        not_found = SystemExit("GitHub API repos/elsa-workflows/elsa-core/releases/tags/3.11.3 was not found.")
+
+        def github(path):
+            if path.endswith("/releases/tags/3.11.3"):
+                return dict(release)
+            if path.endswith("/commits/refs/tags/3.11.3"):
+                return dict(commit)
+            raise AssertionError(path)
+
+        with unittest.mock.patch.object(verify, "github_json", side_effect=github), \
+                unittest.mock.patch.object(verify, "feedz_has_version", return_value=True):
+            self.assertEqual(f"version=3.11.3\ntag_sha={pin.source_sha}\n",
+                             verify.require_published_release("3.11.3"))
+
+        with unittest.mock.patch.object(verify, "github_json", side_effect=not_found):
+            with self.assertRaisesRegex(SystemExit, "published, non-draft GitHub Release"):
+                verify.require_published_release("3.11.3")
+
+        release["prerelease"] = True
+        with unittest.mock.patch.object(verify, "github_json", side_effect=github):
+            with self.assertRaisesRegex(SystemExit, "stable GitHub Release, not a prerelease"):
+                verify.require_published_release("3.11.3")
+        release["prerelease"] = False
+        release["draft"] = True
+        with unittest.mock.patch.object(verify, "github_json", side_effect=github):
+            with self.assertRaisesRegex(SystemExit, "is a draft"):
+                verify.require_published_release("3.11.3")
+        release["draft"] = False
+        commit["sha"] = "0" * 40
+        with unittest.mock.patch.object(verify, "github_json", side_effect=github):
+            with self.assertRaisesRegex(SystemExit, "is not the pin source_sha"):
+                verify.require_published_release("3.11.3")
+        commit["sha"] = pin.source_sha
+        with unittest.mock.patch.object(verify, "github_json", side_effect=github), \
+                unittest.mock.patch.object(verify, "feedz_has_version", return_value=False):
+            with self.assertRaisesRegex(SystemExit, "is not on Feedz"):
+                verify.require_published_release("3.11.3")
+
+    def test_feedz_has_version_accepts_head_or_ranged_get(self):
+        url = verify.FEEDZ_ELSA_NUPKG.format(version="3.11.3")
+
+        class Response:
+            def __init__(self, status):
+                self.status = status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with unittest.mock.patch.object(verify.urllib.request, "urlopen", return_value=Response(200)) as opener:
+            self.assertTrue(verify.feedz_has_version("3.11.3"))
+            self.assertEqual("HEAD", opener.call_args[0][0].get_method())
+        head_refused = verify.urllib.error.HTTPError(url, 405, "Method Not Allowed", {}, io.BytesIO())
+        with unittest.mock.patch.object(verify.urllib.request, "urlopen",
+                                        side_effect=[head_refused, Response(206)]) as opener:
+            self.assertTrue(verify.feedz_has_version("3.11.3"))
+            self.assertEqual(["HEAD", "GET"], [call[0][0].get_method() for call in opener.call_args_list])
+        missing = verify.urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO())
+        with unittest.mock.patch.object(verify.urllib.request, "urlopen", side_effect=missing):
+            self.assertFalse(verify.feedz_has_version("3.11.3"))
 
 
 PACKAGES = Path(__file__).resolve().parents[1] / ".github/workflows/packages.yml"
 WORKFLOWS = PACKAGES.parent
 DELETED_WORKFLOWS = ("publish-consolidated-3.10.1-candidate.yml", "prepare-consolidated-3.10.1-release-candidate.yml",
                      "publish-consolidated-original-candidate.yml")
-CANDIDATE_JOBS = ("validate_candidate_pin", "retrieve_candidate", "publish_candidate_feedz", "publish_candidate_nuget")
+CANDIDATE_JOBS = ("validate_candidate_pin", "retrieve_candidate", "require_published_release",
+                  "publish_candidate_feedz", "publish_candidate_nuget")
 
 
 def job_text(job) -> str:
@@ -478,13 +525,13 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_environments(self):
         self.assertEqual("feedz-publish", self.jobs["publish_candidate_feedz"]["environment"])
         self.assertEqual("nuget-org", self.jobs["publish_candidate_nuget"]["environment"])
-        for name in ("validate_candidate_pin", "retrieve_candidate"):
+        for name in ("validate_candidate_pin", "retrieve_candidate", "require_published_release", "resolve_pin_checkout"):
             self.assertNotIn("environment", self.jobs[name])
 
     def test_nonpublishing_jobs_cannot_receive_publisher_credentials(self):
         # Ported from test_consolidated_executor_workflow.py (3.10.0 executor), for the packages.yml candidate jobs.
         self.assertEqual("feedz-publish", self.jobs["publish_candidate_feedz"]["environment"])
-        for name in ("validate_candidate_pin", "retrieve_candidate"):
+        for name in ("validate_candidate_pin", "retrieve_candidate", "require_published_release"):
             with self.subTest(job=name):
                 self.assertNotIn("environment", self.jobs[name])
                 self.assertNotIn("secrets.", job_text(self.jobs[name]))
@@ -500,17 +547,21 @@ class WorkflowShapeTests(unittest.TestCase):
 
     def test_only_nuget_job_requests_an_id_token(self):
         self.assertEqual("write", self.jobs["publish_candidate_nuget"]["permissions"]["id-token"])
-        for name in ("validate_candidate_pin", "retrieve_candidate", "publish_candidate_feedz"):
+        for name in ("validate_candidate_pin", "retrieve_candidate", "require_published_release", "publish_candidate_feedz"):
             self.assertNotIn("id-token", self.jobs[name]["permissions"])
 
     def test_validate_is_first_and_runs_before_any_download(self):
         validate = self.jobs["validate_candidate_pin"]
-        self.assertEqual({"validate_publication_selection", "resolve_release_pin"}, set(validate["needs"]))
+        self.assertEqual({"validate_publication_selection", "resolve_pin_checkout"}, set(validate["needs"]))
         first_run = next(step for step in validate["steps"] if "run" in step)
         self.assertIn("verify_consolidated_candidate.py validate-pin", first_run["run"])
-        self.assertEqual("validate_candidate_pin", self.jobs["retrieve_candidate"]["needs"])
-        self.assertEqual("retrieve_candidate", self.jobs["publish_candidate_feedz"]["needs"])
-        self.assertEqual("retrieve_candidate", self.jobs["publish_candidate_nuget"]["needs"])
+        self.assertEqual({"validate_candidate_pin", "resolve_pin_checkout"}, set(self.jobs["retrieve_candidate"]["needs"]))
+        self.assertEqual({"retrieve_candidate", "resolve_pin_checkout"}, set(self.jobs["publish_candidate_feedz"]["needs"]))
+        self.assertEqual({"validate_candidate_pin", "retrieve_candidate", "publish_candidate_feedz",
+                          "require_published_release", "resolve_pin_checkout"},
+                         set(self.jobs["publish_candidate_nuget"]["needs"]))
+        self.assertEqual({"validate_candidate_pin", "resolve_pin_checkout"},
+                         set(self.jobs["require_published_release"]["needs"]))
 
     def test_verification_precedes_any_secret_or_push(self):
         for name, secret_marker in (("publish_candidate_feedz", "secrets.ELSA_CONSOLIDATED_FEEDZ_PUBLISH_KEY"),
@@ -540,8 +591,8 @@ class WorkflowShapeTests(unittest.TestCase):
             env = steps[0].get("env")
             self.assertEqual({"GITHUB_TOKEN": "", "GH_TOKEN": "", "ACTIONS_READ_TOKEN": ""}, {k: v for k, v in env.items() if k != "VERSION"}, name)
 
-    def test_dispatch_is_main_only_and_release_uses_the_pin_on_main(self):
-        pin_ref = "${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}"
+    def test_dispatch_is_main_only_and_reuses_one_resolved_sha(self):
+        pin_ref = "${{ needs.resolve_pin_checkout.outputs.sha }}"
         for name in CANDIDATE_JOBS:
             checkouts = [step for step in self.jobs[name]["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
             self.assertTrue(checkouts, name)
@@ -549,16 +600,24 @@ class WorkflowShapeTests(unittest.TestCase):
                 self.assertEqual(pin_ref, step["with"]["ref"], name)
         retrieve_run = run_text(self.jobs["retrieve_candidate"])
         self.assertIn("refs/heads/main", retrieve_run)
-        self.assertIn("refs/tags/$VERSION", retrieve_run)
+        self.assertNotIn("refs/tags/$VERSION", retrieve_run)
         self.assertIn("GITHUB_RUN_ATTEMPT", retrieve_run)
         nuget_run = run_text(self.jobs["publish_candidate_nuget"])
-        self.assertIn("GITHUB_EVENT_NAME", nuget_run)
-        self.assertIn("refs/tags/$VERSION", nuget_run)
-        resolve = self.jobs["resolve_release_pin"]
-        self.assertEqual("github.event_name == 'release'", resolve["if"].strip()[3:-2].strip() if resolve["if"].startswith("${{") else resolve["if"])
-        self.assertEqual("refs/heads/main", resolve["steps"][0]["with"]["ref"])
-        self.assertIn("resolve-release", run_text(resolve))
+        self.assertIn("refs/heads/main", nuget_run)
+        self.assertNotIn("refs/tags/$VERSION", nuget_run)
+        resolve = self.jobs["resolve_pin_checkout"]
+        expression = resolve["if"].strip()[3:-2].strip() if resolve["if"].startswith("${{") else resolve["if"]
+        self.assertEqual(
+            "github.event_name == 'workflow_dispatch' && (inputs.promote_candidate_version != '' || inputs.verify_release_evidence_version != '')",
+            expression,
+        )
+        self.assertEqual("${{ github.sha }}", resolve["outputs"]["sha"])
+        self.assertIn("GITHUB_SHA", run_text(resolve))
         self.assertIn("PROMOTE_CANDIDATE_VERSION", job_text(self.jobs["validate_publication_selection"]))
+        require = self.jobs["require_published_release"]
+        self.assertNotIn("environment", require)
+        self.assertIn("require-published-release", run_text(require))
+        self.assertNotIn("nuget-org", job_text(require))
 
     def test_there_are_no_per_version_branches_and_versions_live_only_in_the_pin_file(self):
         for name in CANDIDATE_JOBS:
@@ -574,13 +633,11 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_each_publisher_condition_names_no_version(self):
         feedz = self.jobs["publish_candidate_feedz"]["if"]
         nuget = self.jobs["publish_candidate_nuget"]["if"]
-        self.assertIn("github.event_name == 'workflow_dispatch'", feedz)
         self.assertEqual({"inputs.promote_target"}, set(re.findall(r"inputs\.[a-z_]+", feedz)))
         self.assertNotRegex(feedz, r"[0-9]+\.[0-9]+|version|always|failure|cancelled")
-        self.assertEqual("${{ github.event_name == 'release' }}", nuget)
-        self.assertNotRegex(nuget, r"inputs\.|promote_target|[0-9]+\.[0-9]+|always|failure|cancelled")
-        self.assertEqual("retrieve_candidate", self.jobs["publish_candidate_feedz"]["needs"])
-        self.assertEqual("retrieve_candidate", self.jobs["publish_candidate_nuget"]["needs"])
+        self.assertIn("needs.require_published_release.result == 'success'", nuget)
+        self.assertNotRegex(nuget, r"[0-9]+\.[0-9]+|always|failure")
+        self.assertEqual({"retrieve_candidate", "resolve_pin_checkout"}, set(self.jobs["publish_candidate_feedz"]["needs"]))
 
     def publisher_event_runs(self, job, event, target="all", results=None, cancelled=False):
         """Evaluate a publisher's job condition for an event name, promote_target and needs results."""
@@ -600,16 +657,24 @@ class WorkflowShapeTests(unittest.TestCase):
         python = python.replace("github.event_name", "event")
         return eval(python, {"__builtins__": {}}, {"target": target, "event": event, "results": results, "cancelled": cancelled})
 
-    def test_dispatch_runs_feedz_only_and_release_runs_nuget_only(self):
+    def test_dispatch_runs_feedz_and_gated_nuget(self):
+        success = {
+            "validate_candidate_pin": "success",
+            "retrieve_candidate": "success",
+            "require_published_release": "success",
+            "publish_candidate_feedz": "success",
+            "resolve_pin_checkout": "success",
+        }
         for target in ("all", "feedz"):
             self.assertTrue(self.publisher_event_runs("publish_candidate_feedz", "workflow_dispatch", target))
-            self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", target))
+        self.assertTrue(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "all", results=success))
         self.assertFalse(self.publisher_event_runs("publish_candidate_feedz", "workflow_dispatch", "nuget"))
-        self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "nuget"))
-        self.assertFalse(self.publisher_event_runs("publish_candidate_feedz", "release"))
-        self.assertTrue(self.publisher_event_runs("publish_candidate_nuget", "release", results={"retrieve_candidate": "success"}))
-        self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "release", results={"retrieve_candidate": "skipped"}))
-        self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "release", results={"retrieve_candidate": "failure"}))
+        nuget_only = dict(success, publish_candidate_feedz="skipped")
+        self.assertTrue(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "nuget", results=nuget_only))
+        missing_release = dict(success, require_published_release="failure")
+        self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "all", results=missing_release))
+        self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "all",
+                                                   results=dict(success, retrieve_candidate="failure")))
         for bogus in ("", "both", "NUGET", "nuget,feedz"):
             self.assertFalse(self.publisher_event_runs("publish_candidate_feedz", "workflow_dispatch", bogus))
 
@@ -633,14 +698,28 @@ class WorkflowShapeTests(unittest.TestCase):
         promotion = self.source.split("  # --- Candidate promotion")[1].split("  # --- Release evidence")[0]
         for text in ("git/ref/tags", "git tag", "git push", "docker"):
             self.assertNotIn(text, promotion.lower() if text == "docker" else promotion)
-        self.assertIn("refs/tags/$VERSION", promotion)
+        self.assertNotIn("refs/tags/$VERSION", promotion)
 
-    def test_tests_skip_on_pin_driven_github_releases(self):
-        expected = ("${{ !cancelled() && inputs.promote_candidate_version == '' && inputs.verify_release_evidence_version == ''"
-                    " && (needs.resolve_release_pin.result == 'skipped' || needs.resolve_release_pin.outputs.pinned != 'true') }}")
+    def test_tests_skip_on_pin_driven_dispatches(self):
+        expected = "${{ inputs.promote_candidate_version == '' && inputs.verify_release_evidence_version == '' }}"
         for name in ("test_unit_integration", "test_component"):
             self.assertEqual(expected, self.jobs[name]["if"])
-            self.assertEqual("resolve_release_pin", self.jobs[name]["needs"])
+            self.assertNotIn("needs", self.jobs[name])
+
+    def test_release_evidence_reuses_the_resolved_sha_and_runs_from_main(self):
+        select = self.jobs["select_release_evidence"]
+        self.assertIn("resolve_pin_checkout", select["needs"])
+        self.assertEqual("${{ needs.resolve_pin_checkout.outputs.sha }}", select["outputs"]["sha"])
+        self.assertIn("github.ref == 'refs/heads/main'", select["if"])
+        self.assertNotIn("github.event_name == 'release'", select["if"])
+        pin_ref = "${{ needs.select_release_evidence.outputs.sha }}"
+        for name in ("select_release_evidence", "build_release_evidence", "consume_release_evidence"):
+            checkouts = [step for step in self.jobs[name]["steps"]
+                         if str(step.get("uses", "")).startswith("actions/checkout@")]
+            self.assertTrue(checkouts, name)
+            for step in checkouts:
+                expected = "${{ needs.resolve_pin_checkout.outputs.sha }}" if name == "select_release_evidence" else pin_ref
+                self.assertEqual(expected, step["with"]["ref"], name)
 
     def test_the_per_version_workflows_are_gone(self):
         for name in DELETED_WORKFLOWS:

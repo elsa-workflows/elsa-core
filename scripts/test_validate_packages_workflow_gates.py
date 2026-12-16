@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import validate_packages_workflow_gates as gates
 
 NUGET_IF = (
-    "if: ${{ github.event_name == 'release' && startsWith(github.ref, 'refs/tags/')"
-    " && !startsWith(github.ref, 'refs/tags/3.11.') && needs.resolve_release_pin.outputs.pinned != 'true' }}"
+    "if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_nuget"
+    " && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') }}"
 )
 COVERAGE_REFS_IF = "github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/3.6.1') }}"
 SELECTION_RUN = "        run: python3 scripts/validate_packages_publication_selection.py\n"
@@ -26,10 +26,10 @@ OTHER_BYPASSES = (
         "publish_nuget if: must not call always()",
     ),
     (
-        "publish_nuget release requirement moved into an alternative",
+        "publish_nuget dispatch requirement moved into an alternative",
         NUGET_IF,
-        NUGET_IF.replace("${{ ", "${{ github.event_name == 'workflow_dispatch' || (").replace(" }}", ") }}"),
-        "publish_nuget if: must require github.event_name == 'release'",
+        NUGET_IF.replace("${{ ", "${{ github.event_name == 'release' || (").replace(" }}", ") }}"),
+        "publish_nuget if: must require github.event_name == 'workflow_dispatch'",
     ),
     (
         "Feedz publisher no longer needs its input",
@@ -153,8 +153,8 @@ OTHER_BYPASSES = (
     ),
     (
         "nuget publisher sets EXCLUDE_IDS at job level",
-        "    if: ${{ github.event_name == 'release' && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') && needs.resolve_release_pin.outputs.pinned != 'true' }}\n    environment: nuget-org\n    permissions:\n",
-        "    if: ${{ github.event_name == 'release' && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') && needs.resolve_release_pin.outputs.pinned != 'true' }}\n    environment: nuget-org\n    env:\n      EXCLUDE_IDS: Elsa.Studio.Workflows.Designer\n    permissions:\n",
+        "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_nuget && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') }}\n    environment: nuget-org\n    permissions:\n",
+        "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_nuget && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') }}\n    environment: nuget-org\n    env:\n      EXCLUDE_IDS: Elsa.Studio.Workflows.Designer\n    permissions:\n",
         "publish_nuget must not set EXCLUDE_IDS at job level",
     ),
     (
@@ -351,13 +351,13 @@ class WorkflowGateTests(unittest.TestCase):
         )
         self.assert_rejected(source, "job 'build' references dotnet nuget push")
 
-    def test_rejects_nuget_publisher_that_only_mentions_the_pin_resolver_in_a_comment(self):
+    def test_rejects_nuget_publisher_that_only_mentions_the_selection_job_in_a_comment(self):
         source = self.mutated(
-            "    name: Publish release to nuget.org\n    needs: [build, resolve_release_pin]\n",
-            "    name: Publish release to nuget.org\n    needs: [build] # resolve_release_pin\n",
+            "    name: Publish release to nuget.org\n    needs: [build, validate_publication_selection]\n",
+            "    name: Publish release to nuget.org\n    needs: [build] # validate_publication_selection\n",
         )
-        self.assertEqual(self.source.count("resolve_release_pin"), source.count("resolve_release_pin"))
-        self.assert_rejected(source, "publish_nuget must need resolve_release_pin")
+        self.assertEqual(self.source.count("validate_publication_selection"), source.count("validate_publication_selection"))
+        self.assert_rejected(source, "publish_nuget must need validate_publication_selection")
 
     def test_rejects_publication_inputs_that_default_on(self):
         for name in gates.GATED_JOBS:
@@ -486,48 +486,61 @@ class WorkflowGateTests(unittest.TestCase):
         mutated = self.mutated(anchor, anchor + "    defaults:\n      run:\n        shell: bash\n")
         self.assertIn("candidate promotion: must not set defaults.run.shell", self.candidate_violations(mutated))
 
-    FEEDZ_IF = "    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.promote_target == 'all' || inputs.promote_target == 'feedz') }}\n"
-    CANDIDATE_NUGET_IF = "    needs: retrieve_candidate\n    if: ${{ github.event_name == 'release' }}\n"
+    FEEDZ_IF = "    if: ${{ inputs.promote_target == 'all' || inputs.promote_target == 'feedz' }}\n"
+    NUGET_CANDIDATE_IF = ("    if: ${{ !cancelled() && needs.validate_candidate_pin.result == 'success'"
+                         " && needs.retrieve_candidate.result == 'success'"
+                         " && needs.require_published_release.result == 'success'"
+                         " && (inputs.promote_target == 'all' || inputs.promote_target == 'nuget')"
+                         " && (needs.publish_candidate_feedz.result == 'success'"
+                         " || (inputs.promote_target == 'nuget' && needs.publish_candidate_feedz.result == 'skipped')) }}\n")
+    NUGET_CANDIDATE_NEEDS = (
+        "    needs: [validate_candidate_pin, retrieve_candidate, publish_candidate_feedz,"
+        " require_published_release, resolve_pin_checkout]\n"
+    )
 
-    def test_candidate_publishers_must_keep_their_triggers(self):
-        for line, job in ((self.FEEDZ_IF, "publish_candidate_feedz"), (self.CANDIDATE_NUGET_IF, "publish_candidate_nuget")):
+    def test_candidate_publishers_must_key_on_the_promote_target_only(self):
+        for line, job in ((self.FEEDZ_IF, "publish_candidate_feedz"), (self.NUGET_CANDIDATE_IF, "publish_candidate_nuget")):
             self.assertEqual(1, self.source.count(line), job)
             expected = f"candidate promotion: {job} if: must be exactly"
             self.assertTrue(any(expected in v for v in self.candidate_violations(self.source.replace(line, ""))), job)
             for replacement in ("    if: ${{ always() }}\n", "    if: ${{ inputs.promote_target != '' }}\n",
-                                "    if: ${{ inputs.promote_candidate_version == '3.10.1' }}\n"):
+                                "    if: ${{ inputs.promote_candidate_version == '3.10.1' }}\n",
+                                line.replace("'all' || ", "", 1), line.replace("promote_target ==", "promote_target !=", 1)):
                 with self.subTest(job=job, replacement=replacement):
                     self.assertTrue(any(expected in v for v in self.candidate_violations(self.source.replace(line, replacement))))
-        swapped = self.source.replace(self.FEEDZ_IF, "@@").replace(self.CANDIDATE_NUGET_IF, self.FEEDZ_IF).replace("@@", self.CANDIDATE_NUGET_IF)
+        swapped = self.source.replace(self.FEEDZ_IF, "@@").replace(self.NUGET_CANDIDATE_IF, self.FEEDZ_IF).replace("@@", self.NUGET_CANDIDATE_IF)
         self.assertTrue(any("must be exactly" in v for v in self.candidate_violations(swapped)))
 
-    def test_nuget_condition_must_be_the_release_event(self):
+    def test_nuget_condition_must_follow_feedz_on_all_and_require_a_published_release(self):
         expected = "candidate promotion: publish_candidate_nuget if: must be exactly"
-        for replacement in (
-                "    needs: retrieve_candidate\n    if: ${{ github.event_name == 'workflow_dispatch' }}\n",
-                "    needs: retrieve_candidate\n    if: ${{ github.event_name == 'release' || inputs.promote_target == 'nuget' }}\n",
-                "    needs: retrieve_candidate\n    if: ${{ always() }}\n"):
-            with self.subTest(replacement=replacement):
-                mutated = self.source.replace(self.CANDIDATE_NUGET_IF, replacement)
+        for mutation in (
+                ("!cancelled() && ", ""),
+                ("!cancelled()", "always()"),
+                ("inputs.promote_target == 'nuget' && needs.publish_candidate_feedz", "needs.publish_candidate_feedz"),
+                ("needs.publish_candidate_feedz.result == 'success' || ", "needs.publish_candidate_feedz.result != 'success' || "),
+                ("needs.retrieve_candidate.result == 'success' && ", ""),
+                ("needs.validate_candidate_pin.result == 'success' && ", ""),
+                ("needs.require_published_release.result == 'success' && ", "")):
+            with self.subTest(mutation=mutation):
+                mutated = self.source.replace(self.NUGET_CANDIDATE_IF, self.NUGET_CANDIDATE_IF.replace(*mutation))
                 self.assertNotEqual(self.source, mutated)
                 self.assertTrue(any(expected in v for v in self.candidate_violations(mutated)))
 
-    def test_cancelled_is_only_allowed_in_the_pinned_validate_condition(self):
+    def test_cancelled_is_only_allowed_in_the_pinned_nuget_condition(self):
         self.assertEqual([], self.candidate_violations(self.source))
-        mutated = self.source.replace(self.FEEDZ_IF, "    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.promote_target == 'all' || inputs.promote_target == 'feedz') }}\n")
+        mutated = self.source.replace(self.FEEDZ_IF, "    if: ${{ !cancelled() && (inputs.promote_target == 'all' || inputs.promote_target == 'feedz') }}\n")
         self.assertIn("candidate promotion: publish_candidate_feedz must not call always(), failure() or cancelled()",
                       self.candidate_violations(mutated))
 
     def test_publisher_needs_are_pinned(self):
-        self.assertEqual(1, self.source.count("  publish_candidate_nuget:\n    name: Publish the pinned candidate to nuget.org\n"))
-        nuget_job = "    needs: retrieve_candidate\n    if: ${{ github.event_name == 'release' }}\n"
-        self.assertEqual(1, self.source.count(nuget_job))
-        for replacement in ("    needs: [retrieve_candidate, publish_candidate_feedz]\n    if: ${{ github.event_name == 'release' }}\n",
-                            "    needs: validate_candidate_pin\n    if: ${{ github.event_name == 'release' }}\n"):
+        self.assertEqual(1, self.source.count(self.NUGET_CANDIDATE_NEEDS))
+        for replacement in ("    needs: retrieve_candidate\n",
+                            "    needs: [retrieve_candidate, publish_candidate_feedz]\n"):
             with self.subTest(replacement=replacement):
                 self.assertIn("candidate promotion: publish_candidate_nuget must need exactly "
-                              "['retrieve_candidate']",
-                              self.candidate_violations(self.source.replace(nuget_job, replacement)))
+                              "['publish_candidate_feedz', 'require_published_release', 'resolve_pin_checkout',"
+                              " 'retrieve_candidate', 'validate_candidate_pin']",
+                              self.candidate_violations(self.source.replace(self.NUGET_CANDIDATE_NEEDS, replacement)))
 
     def test_promote_target_input_and_selection_env_are_enforced(self):
         options = "        options:\n          - all\n          - feedz\n          - nuget\n"
@@ -542,7 +555,7 @@ class WorkflowGateTests(unittest.TestCase):
 
     def test_candidate_publishers_reject_a_changed_ref_requirement(self):
         mutated = self.source.replace("test \"$GITHUB_REF\" = 'refs/heads/main'", "test \"$GITHUB_REF\" = 'refs/heads/release/3.10.0'")
-        self.assertTrue(any("must require the repository and the ref for its trigger" in v
+        self.assertTrue(any("must require the repository, refs/heads/main and run attempt 1" in v
                             for v in self.candidate_violations(mutated)))
 
     def test_candidate_publisher_rejects_exclude_ids_for_feedz_and_unpinned_ones_for_nuget(self):
@@ -583,9 +596,9 @@ class WorkflowGateTests(unittest.TestCase):
         mutated = self.source.replace("    name: Retrieve and verify the pinned candidate\n", "    name: Retrieve and verify the pinned candidate\n    environment: feedz-publish\n")
         self.assertTrue(any("retrieve_candidate must have no environment" in v for v in self.candidate_violations(mutated)))
         mutated = self.source.replace(
-            "    needs: [validate_publication_selection, resolve_release_pin]\n"
-            "    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.promote_candidate_version != '' && needs.validate_publication_selection.result == 'success') || (github.event_name == 'release' && needs.resolve_release_pin.result == 'success' && needs.resolve_release_pin.outputs.pinned == 'true')) }}",
-            "    needs: [validate_publication_selection, resolve_release_pin]\n"
+            "    needs: [validate_publication_selection, resolve_pin_checkout]\n"
+            "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_candidate_version != '' }}",
+            "    needs: [validate_publication_selection, resolve_pin_checkout]\n"
             "    if: ${{ inputs.promote_candidate_version != '' }}")
         self.assertTrue(any("validate_candidate_pin if: must be exactly" in v for v in self.candidate_violations(mutated)))
         mutated = self.source.replace("run: python3 scripts/verify_consolidated_candidate.py validate-pin", "run: true # validate-pin")
@@ -670,8 +683,8 @@ class WorkflowGateTests(unittest.TestCase):
     def test_nuget_guard_rejects_job_defaults_shell(self):
         self.assert_rejected(
             self.mutated(
-                "    name: Publish release to nuget.org\n    needs: [build, resolve_release_pin]\n",
-                "    name: Publish release to nuget.org\n    defaults:\n      run:\n        shell: bash\n    needs: [build, resolve_release_pin]\n",
+                "    name: Publish release to nuget.org\n    needs: [build, validate_publication_selection]\n",
+                "    name: Publish release to nuget.org\n    defaults:\n      run:\n        shell: bash\n    needs: [build, validate_publication_selection]\n",
             ),
             "publish_nuget must not set defaults.run.shell",
         )

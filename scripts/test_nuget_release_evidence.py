@@ -203,11 +203,22 @@ else:
         self.assertIn(evidence.PRODUCER, commands[1])
         self.assertIn(self.index["tooling_commit"], commands[1])
         self.assertTrue(all("--deny-self-hosted-runners" in c and "refs/heads/main" in c for c in commands))
-        for results in ([subprocess.CalledProcessError(1, "wrong release signer")],
+        signer_fail = subprocess.CalledProcessError(1, "wrong release signer")
+        for results in ([signer_fail, signer_fail],
                         [None, subprocess.CalledProcessError(1, "wrong producer signer")]):
             with self.subTest(results=results), patch.object(evidence.subprocess, "run", side_effect=results):
                 with self.assertRaises(subprocess.CalledProcessError):
                     evidence.verify(self.version, "Elsa", "net10.0", "nuget", self.package, signed_index, bundle)
+
+    def test_release_index_attestation_accepts_the_matching_release_tag(self):
+        signed_index, bundle = self.make_release()
+        signer_main = subprocess.CalledProcessError(1, "main signer missing")
+        with patch.object(evidence.subprocess, "run", side_effect=[signer_main, None, None]) as run:
+            evidence.verify(self.version, "Elsa", "net10.0", "nuget", self.package, signed_index, bundle)
+        refs = [c.args[0][c.args[0].index("--source-ref") + 1] for c in run.call_args_list]
+        self.assertEqual(["refs/heads/main", f"refs/tags/{self.version}", "refs/heads/main"], refs)
+        self.assertIn(evidence.SIGNER, run.call_args_list[1].args[0])
+        self.assertIn(evidence.PRODUCER, run.call_args_list[2].args[0])
 
     def test_wrong_framework_package_or_incomplete_bundle_fails(self):
         signed_index, bundle = self.make_release()
@@ -337,14 +348,15 @@ else:
         import yaml
         jobs = yaml.safe_load((root / ".github/workflows/packages.yml").read_text())["jobs"]
         self.assertEqual(
-            ["validate_publication_selection", "publish_candidate_nuget"],
+            ["validate_publication_selection", "resolve_pin_checkout", "publish_candidate_feedz", "publish_candidate_nuget"],
             jobs["select_release_evidence"]["needs"],
         )
         select_if = jobs["select_release_evidence"]["if"]
         self.assertIn("always()", select_if)
-        self.assertIn("github.event_name == 'release'", select_if)
+        self.assertIn("github.ref == 'refs/heads/main'", select_if)
+        self.assertNotIn("github.event_name == 'release'", select_if)
         self.assertIn("needs.publish_candidate_nuget.result == 'success'", select_if)
-        self.assertNotIn("needs.publish_candidate_feedz.result == 'success'", select_if)
+        self.assertIn("needs.publish_candidate_feedz.result == 'success'", select_if)
         self.assertIn("inputs.verify_release_evidence_version != ''", select_if)
         self.assertEqual({"contents": "read"}, jobs["select_release_evidence"]["permissions"])
         self.assertEqual({"actions": "read", "contents": "read", "attestations": "read"},

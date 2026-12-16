@@ -317,13 +317,24 @@ def assemble(version, transport, output):
         evidence.rename(output)
 
 
-def verify_attestation(path, workflow, source=None):
-    # Trust the named OSS workflow running from main on GitHub-hosted runners.
-    args = ["gh", "attestation", "verify", str(path), "--repo", REPO, "--signer-workflow", workflow,
-            "--source-ref", "refs/heads/main", "--deny-self-hosted-runners"]
-    if source:
-        args.extend(["--source-digest", source])
-    subprocess.run(args, check=True, stdout=sys.stderr)
+def verify_attestation(path, workflow, source=None, source_refs=None):
+    # Producer attestations are created from main. The release-index attestation is also created
+    # from a main dispatch; accept the matching release tag so an index signed on refs/tags/<version>
+    # still verifies.
+    refs = list(source_refs) if source_refs else ["refs/heads/main"]
+    last_error = None
+    for source_ref in refs:
+        args = ["gh", "attestation", "verify", str(path), "--repo", REPO, "--signer-workflow", workflow,
+                "--source-ref", source_ref, "--deny-self-hosted-runners"]
+        if source:
+            args.extend(["--source-digest", source])
+        try:
+            subprocess.run(args, check=True, stdout=sys.stderr)
+            return
+        except subprocess.CalledProcessError as error:
+            last_error = error
+    if last_error is not None:
+        raise last_error
 
 
 def select_sample(index):
@@ -336,14 +347,14 @@ def select_sample(index):
 
 
 def sample(version, index_file):
-    verify_attestation(index_file, SIGNER)
+    verify_attestation(index_file, SIGNER, source_refs=["refs/heads/main", f"refs/tags/{version}"])
     index = json.loads(index_file.read_bytes())
     require(index["schema"] == 1 and index["version"] == version, "Wrong release index")
     print(json.dumps(select_sample(index)))
 
 
 def verify(version, identifier, framework, feed, package, index_file, bundle):
-    verify_attestation(index_file, SIGNER)
+    verify_attestation(index_file, SIGNER, source_refs=["refs/heads/main", f"refs/tags/{version}"])
     index = json.loads(index_file.read_bytes())
     require(index["schema"] == 1 and index["version"] == version, "Wrong release index")
     require(sha(bundle.read_bytes()) == index["sbom_bundle"]["sha256"], "Wrong SBOM bundle")

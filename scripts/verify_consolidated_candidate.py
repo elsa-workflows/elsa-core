@@ -17,11 +17,11 @@ Every command takes --version and fails closed on an unknown version or a missin
                               fail unless DIR holds exactly the pinned number of .nupkg files.
     evidence-eligible --version V
                               print true if the pin has an index attestation, otherwise false.
-    resolve-release --version V
-                              print GitHub step outputs for a published GitHub Release tag. Pins are
-                              read from this checkout (the workflow checks out main for that). pinned=true
-                              when the tag has a reviewed pin; pinned=false when nuget.org may rebuild.
-                              Stable 3.10.1+ and 3.11+ fail closed without a pin (no rebuild).
+    require-published-release --version V
+                              fail closed unless a published, non-draft, non-prerelease GitHub Release
+                              exists for V, the tag commit equals the pin source_sha, and Elsa V is on
+                              Feedz. Uses the public GitHub and Feedz HTTP APIs (no token). Run this
+                              before the nuget-org environment.
 
 Every check raises SystemExit with a reason; a failed check means nothing may be pushed.
 """
@@ -36,6 +36,8 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -47,6 +49,9 @@ PACKAGE_FILE = re.compile(r"(?P<id>.+)\.(?P<version>[0-9]+\.[0-9]+\.[0-9]+(-[0-9
 TRANSPORT_FILES = ("candidate.zip", "run.json", "artifact.json", "compare.json")
 REPOSITORY = "elsa-workflows/elsa-core"
 PIN_FILE = Path(__file__).resolve().parents[1] / ".github/release-pins/consolidated.json"
+GITHUB_API = "https://api.github.com"
+FEEDZ_ELSA_NUPKG = "https://f.feedz.io/elsa-workflows/elsa-3/nuget/v3/packages/elsa/{version}/elsa.{version}.nupkg"
+HTTP_USER_AGENT = "elsa-core-packages-gate"
 
 # The staged 3.10.0 candidate must never be promoted. These stay hard-coded here, not in the pin file.
 FORBIDDEN_RUNS = {40347931480}
@@ -215,32 +220,79 @@ def load_pin(version: str, pin_file: Path = PIN_FILE) -> Pin:
     return validate_pin_entry(version, document[version])
 
 
-def nuget_org_requires_pin(version: str) -> bool:
-    """Stable 3.10.1+ and 3.11+ publish nuget.org from the reviewed pin; they must not rebuild."""
-    if not VERSION_KEY.fullmatch(version):
-        return False
-    major, minor, patch = (int(part) for part in version.split("."))
-    return (major, minor) > (3, 10) or ((major, minor) == (3, 10) and patch >= 1)
+def github_json(path: str) -> dict:
+    """GET a public GitHub API path. No token: nuget.org gating must not wait on nuget-org approval."""
+    url = f"{GITHUB_API}/{path.lstrip('/')}"
+    request = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": HTTP_USER_AGENT,
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise SystemExit(f"GitHub API {path} was not found.") from None
+        raise SystemExit(f"GitHub API {path} failed: HTTP {error.code}.") from None
+    except urllib.error.URLError as error:
+        raise SystemExit(f"GitHub API {path} failed: {error}.") from None
+    require(isinstance(payload, dict), f"GitHub API {path} did not return an object.")
+    return payload
 
 
-def resolve_release(version: str, pin_file: Path = PIN_FILE) -> str:
-    """GitHub step outputs for a published GitHub Release tag against the pin file on this checkout.
+def feedz_has_version(version: str) -> bool:
+    """True when the Elsa nupkg for this version is on Feedz. HEAD first; GET with Range if HEAD is refused."""
+    url = FEEDZ_ELSA_NUPKG.format(version=version)
+    for method, extra in (("HEAD", {}), ("GET", {"Range": "bytes=0-0"})):
+        headers = {"User-Agent": HTTP_USER_AGENT, **extra}
+        request = urllib.request.Request(url, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return 200 <= getattr(response, "status", 200) < 300
+        except urllib.error.HTTPError as error:
+            if error.code == 405 and method == "HEAD":
+                continue
+            return False
+        except urllib.error.URLError:
+            return False
+    return False
 
-    The workflow checks out main before calling this, because a release event's github.sha is the
-    tagged commit and may not contain the reviewed pin.
+
+def require_published_release(version: str, pin_file: Path = PIN_FILE) -> str:
+    """Fail closed unless nuget.org may publish this pinned version from a main dispatch.
+
+    A published, non-draft, non-prerelease GitHub Release must already exist for VERSION, its tag
+    commit must equal the pin source_sha, and Elsa VERSION must already be on Feedz.
     """
-    require(isinstance(version, str) and RELEASE_TAG.fullmatch(version),
-            f"Tag {version!r} is not a release version such as 3.8.4 or 3.8.0-rc2.")
-    document = load_pin_document(pin_file)
-    if version in document:
-        validate_pin_entry(version, document[version])
-        return f"pinned=true\nversion={version}\n"
-    if nuget_org_requires_pin(version):
-        raise SystemExit(
-            f"nuget.org publication for {version} requires a reviewed pin on main; "
-            f"this tag has none. Add an entry to {pin_file.name} before publishing the GitHub Release."
-        )
-    return f"pinned=false\nversion={version}\n"
+    pin = load_pin(version, pin_file)
+    try:
+        release = github_json(f"repos/{REPOSITORY}/releases/tags/{version}")
+    except SystemExit as error:
+        message = str(error)
+        if "was not found" in message:
+            raise SystemExit(
+                f"nuget.org publication for {version} requires a published, non-draft GitHub Release "
+                f"for that tag. Drafts are not visible at this API. Create the GitHub Release first."
+            ) from None
+        raise
+    require(release.get("tag_name") == version, f"GitHub Release tag_name {release.get('tag_name')!r} is not {version}.")
+    require(release.get("draft") is not True, f"GitHub Release {version} is a draft; publish it first.")
+    require(release.get("prerelease") is not True,
+            f"nuget.org publication for {version} requires a stable GitHub Release, not a prerelease.")
+    try:
+        commit = github_json(f"repos/{REPOSITORY}/commits/refs/tags/{version}")
+    except SystemExit as error:
+        if "was not found" in str(error):
+            raise SystemExit(f"Tag {version} has no commit.") from None
+        raise
+    tag_sha = commit.get("sha")
+    require(isinstance(tag_sha, str) and HEX40.fullmatch(tag_sha), f"Tag {version} did not resolve to a commit SHA.")
+    require(tag_sha == pin.source_sha,
+            f"Tag {version} commit {tag_sha} is not the pin source_sha {pin.source_sha}.")
+    require(feedz_has_version(version),
+            f"{version} is not on Feedz; publish Feedz QA first, then dispatch nuget.org.")
+    return f"version={version}\ntag_sha={tag_sha}\n"
 
 
 def check_run_id(pin: Pin, run_id: int) -> None:
@@ -517,7 +569,8 @@ def pin_output(pin: Pin, feed: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("validate-pin", "retrieve", "verify", "pin-output", "count", "evidence-eligible", "resolve-release"):
+    for name in ("validate-pin", "retrieve", "verify", "pin-output", "count", "evidence-eligible",
+                 "require-published-release"):
         command = sub.add_parser(name)
         command.add_argument("--version", required=True)
         if name == "retrieve":
@@ -530,8 +583,8 @@ def main(argv: list[str] | None = None) -> int:
             if name == "count":
                 command.add_argument("--dir", type=Path, required=True)
     args = parser.parse_args(argv)
-    if args.command == "resolve-release":
-        sys.stdout.write(resolve_release(args.version))
+    if args.command == "require-published-release":
+        sys.stdout.write(require_published_release(args.version))
         return 0
     pin = load_pin(args.version)
     if args.command == "validate-pin":

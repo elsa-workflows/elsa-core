@@ -145,7 +145,7 @@ class SelectionErrorsTests(unittest.TestCase):
         self.assertEqual([], errors("refs/heads/main", set(), promote="3.10.2"))
         self.assertEqual([], errors("refs/heads/main", set(), promote="3.11.0"))
         self.assertEqual([], errors("refs/heads/main", set(), promote="3.6.4"))
-        self.assertIn("published GitHub Release", " ".join(errors("refs/heads/main", set(), promote="3.6.4", target="nuget")))
+        self.assertEqual([], errors("refs/heads/main", set(), promote="3.6.4", target="nuget"))
         self.assertIn("requires refs/heads/main", " ".join(errors("refs/heads/release/3.11.0", set(), promote="3.11.0")))
         for ref in ("refs/heads/release/3.10.0", "refs/heads/feature/x", "refs/tags/3.10.1", "refs/tags/3.10.0"):
             with self.subTest(ref=ref):
@@ -159,11 +159,10 @@ class SelectionErrorsTests(unittest.TestCase):
             with self.subTest(version=version):
                 self.assertIn("is not a version", " ".join(errors("refs/heads/main", set(), promote=version)))
 
-    def test_promote_target_accepts_all_and_feedz_and_rejects_nuget(self):
-        for target in ("all", "feedz"):
+    def test_promote_target_accepts_all_feedz_and_nuget(self):
+        for target in ("all", "feedz", "nuget"):
             with self.subTest(target=target):
                 self.assertEqual([], errors("refs/heads/main", set(), promote="3.10.1", target=target))
-        self.assertIn("published GitHub Release", " ".join(errors("refs/heads/main", set(), promote="3.10.1", target="nuget")))
         self.assertEqual([], errors("refs/heads/main", set()))
 
     def test_promote_target_fails_closed_on_an_unknown_value(self):
@@ -232,8 +231,7 @@ class SelectionScriptTests(unittest.TestCase):
             result = self.run_script("refs/heads/main", promote="3.10.1", target=target)
             self.assertEqual(0, result.returncode, result.stderr)
         nuget_target = self.run_script("refs/heads/main", promote="3.10.1", target="nuget")
-        self.assertEqual(1, nuget_target.returncode)
-        self.assertIn("published GitHub Release", nuget_target.stderr)
+        self.assertEqual(0, nuget_target.returncode, nuget_target.stderr)
         for target in ("", "both"):
             result = self.run_script("refs/heads/main", promote="3.10.1", target=target)
             self.assertEqual(1, result.returncode)
