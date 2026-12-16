@@ -40,10 +40,55 @@ public class FailingPageReadTests(ITestOutputHelper testOutputHelper) : ChildWor
 
         Assert.Equal(childIds, CancellationTargets.Order());
     }
+
+    [Fact(DisplayName = "Transient page-read failures within the retry budget still cancel every page")]
+    public async Task CancellingTheWaitingBulkDispatchActivity_WhenTheFirstPageReadFailsTwice_RetriesInPlaceAndCancelsEveryPage()
+    {
+        const int childCount = BulkDispatchAndWaitInForkWorkflow.ChildCount;
+
+        // Arrange: more than one page of children, ordered the same way the cancel cascade reads them.
+        var parentId = await StartParentAsync(nameof(BulkDispatchAndWaitInForkWorkflow));
+        var childIds = (await WaitForChildrenAsync(parentId, nameof(BlockingChildWorkflow), childCount, IsSuspended)).Select(x => x.Id).Order().ToList();
+
+        // Act: the first page's first two reads throw; the page is retried in place and its third read succeeds.
+        var resumed = await ResumeAsync(parentId, BulkDispatchAndWaitInForkWorkflow.ProceedActivityId);
+        Assert.Equal(WorkflowStatus.Finished, resumed.Status);
+        Assert.Equal(WorkflowSubStatus.Finished, resumed.SubStatus);
+        Assert.Empty((await ExportStateAsync(parentId)).Incidents);
+
+        Assert.Equal(childIds, CancellationTargets.Order());
+    }
 }
 
 /// <summary>
-/// What happens when every cancel-cascade page read fails, including the one retry, until the consecutive-failure cap.
+/// What happens when a page's reads fail until the retry budget is spent: the page is skipped, the next one is not.
+/// </summary>
+public class SkippedPageAfterRetryBudgetTests(ITestOutputHelper testOutputHelper) : ChildWorkflowCancellationTests(testOutputHelper, builder =>
+    FailingPageReadTests.Configure(builder, failureCount: 3))
+{
+    [Fact(DisplayName = "A page skipped after the retry budget leaves its children uncancelled but the next page is still cancelled")]
+    public async Task CancellingTheWaitingBulkDispatchActivity_WhenTheFirstPageExhaustsTheRetryBudget_SkipsOnlyThatPage()
+    {
+        const int childCount = BulkDispatchAndWaitInForkWorkflow.ChildCount;
+
+        // Arrange: more than one page of children, ordered the same way the cancel cascade reads them.
+        var parentId = await StartParentAsync(nameof(BulkDispatchAndWaitInForkWorkflow));
+        var childIds = (await WaitForChildrenAsync(parentId, nameof(BlockingChildWorkflow), childCount, IsSuspended)).Select(x => x.Id).Order().ToList();
+
+        // Act: the first page's three in-place retries all throw, so that page is skipped; the budget is spent and
+        // the second page reads fine.
+        var resumed = await ResumeAsync(parentId, BulkDispatchAndWaitInForkWorkflow.ProceedActivityId);
+        Assert.Equal(WorkflowStatus.Finished, resumed.Status);
+        Assert.Equal(WorkflowSubStatus.Finished, resumed.SubStatus);
+        Assert.Empty((await ExportStateAsync(parentId)).Incidents);
+
+        // Only the short second page was cancelled; the skipped first page's children keep running.
+        Assert.Equal(childIds.Skip(100), CancellationTargets.Order());
+    }
+}
+
+/// <summary>
+/// What happens when every cancel-cascade page read fails, through every in-place retry, until the consecutive-skip cap.
 /// </summary>
 public class GivingUpPageReadTests : ChildWorkflowCancellationTests
 {
@@ -76,8 +121,9 @@ public class GivingUpPageReadTests : ChildWorkflowCancellationTests
         Assert.Empty((await ExportStateAsync(parentId)).Incidents);
 
         Assert.Empty(CancellationTargets);
-        // Three unreadable pages, each tried twice. A cap of 1 or 2, or the #8837 no-retry loop, cannot reach 6.
-        Assert.Equal(6, _rejectedReads.Count);
+        // Three unreadable pages, each tried until the in-place retry budget is spent. A cap of 1 or 2, or the
+        // #8837 no-retry loop, cannot reach 9.
+        Assert.Equal(9, _rejectedReads.Count);
     }
 }
 
