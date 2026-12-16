@@ -293,7 +293,9 @@ public class WorkflowDefinitionPublisher(
         {
             DefinitionId = definitionId
         }, cancellationToken);
-        var definition = await workflowDefinitionStore.FindAsync(filter, order, cancellationToken) ?? lastVersion;
+        // A tenant view can show two latest versions: the tenant's own and the shared "*" one. Draft from the tenant's own.
+        var candidates = (await workflowDefinitionStore.FindManyAsync(filter, order, cancellationToken)).ToList();
+        var definition = candidates.FirstOrDefault(version => version.TenantId != Tenant.AgnosticTenantId) ?? candidates.FirstOrDefault() ?? lastVersion;
 
         if (definition == null!)
             return null;

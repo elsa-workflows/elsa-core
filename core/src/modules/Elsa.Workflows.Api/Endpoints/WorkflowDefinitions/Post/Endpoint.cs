@@ -82,7 +82,7 @@ internal class Post(
             {
                 DefinitionId = definitionId,
                 VersionOptions = VersionOptions.LatestOrPublished
-            }, cancellationToken)).Select(version => version.ShallowClone()).ToArray();
+            }, cancellationToken)).Select(version => version.ShallowClone()).SelectPublishTargets();
 
             if (!await authorizationService.CanMutateAsync(User, publishTargets))
             {

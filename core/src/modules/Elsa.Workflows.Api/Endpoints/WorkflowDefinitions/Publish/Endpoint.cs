@@ -42,7 +42,7 @@ internal class Publish(
             VersionOptions = VersionOptions.LatestOrPublished
         };
 
-        var targets = (await store.FindManyAsync(filter, cancellationToken)).Select(version => version.ShallowClone()).ToArray();
+        var targets = (await store.FindManyAsync(filter, cancellationToken)).Select(version => version.ShallowClone()).SelectPublishTargets();
         var definition = targets.FirstOrDefault(version => version.IsLatest)?.ShallowClone();
 
         if (definition == null)
