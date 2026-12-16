@@ -265,27 +265,45 @@ public partial class Flowchart
 
     /// <summary>
     /// A branch is still active while an unconsumed token targets an activity that can lead to the join: that activity was
-    /// reached but has not completed yet. Loop-back connections are followed too, so work inside a loop that returns to an
-    /// inbound path of the join (e.g. Review -> Rework -> Review -> Join) counts as upstream.
+    /// reached but has not completed yet.
     /// </summary>
     private static bool HasActiveUpstreamWork(FlowGraph flowGraph, List<Token> tokens, IActivity join)
     {
-        var upstreamIds = new HashSet<string>();
+        // The join and everything it reaches over forward connections run after the join (in this activation or a later loop
+        // iteration), so they are never upstream work, even when a loop-back connection leads from them to the join's inbound path.
+        var downstream = Reach(join, activity => flowGraph.GetOutboundConnections(activity)
+            .Where(c => !flowGraph.IsBackwardConnection(c, out _))
+            .Select(c => c.Target.Activity));
+
+        // Walk inbound connections, including loop-backs, so work inside a loop that returns to an inbound path of the join
+        // (e.g. Review -> Rework -> Review -> Join) counts as upstream.
+        var upstream = Reach(join, activity => flowGraph.GetInboundConnections(activity)
+            .Select(c => c.Source.Activity)
+            .Where(source => !downstream.Contains(source)));
+
+        var upstreamIds = upstream.Where(x => x != join).Select(x => x.Id).ToHashSet();
+        return tokens.Any(t => t is { Consumed: false, Blocked: false } && upstreamIds.Contains(t.ToActivityId));
+    }
+
+    /// <summary>
+    /// Returns <paramref name="start"/> and every activity reachable from it by repeatedly following <paramref name="next"/>.
+    /// </summary>
+    private static HashSet<IActivity> Reach(IActivity start, Func<IActivity, IEnumerable<IActivity>> next)
+    {
+        var reached = new HashSet<IActivity> { start };
         var queue = new Queue<IActivity>();
-        queue.Enqueue(join);
+        queue.Enqueue(start);
 
         while (queue.Count > 0)
         {
-            foreach (var inbound in flowGraph.GetInboundConnections(queue.Dequeue()))
+            foreach (var activity in next(queue.Dequeue()))
             {
-                if (upstreamIds.Add(inbound.Source.Activity.Id))
-                    queue.Enqueue(inbound.Source.Activity);
+                if (reached.Add(activity))
+                    queue.Enqueue(activity);
             }
         }
 
-        // A join inside a loop is its own ancestor; the tokens waiting at the join must not block it.
-        upstreamIds.Remove(join.Id);
-        return tokens.Any(t => t is { Consumed: false, Blocked: false } && upstreamIds.Contains(t.ToActivityId));
+        return reached;
     }
 
     private static bool IsScheduled(ActivityExecutionContext flowContext, IActivity activity)

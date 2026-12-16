@@ -211,5 +211,50 @@ public class FlowJoinWaitAllActiveTests
         Assert.Single(lines, l => l == "final");
     }
 
+    [Theory]
+    [InlineData(FlowchartExecutionMode.TokenBased)]
+    [InlineData(FlowchartExecutionMode.CounterBased)]
+    public async Task Chained_Joins_Inside_A_Loop_Do_Not_Wait_On_Each_Other(FlowchartExecutionMode executionMode)
+    {
+        // Arrange: two joins in one loop body; the decision loops back once, then exits.
+        var iterations = 0;
+        var entry = new WriteLine("entry");
+        var fork = new WriteLine("fork");
+        var a = new WriteLine("a");
+        var b = new WriteLine("b");
+        var join1 = CreateJoin();
+        var join2 = CreateJoin();
+        var decision = new FlowDecision(_ => ++iterations < 2);
+        var end = new WriteLine("end");
+
+        var flowchart = new Flowchart
+        {
+            Start = entry,
+            Activities = { entry, fork, a, b, join1, join2, decision, end },
+            Connections =
+            {
+                new Connection(entry, fork),
+                new Connection(fork, a),
+                new Connection(fork, b),
+                new Connection(a, join1),
+                new Connection(join1, join2),
+                new Connection(b, join2),
+                new Connection(join2, decision),
+                new Connection(new Endpoint(decision, "True"), new Endpoint(fork)),
+                new Connection(new Endpoint(decision, "False"), new Endpoint(end)),
+            }
+        };
+
+        // Act
+        var result = await RunFlowchartAsync(_services, flowchart, executionMode);
+
+        // Assert
+        var lines = _output.Lines.ToList();
+        Assert.Equal(WorkflowStatus.Finished, result.WorkflowState.Status);
+        Assert.Equal(2, lines.Count(l => l == "a"));
+        Assert.Equal(2, lines.Count(l => l == "b"));
+        Assert.Single(lines, l => l == "end");
+    }
+
     private static FlowJoin CreateJoin() => new() { Mode = new(FlowJoinMode.WaitAllActive) };
 }
