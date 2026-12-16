@@ -269,31 +269,54 @@ public partial class Flowchart
     /// </summary>
     private static bool HasActiveUpstreamWork(FlowGraph flowGraph, List<Token> tokens, IActivity join)
     {
-        // Forward ancestors, plus the activities of loops that feed them without containing the join: work inside such a loop
-        // (e.g. Review -> Rework -> Review -> Join) can still lead to the join. A loop that contains the join runs after it
-        // (in this or a later iteration), so its activities are not upstream; counting them would make chained joins inside one
-        // loop wait on each other.
-        var upstream = new HashSet<IActivity>(flowGraph.GetAncestorActivities(join));
-        var upstreamLoops = flowGraph.GetLoopBackConnections()
-            .Select(flowGraph.GetLoopActivities)
-            .Where(loop => !loop.Contains(join))
-            .ToList();
+        // Activities the join reaches over forward connections run after the join, in this activation or a later loop iteration.
+        var downstream = new HashSet<IActivity> { join };
+        var pending = new Queue<IActivity>();
+        pending.Enqueue(join);
 
-        // Add every loop that touches the upstream set, repeating so loops nested inside an upstream loop count as well.
-        bool added;
-        do
+        while (pending.Count > 0)
         {
-            var countBefore = upstream.Count;
+            foreach (var outbound in flowGraph.GetOutboundConnections(pending.Dequeue()).Where(c => IsForwardConnection(flowGraph, c)))
+            {
+                if (downstream.Add(outbound.Target.Activity))
+                    pending.Enqueue(outbound.Target.Activity);
+            }
+        }
 
-            foreach (var loop in upstreamLoops.Where(loop => loop.Overlaps(upstream)))
-                upstream.UnionWith(loop);
+        // Walk inbound connections backwards from the join. A downstream activity is skipped when it is reached over a forward
+        // connection (e.g. j2 after j1 in a loop), because it cannot run before the join. It is kept when it is reached over a
+        // loop-back connection, because then it is part of a loop that returns to the join's inbound path
+        // (e.g. Review -> Rework -> Review -> Join, even when the join also connects to Rework).
+        var upstream = new HashSet<IActivity>();
+        var toVisit = new Queue<IActivity>();
+        toVisit.Enqueue(join);
 
-            added = upstream.Count > countBefore;
-        } while (added);
+        while (toVisit.Count > 0)
+        {
+            foreach (var inbound in flowGraph.GetInboundConnections(toVisit.Dequeue()))
+            {
+                var source = inbound.Source.Activity;
 
+                if (downstream.Contains(source) && IsForwardConnection(flowGraph, inbound))
+                    continue;
+
+                if (upstream.Add(source))
+                    toVisit.Enqueue(source);
+            }
+        }
+
+        // Tokens waiting at the join itself are not upstream work.
+        upstream.Remove(join);
         var upstreamIds = upstream.Select(x => x.Id).ToHashSet();
         return tokens.Any(t => t is { Consumed: false, Blocked: false } && upstreamIds.Contains(t.ToActivityId));
     }
+
+    /// <summary>
+    /// A connection is forward when it is part of the forward traversal from the start. Unlike IsBackwardConnection, this does
+    /// not compute whether a backward connection is a valid loop.
+    /// </summary>
+    private static bool IsForwardConnection(FlowGraph flowGraph, Connection connection) =>
+        flowGraph.GetForwardInboundConnections(connection.Target.Activity).Contains(connection);
 
     private static bool IsScheduled(ActivityExecutionContext flowContext, IActivity activity)
     {
