@@ -369,6 +369,8 @@ public static class BulkUpsertExtensions
             .ToList();
         var quotedKeyColumnName = sqlGenerationHelper.DelimitIdentifier(keyColumnName);
 
+        using var command = dbContext.Database.GetDbConnection().CreateCommand();
+        RelationalTypeMapping? nclobMapping = null;
         var sb = new StringBuilder();
         var parameters = new List<object>();
         var parameterCount = 0;
@@ -393,6 +395,15 @@ public static class BulkUpsertExtensions
                 if (converter != null)
                     value = converter.ConvertToProvider(value);
 
+                // Explicit NCLOB binding prevents ORA-01461 before Oracle evaluates TO_NCLOB.
+                var columnType = property.GetColumnType() ?? string.Empty;
+                var normalizedColumnType = columnType.ToUpperInvariant();
+                if (value is string && normalizedColumnType is "NCLOB" or "JSON")
+                {
+                    nclobMapping ??= dbContext.GetService<IRelationalTypeMappingSource>().GetMapping("NCLOB");
+                    value = nclobMapping.CreateParameter(command, $"lob{parameterCount}", value);
+                }
+
                 parameters.Add(value!);
 
                 // Aliases must be quoted so Oracle preserves their case, matching
@@ -402,14 +413,13 @@ public static class BulkUpsertExtensions
                 // SELECT ... FROM DUAL has no target column to supply bind types.
                 // Match text binds to the column's character set and type null scalars
                 // explicitly before combining the source rows with UNION ALL.
-                var columnType = property.GetColumnType() ?? string.Empty;
                 // Null scalar values otherwise bind as strings, conflicting with non-null
                 // numbers, timestamps or booleans in another UNION ALL row.
                 var providerClrType = converter?.ProviderClrType ?? property.ClrType;
                 var requiresCast = providerClrType == typeof(string) || (value is null && providerClrType.IsValueType);
                 // Normalize LOB and JSON sources for every row, including nulls, so UNION ALL
                 // sees consistent datatypes and character sets regardless of bind inference.
-                var expr = columnType.ToUpperInvariant() switch
+                var expr = normalizedColumnType switch
                 {
                     "NCLOB" or "JSON" => $"TO_NCLOB({paramName})",
                     "CLOB" => $"TO_CLOB({paramName})",
