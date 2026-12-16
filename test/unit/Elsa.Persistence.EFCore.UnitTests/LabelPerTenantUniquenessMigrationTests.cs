@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Elsa.Persistence.EFCore.UnitTests;
 
 /// <summary>
@@ -40,6 +42,23 @@ public class LabelPerTenantUniquenessMigrationTests
         Assert.Contains("COUNT(*)", migration, StringComparison.Ordinal);
         Assert.Contains("Duplicate keys", migration, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("HAVING COUNT(*) > 1", migration, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PerTenantLabelUniqueness_SqlServerThrowMessageIsVariableOrLiteral()
+    {
+        // T-SQL THROW only accepts a string literal or a variable as its message. Passing an
+        // expression such as CONCAT(...) makes SQL Server reject the whole batch at parse time
+        // before the IF EXISTS guard can run, so the migration crashes even on a clean database.
+        var migration = FindMigration("Elsa.Persistence.EFCore.SqlServer");
+
+        var throwCount = Regex.Matches(migration, @"\bTHROW\s+\d+\s*,").Count;
+        var validThrows = Regex.Matches(
+            migration,
+            @"\bTHROW\s+\d+\s*,\s*(?:@[A-Za-z_]\w*|N?'(?:[^']|'')*')\s*,\s*\d+\s*;");
+
+        Assert.True(throwCount > 0, "Expected the SQL Server migration to contain THROW statements.");
+        Assert.Equal(throwCount, validThrows.Count);
     }
 
     [Theory]
