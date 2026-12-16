@@ -25,6 +25,7 @@ public class FlowJoinWithLoopTests(ITestOutputHelper testOutputHelper)
     [InlineData(FlowchartExecutionMode.CounterBased, FlowJoinMode.WaitAll)]
     [InlineData(FlowchartExecutionMode.CounterBased, FlowJoinMode.WaitAllActive)]
     [InlineData(FlowchartExecutionMode.TokenBased, FlowJoinMode.WaitAll)]
+    [InlineData(FlowchartExecutionMode.TokenBased, FlowJoinMode.WaitAllActive)]
     public async Task Join_RunsOnceAfterTheLoopExits(FlowchartExecutionMode executionMode, FlowJoinMode joinMode)
     {
         // Arrange

@@ -96,6 +96,7 @@ public class FlowJoinWaitAllActiveTests
         var lines = _output.Lines.ToList();
         Assert.DoesNotContain("right", lines);
         Assert.Single(lines, l => l == "final");
+        Assert.Contains("left2", lines);
         Assert.True(lines.IndexOf("left2") < lines.IndexOf("final"), string.Join(", ", lines));
     }
 
@@ -168,7 +169,46 @@ public class FlowJoinWaitAllActiveTests
         // Assert: final runs once, after the longer branch has finished.
         var lines = _output.Lines.ToList();
         Assert.Single(lines, l => l == "final");
+        Assert.Contains("y", lines);
         Assert.True(lines.IndexOf("y") < lines.IndexOf("final"), string.Join(", ", lines));
+    }
+
+    [Theory]
+    [InlineData(FlowchartExecutionMode.TokenBased)]
+    [InlineData(FlowchartExecutionMode.CounterBased)]
+    public async Task Join_Proceeds_When_Upstream_Decision_Takes_Path_Around_It(FlowchartExecutionMode executionMode)
+    {
+        // Arrange: start activates a and a decision; the decision takes the path to a leaf instead of the join.
+        var start = new WriteLine("start");
+        var a = new WriteLine("a");
+        var decision = new FlowDecision(_ => false);
+        var leaf = new WriteLine("leaf");
+        var join = CreateJoin();
+        var final = new WriteLine("final");
+
+        var flowchart = new Flowchart
+        {
+            Start = start,
+            Activities = { start, a, decision, leaf, join, final },
+            Connections =
+            {
+                new Connection(start, a),
+                new Connection(start, decision),
+                new Connection(a, join),
+                new Connection(new Endpoint(decision, "True"), new Endpoint(join)),
+                new Connection(new Endpoint(decision, "False"), new Endpoint(leaf)),
+                new Connection(join, final),
+            }
+        };
+
+        // Act
+        await RunFlowchartAsync(_services, flowchart, executionMode);
+
+        // Assert
+        var lines = _output.Lines.ToList();
+        Assert.Contains("a", lines);
+        Assert.Contains("leaf", lines);
+        Assert.Single(lines, l => l == "final");
     }
 
     private static FlowJoin CreateJoin() => new() { Mode = new(FlowJoinMode.WaitAllActive) };
