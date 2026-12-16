@@ -397,10 +397,12 @@ public static class BulkUpsertExtensions
                 if (converter != null)
                     value = converter.ConvertToProvider(value);
 
-                // Explicit NCLOB binding prevents ORA-01461 before Oracle evaluates TO_NCLOB. CLOB remains unchanged.
+                // Bind non-empty strings explicitly to prevent ORA-01461 before TO_NCLOB is evaluated.
+                // Oracle's NCLOB mapping creates an OracleClob for empty strings, requiring an open connection.
+                // CLOB binding is unchanged.
                 var columnType = property.GetColumnType() ?? string.Empty;
                 var normalizedColumnType = columnType.ToUpperInvariant();
-                if (value is string && normalizedColumnType is "NCLOB" or "JSON")
+                if (value is string { Length: > 0 } && normalizedColumnType is "NCLOB" or "JSON")
                 {
                     nclobMapping ??= dbContext.GetService<IRelationalTypeMappingSource>().GetMapping("NCLOB");
                     value = nclobMapping.CreateParameter(command, $"lob{index}", value);

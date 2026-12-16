@@ -66,16 +66,45 @@ public class OracleBulkUpsertNullPayloadTests
         Assert.Equal("lob5", last.ParameterName);
     }
 
+    [Theory]
+    [InlineData("NCLOB")]
+    [InlineData("JSON")]
+    public void GenerateOracleUpsert_EmptyLobStringDoesNotRequireAnOpenConnection(string columnType)
+    {
+        using var context = CreateContext(columnType);
+        var rows = new[] { new TextPayload { Id = "empty", Payload = string.Empty } };
+
+        var (_, parameters) = BulkUpsertExtensions.GenerateOracleUpsert(context, rows, row => row.Id);
+
+        Assert.Equal(string.Empty, parameters[1]);
+    }
+
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("small ASCII text")]
+    [InlineData("短いUnicode🚀")]
+    public void GenerateOracleUpsert_BindsNonEmptyNClobStringsAsNClob(string payload)
+    {
+        using var context = CreateContext("NCLOB");
+        var rows = new[] { new TextPayload { Id = "payload", Payload = payload } };
+
+        var (_, parameters) = BulkUpsertExtensions.GenerateOracleUpsert(context, rows, row => row.Id);
+
+        AssertNClob(parameters[1], payload);
+    }
+
     [Fact]
     public void GenerateOracleUpsert_ConvertsPayloadOnceBeforeBindingAsNClob()
     {
         using var context = CreateConvertedContext();
         const string json = "{ \"value\": \"漢字🚀\" }";
         var payload = new JsonPayload(json);
+        var emptyPayload = new JsonPayload(string.Empty);
         var rows = new[]
         {
             new ConvertedRow { Id = "populated", Payload = payload },
-            new ConvertedRow { Id = "missing" }
+            new ConvertedRow { Id = "missing" },
+            new ConvertedRow { Id = "empty", Payload = emptyPayload }
         };
 
         var (_, parameters) = BulkUpsertExtensions.GenerateOracleUpsert(context, rows, row => row.Id);
@@ -83,6 +112,8 @@ public class OracleBulkUpsertNullPayloadTests
         Assert.Equal(1, payload.ConversionCount);
         AssertNClob(parameters[1], json);
         Assert.Null(parameters[3]);
+        Assert.Equal(1, emptyPayload.ConversionCount);
+        Assert.Equal(string.Empty, parameters[5]);
     }
 
     [OracleFact]
@@ -112,20 +143,30 @@ public class OracleBulkUpsertNullPayloadTests
             var asciiJson = System.Text.Json.JsonSerializer.Serialize(new { value = new string('x', 89_190) });
             var unicodeJson = System.Text.Json.JsonSerializer.Serialize(new { value = string.Concat(Enumerable.Repeat("漢字🚀हिन्दी", 10_000)) });
             var unicodeText = string.Concat(Enumerable.Repeat("漢字🚀हिन्दी", 10_000));
+            var smallAsciiJson = System.Text.Json.JsonSerializer.Serialize(new { value = "small ASCII" });
+            var smallUnicodeJson = System.Text.Json.JsonSerializer.Serialize(new { value = "短いUnicode🚀" });
             var converted = new JsonPayload(asciiJson);
+            var smallConverted = new JsonPayload(smallUnicodeJson);
             var rows = new[]
             {
                 new IntegrationPayload { Id = "first" },
                 new IntegrationPayload { Id = "second", JsonPayload = asciiJson, UnicodeJson = unicodeJson, TextPayload = unicodeText, ConvertedJson = converted },
-                new IntegrationPayload { Id = "third", JsonPayload = asciiJson, UnicodeJson = unicodeJson, TextPayload = unicodeText + "end", ConvertedJson = new JsonPayload(asciiJson) }
+                new IntegrationPayload { Id = "third", JsonPayload = asciiJson, UnicodeJson = unicodeJson, TextPayload = unicodeText + "end", ConvertedJson = new JsonPayload(asciiJson) },
+                new IntegrationPayload { Id = "small", JsonPayload = smallAsciiJson, UnicodeJson = smallUnicodeJson, TextPayload = " \t", ConvertedJson = smallConverted },
+                new IntegrationPayload { Id = "empty", TextPayload = string.Empty }
             };
 
+            Assert.Equal(System.Data.ConnectionState.Closed, context.Database.GetDbConnection().State);
             await context.BulkUpsertAsync(rows, row => row.Id, 50);
             await AssertPersistedAsync(context, rows);
             Assert.Equal(1, converted.ConversionCount);
+            Assert.Equal(1, smallConverted.ConversionCount);
 
             (rows[0].Id, rows[1].Id, rows[2].Id) = (rows[1].Id, rows[2].Id, rows[0].Id);
             rows[0].JsonPayload = System.Text.Json.JsonSerializer.Serialize(new { value = new string('y', 89_190) });
+            rows[3].JsonPayload = System.Text.Json.JsonSerializer.Serialize(new { value = "updated small ASCII" });
+            rows[3].TextPayload = string.Empty;
+            rows[4].TextPayload = "updated whitespace  ";
             await context.BulkUpsertAsync(rows, row => row.Id, 50);
             await AssertPersistedAsync(context, rows);
         }
@@ -144,7 +185,7 @@ public class OracleBulkUpsertNullPayloadTests
         {
             AssertJsonEqual(row.JsonPayload, actual[row.Id].JsonPayload);
             AssertJsonEqual(row.UnicodeJson, actual[row.Id].UnicodeJson);
-            Assert.Equal(row.TextPayload, actual[row.Id].TextPayload);
+            Assert.Equal(row.TextPayload == string.Empty ? null : row.TextPayload, actual[row.Id].TextPayload);
             AssertJsonEqual(row.ConvertedJson?.ToJsonValue, actual[row.Id].ConvertedJson?.ToJsonValue);
         }
     }
