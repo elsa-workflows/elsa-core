@@ -20,22 +20,27 @@ namespace Elsa.Activities.IntegrationTests.Flow;
 public class FlowchartNestedCancelTests(ITestOutputHelper testOutputHelper)
 {
     private readonly WorkflowTestFixture _fixture = new(testOutputHelper);
+    private readonly List<string> _log = [];
 
     [Theory]
-    [InlineData(FlowchartExecutionMode.CounterBased)]
-    [InlineData(FlowchartExecutionMode.TokenBased)]
-    public async Task CancellingANestedBranchInsideACompositeNode_DoesNotFaultTheFlowchart(FlowchartExecutionMode executionMode)
+    [InlineData(FlowchartExecutionMode.CounterBased, false)]
+    [InlineData(FlowchartExecutionMode.TokenBased, false)]
+    [InlineData(FlowchartExecutionMode.CounterBased, true)]
+    [InlineData(FlowchartExecutionMode.TokenBased, true)]
+    public async Task CancellingANestedBranchInsideACompositeNode_DoesNotFaultTheFlowchart(FlowchartExecutionMode executionMode, bool wrapWaitBInSequence)
     {
         // Arrange
         //   Start -> Race -> Done
         //   Race = Fork(WaitAny) { WaitA (bookmark), WaitB (bookmark) }
-        // Resuming WaitA completes the Fork, which cancels WaitB: the cancelled
-        // branch is the Fork's child, not a node of the flowchart.
+        //   or, when wrapWaitBInSequence: Fork(WaitAny) { WaitA (bookmark), Sequence { WaitB (bookmark) } }
+        // Resuming WaitA completes the Fork, which cancels its other branch: the cancelled
+        // activity is nested inside the Fork (its child, or its grandchild), not a node of the flowchart.
         var start = new WriteLine("Start");
         var waitA = new Wait("WaitA");
         var waitB = new Wait("WaitB");
-        var race = new Fork { JoinMode = ForkJoinMode.WaitAny, Branches = { waitA, waitB } };
-        var done = new WriteLine("Done");
+        IActivity branchB = wrapWaitBInSequence ? new Sequence { Activities = { waitB } } : waitB;
+        var race = new Fork { JoinMode = ForkJoinMode.WaitAny, Branches = { waitA, branchB } };
+        var done = new Inline(() => _log.Add("Done"));
         var flowchart = new Flowchart
         {
             Start = start,
@@ -62,6 +67,7 @@ public class FlowchartNestedCancelTests(ITestOutputHelper testOutputHelper)
         Assert.Equal(WorkflowSubStatus.Finished, state.SubStatus);
         Assert.Empty(state.Bookmarks);
         Assert.Empty(state.Incidents);
+        Assert.Single(_log, x => x == "Done");
     }
 
     /// <summary>
