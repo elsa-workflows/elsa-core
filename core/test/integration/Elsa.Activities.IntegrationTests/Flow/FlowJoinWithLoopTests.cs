@@ -67,11 +67,13 @@ public class FlowJoinWithLoopTests(ITestOutputHelper testOutputHelper)
     [InlineData(FlowchartExecutionMode.CounterBased)]
     public async Task Join_WaitsForTheLoopBranch_WhenTheJoinAlsoConnectsIntoTheLoop(FlowchartExecutionMode executionMode)
     {
-        // Arrange: the same loop as above, plus a forward connection from the join into the loop body.
-        //   Start -> Review; Review False -> Rework (waits) -> Review (loop); Review True -> Join
-        //   Start -> Other -> Join; Join -> Rework; Join -> Active
+        // Arrange: a loop through the fork, plus a forward connection from the join into the loop body.
+        //   Start -> Fork; Fork -> Review; Review False -> Rework (waits) -> Fork (loop); Review True -> Join
+        //   Fork -> Other -> Join; Join -> Rework; Join -> Active
+        // Every path to Rework goes through Fork, so the loop-back Rework -> Fork is valid.
         var reviews = 0;
         var start = new Start();
+        var fork = Logger("fork");
         var review = new FlowDecision(_ => Log(++reviews > 1 ? "approved" : "rejected") == "approved");
         var rework = new WaitForResume();
         var other = Logger("other");
@@ -80,28 +82,28 @@ public class FlowJoinWithLoopTests(ITestOutputHelper testOutputHelper)
         var flowchart = new Flowchart
         {
             Start = start,
-            Activities = { start, review, rework, other, join, active },
+            Activities = { start, fork, review, rework, other, join, active },
             Connections =
             {
-                new(start, review),
+                new(start, fork),
+                new(fork, review),
                 new(new Endpoint(review, "False"), new Endpoint(rework)),
-                new(rework, review),
+                new(rework, fork),
                 new(new Endpoint(review, "True"), new Endpoint(join)),
-                new(start, other),
+                new(fork, other),
                 new(other, join),
                 new(join, rework),
                 new(join, active)
             }
         };
 
-        // Act: run until Rework suspends. The loop-back Rework -> Review is not a valid loop once the join also connects to
-        // Rework, so resuming faults either way; what matters is that the join does not run while Rework is still pending.
+        // Act: run until Rework suspends. The assertion does not depend on what happens after Rework is resumed.
         await _fixture.BuildAsync();
         var runner = _fixture.Services.GetRequiredService<IWorkflowRunner>();
         var workflow = Workflow.FromActivity(flowchart);
         var state = (await runner.RunAsync(workflow, new RunWorkflowOptions().WithFlowchartExecutionMode(executionMode))).WorkflowState;
 
-        // Assert
+        // Assert: the join has not run while Rework is still pending.
         Assert.Contains(state.Bookmarks, x => x.ActivityId == rework.Id);
         Assert.Contains("other", _log);
         Assert.DoesNotContain("ACTIVE", _log);
