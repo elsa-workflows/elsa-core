@@ -13,9 +13,9 @@ build and every publisher. The ref and inputs arrive as environment variables, n
     PROMOTE_CANDIDATE_VERSION
                            inputs.promote_candidate_version (optional; empty means not a candidate promotion)
     PROMOTE_TARGET         inputs.promote_target (all, feedz or nuget; anything else fails closed; only
-                           all is accepted without a promote_candidate_version). nuget and all publish
-                           nuget.org only after require_published_release confirms a published GitHub
-                           Release. publish_nuget remains rejected on this workflow.
+                           all is accepted without a promote_candidate_version). all and feedz are
+                           Feedz QA. nuget.org is nuget only, after require_published_release confirms
+                           a published GitHub Release. publish_nuget remains rejected on this workflow.
     VERIFY_RELEASE_EVIDENCE_VERSION
                            inputs.verify_release_evidence_version (optional; empty means not a
                            release-evidence re-verify)

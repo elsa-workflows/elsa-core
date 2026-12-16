@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/packages.yml"
 
 SELECTION_JOB = "validate_publication_selection"
-RESOLVE_PIN_CHECKOUT_JOB = "resolve_pin_checkout"
+REQUIRE_MAIN_DISPATCH_JOB = "require_main_dispatch"
 # Each gated job is switched on by the workflow_dispatch input of the same name.
 GATED_JOBS = ("publish_preview_feedz", "publish_nuget", "publish_npm", "deploy_coverage")
 # The folded release-evidence attest job signs the release index only; it has no publisher secret or environment.
@@ -1059,8 +1059,8 @@ CANDIDATE_NUGET_JOB = "publish_candidate_nuget"
 CANDIDATE_PUBLISH_JOBS = (CANDIDATE_FEEDZ_JOB, CANDIDATE_NUGET_JOB)
 CANDIDATE_JOBS = (CANDIDATE_VALIDATE_JOB, CANDIDATE_RETRIEVE_JOB, CANDIDATE_REQUIRE_RELEASE_JOB, *CANDIDATE_PUBLISH_JOBS)
 CANDIDATE_VALIDATE_IF = "github.event_name == 'workflow_dispatch' && inputs.promote_candidate_version != ''"
-CANDIDATE_REQUIRE_RELEASE_IF = "inputs.promote_target == 'all' || inputs.promote_target == 'nuget'"
-RESOLVE_PIN_CHECKOUT_IF = (
+CANDIDATE_REQUIRE_RELEASE_IF = "inputs.promote_target == 'nuget'"
+REQUIRE_MAIN_DISPATCH_IF = (
     "github.event_name == 'workflow_dispatch' && (inputs.promote_candidate_version != ''"
     " || inputs.verify_release_evidence_version != '')"
 )
@@ -1073,24 +1073,17 @@ CONTEXT_LINES = (
     "test \"$GITHUB_REF_TYPE\" = 'branch'",
     "test \"$GITHUB_RUN_ATTEMPT\" = '1'",
 )
-# Each publisher runs for its own target (or all) and never depends on a version.
+# Each publisher runs for its own target and never depends on a version.
+# all is Feedz only for candidate promotion; nuget.org is promote_target nuget.
 CANDIDATE_PUBLISH_IF = {
     CANDIDATE_FEEDZ_JOB: "inputs.promote_target == 'all' || inputs.promote_target == 'feedz'",
-    # nuget.org follows Feedz on 'all' (a Feedz failure blocks it) and runs alone on 'nuget'.
-    # require_published_release must succeed before nuget-org: published stable GitHub Release,
-    # tag commit == pin source_sha, and Feedz QA.
-    CANDIDATE_NUGET_JOB: ("!cancelled() && needs.validate_candidate_pin.result == 'success'"
-                          " && needs.retrieve_candidate.result == 'success'"
-                          " && needs.require_published_release.result == 'success'"
-                          " && (inputs.promote_target == 'all' || inputs.promote_target == 'nuget')"
-                          " && (needs.publish_candidate_feedz.result == 'success'"
-                          " || (inputs.promote_target == 'nuget' && needs.publish_candidate_feedz.result == 'skipped'))"),
+    CANDIDATE_NUGET_JOB: "inputs.promote_target == 'nuget'",
 }
 CANDIDATE_PUBLISH_NEEDS = {
-    CANDIDATE_FEEDZ_JOB: {CANDIDATE_RETRIEVE_JOB, RESOLVE_PIN_CHECKOUT_JOB},
+    CANDIDATE_FEEDZ_JOB: {CANDIDATE_RETRIEVE_JOB, REQUIRE_MAIN_DISPATCH_JOB},
     CANDIDATE_NUGET_JOB: {
-        CANDIDATE_VALIDATE_JOB, CANDIDATE_RETRIEVE_JOB, CANDIDATE_FEEDZ_JOB,
-        CANDIDATE_REQUIRE_RELEASE_JOB, RESOLVE_PIN_CHECKOUT_JOB,
+        CANDIDATE_VALIDATE_JOB, CANDIDATE_RETRIEVE_JOB,
+        CANDIDATE_REQUIRE_RELEASE_JOB, REQUIRE_MAIN_DISPATCH_JOB,
     },
 }
 CANDIDATE_TARGETS = ["all", "feedz", "nuget"]
@@ -1164,11 +1157,6 @@ def candidate_promotion_violations(source: str) -> list[str]:
                 violations.append(f"{prefix}: {name} action {uses!r} must be pinned to a full commit SHA")
         conditions = [if_expression(node["if"]) or "" for node in (job, *steps) if "if" in node]
         expressions = [e for t in strings(job) for e in EXPRESSION.findall(t)]
-        if name == CANDIDATE_NUGET_JOB:
-            # Its pinned if: (checked exactly below) is the one place cancelled() is allowed.
-            pinned = CANDIDATE_PUBLISH_IF[name]
-            conditions = [c for c in conditions if c != pinned]
-            expressions = [e for e in expressions if e.strip() != pinned]
         if any(STATUS_FUNCTION.search(e) for e in (*expressions, *conditions)):
             violations.append(f"{prefix}: {name} must not call always(), failure() or cancelled()")
         checkouts = [step for step in steps if str(step.get("uses") or "").startswith("actions/checkout@")]
@@ -1181,8 +1169,8 @@ def candidate_promotion_violations(source: str) -> list[str]:
         if _job_version(job) != CANDIDATE_VERSION:
             violations.append(f"{prefix}: {name} job VERSION must come from the selected candidate version")
     validate = section[CANDIDATE_VALIDATE_JOB]
-    if needs(validate) != {SELECTION_JOB, RESOLVE_PIN_CHECKOUT_JOB}:
-        violations.append(f"{prefix}: {CANDIDATE_VALIDATE_JOB} must need {SELECTION_JOB} and {RESOLVE_PIN_CHECKOUT_JOB}")
+    if needs(validate) != {SELECTION_JOB, REQUIRE_MAIN_DISPATCH_JOB}:
+        violations.append(f"{prefix}: {CANDIDATE_VALIDATE_JOB} must need {SELECTION_JOB} and {REQUIRE_MAIN_DISPATCH_JOB}")
     if if_expression(validate.get("if")) != CANDIDATE_VALIDATE_IF:
         violations.append(f"{prefix}: {CANDIDATE_VALIDATE_JOB} if: must be exactly {CANDIDATE_VALIDATE_IF}")
     first_run = next((step for step in validate.get("steps") or [] if isinstance(step, dict) and "run" in step), None)
@@ -1194,16 +1182,16 @@ def candidate_promotion_violations(source: str) -> list[str]:
         if if_expression(section[name].get("if")) != CANDIDATE_PUBLISH_IF[name]:
             violations.append(f"{prefix}: {name} if: must be exactly {CANDIDATE_PUBLISH_IF[name]} (keyed on the promote target and job results, never a version)")
     retrieve = section[CANDIDATE_RETRIEVE_JOB]
-    if needs(retrieve) != {CANDIDATE_VALIDATE_JOB, RESOLVE_PIN_CHECKOUT_JOB}:
-        violations.append(f"{prefix}: {CANDIDATE_RETRIEVE_JOB} must need {CANDIDATE_VALIDATE_JOB} and {RESOLVE_PIN_CHECKOUT_JOB}")
+    if needs(retrieve) != {CANDIDATE_VALIDATE_JOB, REQUIRE_MAIN_DISPATCH_JOB}:
+        violations.append(f"{prefix}: {CANDIDATE_RETRIEVE_JOB} must need {CANDIDATE_VALIDATE_JOB} and {REQUIRE_MAIN_DISPATCH_JOB}")
     scan = " ".join(strings(retrieve))
     if "environment" in retrieve or "secrets" in scan.lower() or grants_id_token(retrieve.get("permissions")):
         violations.append(f"{prefix}: {CANDIDATE_RETRIEVE_JOB} must have no environment, secret or id-token")
     if not any(f"{VERIFIER} retrieve" in _step_run(step) for step in retrieve.get("steps") or [] if isinstance(step, dict)):
         violations.append(f"{prefix}: {CANDIDATE_RETRIEVE_JOB} must run the verifier's retrieve")
     require_release = section[CANDIDATE_REQUIRE_RELEASE_JOB]
-    if needs(require_release) != {CANDIDATE_VALIDATE_JOB, RESOLVE_PIN_CHECKOUT_JOB}:
-        violations.append(f"{prefix}: {CANDIDATE_REQUIRE_RELEASE_JOB} must need {CANDIDATE_VALIDATE_JOB} and {RESOLVE_PIN_CHECKOUT_JOB}")
+    if needs(require_release) != {CANDIDATE_VALIDATE_JOB, REQUIRE_MAIN_DISPATCH_JOB}:
+        violations.append(f"{prefix}: {CANDIDATE_REQUIRE_RELEASE_JOB} must need {CANDIDATE_VALIDATE_JOB} and {REQUIRE_MAIN_DISPATCH_JOB}")
     if if_expression(require_release.get("if")) != CANDIDATE_REQUIRE_RELEASE_IF:
         violations.append(f"{prefix}: {CANDIDATE_REQUIRE_RELEASE_JOB} if: must be exactly {CANDIDATE_REQUIRE_RELEASE_IF}")
     if "environment" in require_release or grants_id_token(require_release.get("permissions")):
@@ -1211,6 +1199,10 @@ def candidate_promotion_violations(source: str) -> list[str]:
     if not any(f"{VERIFIER} require-published-release" in _step_run(step)
                for step in require_release.get("steps") or [] if isinstance(step, dict)):
         violations.append(f"{prefix}: {CANDIDATE_REQUIRE_RELEASE_JOB} must run require-published-release")
+    if not any((isinstance(step.get("env"), dict) and step["env"].get("GH_TOKEN") == "${{ github.token }}"
+                and f"{VERIFIER} require-published-release" in _step_run(step))
+               for step in require_release.get("steps") or [] if isinstance(step, dict)):
+        violations.append(f"{prefix}: {CANDIDATE_REQUIRE_RELEASE_JOB} must pass github.token as GH_TOKEN")
     for name, job in section.items():
         if name in (CANDIDATE_VALIDATE_JOB,):
             continue
@@ -1268,17 +1260,28 @@ def candidate_promotion_violations(source: str) -> list[str]:
             violations.append(f"{prefix}: {name} must not set EXCLUDE_IDS")
         if CANDIDATE_SECRET in " ".join(strings(job)) and name != CANDIDATE_FEEDZ_JOB:
             violations.append(f"{prefix}: only the Feedz publisher may read the Feedz key")
-    resolve = jobs.get(RESOLVE_PIN_CHECKOUT_JOB)
+    resolve = jobs.get(REQUIRE_MAIN_DISPATCH_JOB)
     if not isinstance(resolve, dict):
-        violations.append(f"{prefix}: job {RESOLVE_PIN_CHECKOUT_JOB!r} is missing")
+        violations.append(f"{prefix}: job {REQUIRE_MAIN_DISPATCH_JOB!r} is missing")
     else:
-        if if_expression(resolve.get("if")) != RESOLVE_PIN_CHECKOUT_IF:
-            violations.append(f"{prefix}: {RESOLVE_PIN_CHECKOUT_JOB} if: must be exactly {RESOLVE_PIN_CHECKOUT_IF}")
+        if if_expression(resolve.get("if")) != REQUIRE_MAIN_DISPATCH_IF:
+            violations.append(f"{prefix}: {REQUIRE_MAIN_DISPATCH_JOB} if: must be exactly {REQUIRE_MAIN_DISPATCH_IF}")
         if "environment" in resolve or grants_id_token(resolve.get("permissions")):
-            violations.append(f"{prefix}: {RESOLVE_PIN_CHECKOUT_JOB} must have no environment or id-token")
-        outputs = resolve.get("outputs") if isinstance(resolve.get("outputs"), dict) else {}
-        if outputs.get("sha") != "${{ github.sha }}":
-            violations.append(f"{prefix}: {RESOLVE_PIN_CHECKOUT_JOB} must record github.sha")
+            violations.append(f"{prefix}: {REQUIRE_MAIN_DISPATCH_JOB} must have no environment or id-token")
+        if resolve.get("outputs"):
+            violations.append(f"{prefix}: {REQUIRE_MAIN_DISPATCH_JOB} must not output a SHA")
+    select = jobs.get("select_release_evidence")
+    if not isinstance(select, dict):
+        violations.append(f"{prefix}: job 'select_release_evidence' is missing")
+    else:
+        select_if = if_expression(select.get("if")) or ""
+        if "needs.publish_candidate_nuget.result == 'success'" not in select_if:
+            violations.append(f"{prefix}: select_release_evidence must start when publish_candidate_nuget succeeds")
+        if "needs.publish_candidate_feedz.result == 'success'" in select_if:
+            violations.append(
+                f"{prefix}: select_release_evidence must not require Feedz success; nuget-only dispatch skips Feedz")
+        if (select.get("outputs") or {}).get("sha"):
+            violations.append(f"{prefix}: select_release_evidence must not output a SHA")
     return violations
 
 

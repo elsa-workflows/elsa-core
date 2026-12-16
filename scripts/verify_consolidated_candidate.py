@@ -20,8 +20,8 @@ Every command takes --version and fails closed on an unknown version or a missin
     require-published-release --version V
                               fail closed unless a published, non-draft, non-prerelease GitHub Release
                               exists for V, the tag commit equals the pin source_sha, and Elsa V is on
-                              Feedz. Uses the public GitHub and Feedz HTTP APIs (no token). Run this
-                              before the nuget-org environment.
+                              Feedz. Uses GH_TOKEN (the run token) for GitHub API reads and public HTTP
+                              for Feedz. Run this before the nuget-org environment.
 
 Every check raises SystemExit with a reason; a failed check means nothing may be pushed.
 """
@@ -221,13 +221,21 @@ def load_pin(version: str, pin_file: Path = PIN_FILE) -> Pin:
 
 
 def github_json(path: str) -> dict:
-    """GET a public GitHub API path. No token: nuget.org gating must not wait on nuget-org approval."""
+    """GET a GitHub API path. Uses GH_TOKEN or GITHUB_TOKEN when set.
+
+    require_published_release passes github.token. That job has contents: read and no
+    nuget-org environment, so the token does not wait on nuget-org approval.
+    """
     url = f"{GITHUB_API}/{path.lstrip('/')}"
-    request = urllib.request.Request(url, headers={
+    headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": HTTP_USER_AGENT,
         "X-GitHub-Api-Version": "2022-11-28",
-    })
+    }
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             payload = json.loads(response.read())

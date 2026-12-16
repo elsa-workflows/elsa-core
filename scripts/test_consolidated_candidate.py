@@ -482,6 +482,24 @@ class PinEntryTests(unittest.TestCase):
         with unittest.mock.patch.object(verify.urllib.request, "urlopen", side_effect=missing):
             self.assertFalse(verify.feedz_has_version("3.11.3"))
 
+    def test_github_json_uses_the_run_token_when_set(self):
+        payload = json.dumps({"ok": True}).encode()
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return payload
+
+        with unittest.mock.patch.object(verify.urllib.request, "urlopen", return_value=Response()) as opener, \
+                unittest.mock.patch.dict(os.environ, {"GH_TOKEN": "run-token"}, clear=False):
+            self.assertEqual({"ok": True}, verify.github_json("repos/elsa-workflows/elsa-core/releases/tags/3.11.3"))
+        self.assertEqual("Bearer run-token", opener.call_args[0][0].get_header("Authorization"))
+
 
 PACKAGES = Path(__file__).resolve().parents[1] / ".github/workflows/packages.yml"
 WORKFLOWS = PACKAGES.parent
@@ -525,7 +543,7 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_environments(self):
         self.assertEqual("feedz-publish", self.jobs["publish_candidate_feedz"]["environment"])
         self.assertEqual("nuget-org", self.jobs["publish_candidate_nuget"]["environment"])
-        for name in ("validate_candidate_pin", "retrieve_candidate", "require_published_release", "resolve_pin_checkout"):
+        for name in ("validate_candidate_pin", "retrieve_candidate", "require_published_release", "require_main_dispatch"):
             self.assertNotIn("environment", self.jobs[name])
 
     def test_nonpublishing_jobs_cannot_receive_publisher_credentials(self):
@@ -552,15 +570,15 @@ class WorkflowShapeTests(unittest.TestCase):
 
     def test_validate_is_first_and_runs_before_any_download(self):
         validate = self.jobs["validate_candidate_pin"]
-        self.assertEqual({"validate_publication_selection", "resolve_pin_checkout"}, set(validate["needs"]))
+        self.assertEqual({"validate_publication_selection", "require_main_dispatch"}, set(validate["needs"]))
         first_run = next(step for step in validate["steps"] if "run" in step)
         self.assertIn("verify_consolidated_candidate.py validate-pin", first_run["run"])
-        self.assertEqual({"validate_candidate_pin", "resolve_pin_checkout"}, set(self.jobs["retrieve_candidate"]["needs"]))
-        self.assertEqual({"retrieve_candidate", "resolve_pin_checkout"}, set(self.jobs["publish_candidate_feedz"]["needs"]))
-        self.assertEqual({"validate_candidate_pin", "retrieve_candidate", "publish_candidate_feedz",
-                          "require_published_release", "resolve_pin_checkout"},
+        self.assertEqual({"validate_candidate_pin", "require_main_dispatch"}, set(self.jobs["retrieve_candidate"]["needs"]))
+        self.assertEqual({"retrieve_candidate", "require_main_dispatch"}, set(self.jobs["publish_candidate_feedz"]["needs"]))
+        self.assertEqual({"validate_candidate_pin", "retrieve_candidate",
+                          "require_published_release", "require_main_dispatch"},
                          set(self.jobs["publish_candidate_nuget"]["needs"]))
-        self.assertEqual({"validate_candidate_pin", "resolve_pin_checkout"},
+        self.assertEqual({"validate_candidate_pin", "require_main_dispatch"},
                          set(self.jobs["require_published_release"]["needs"]))
 
     def test_verification_precedes_any_secret_or_push(self):
@@ -606,19 +624,20 @@ class WorkflowShapeTests(unittest.TestCase):
         nuget_run = run_text(self.jobs["publish_candidate_nuget"])
         self.assertIn("refs/heads/main", nuget_run)
         self.assertNotIn("refs/tags/$VERSION", nuget_run)
-        resolve = self.jobs["resolve_pin_checkout"]
+        resolve = self.jobs["require_main_dispatch"]
         expression = resolve["if"].strip()[3:-2].strip() if resolve["if"].startswith("${{") else resolve["if"]
         self.assertEqual(
             "github.event_name == 'workflow_dispatch' && (inputs.promote_candidate_version != '' || inputs.verify_release_evidence_version != '')",
             expression,
         )
-        self.assertEqual("${{ github.sha }}", resolve["outputs"]["sha"])
+        self.assertNotIn("outputs", resolve)
         self.assertIn("GITHUB_SHA", run_text(resolve))
         self.assertIn("PROMOTE_CANDIDATE_VERSION", job_text(self.jobs["validate_publication_selection"]))
         require = self.jobs["require_published_release"]
         self.assertNotIn("environment", require)
         self.assertIn("require-published-release", run_text(require))
-        self.assertNotIn("nuget-org", job_text(require))
+        token = next(step for step in require["steps"] if "require-published-release" in step.get("run", ""))
+        self.assertEqual("${{ github.token }}", token["env"]["GH_TOKEN"])
 
     def test_there_are_no_per_version_branches_and_versions_live_only_in_the_pin_file(self):
         for name in CANDIDATE_JOBS:
@@ -636,9 +655,10 @@ class WorkflowShapeTests(unittest.TestCase):
         nuget = self.jobs["publish_candidate_nuget"]["if"]
         self.assertEqual({"inputs.promote_target"}, set(re.findall(r"inputs\.[a-z_]+", feedz)))
         self.assertNotRegex(feedz, r"[0-9]+\.[0-9]+|version|always|failure|cancelled")
-        self.assertIn("needs.require_published_release.result == 'success'", nuget)
-        self.assertNotRegex(nuget, r"[0-9]+\.[0-9]+|always|failure")
-        self.assertEqual({"retrieve_candidate", "resolve_pin_checkout"}, set(self.jobs["publish_candidate_feedz"]["needs"]))
+        self.assertIn("inputs.promote_target == 'nuget'", nuget)
+        self.assertNotIn("all", nuget)
+        self.assertNotRegex(nuget, r"[0-9]+\.[0-9]+|always|failure|cancelled")
+        self.assertEqual({"retrieve_candidate", "require_main_dispatch"}, set(self.jobs["publish_candidate_feedz"]["needs"]))
 
     def publisher_event_runs(self, job, event, target="all", results=None, cancelled=False):
         """Evaluate a publisher's job condition for an event name, promote_target and needs results."""
@@ -664,17 +684,17 @@ class WorkflowShapeTests(unittest.TestCase):
             "retrieve_candidate": "success",
             "require_published_release": "success",
             "publish_candidate_feedz": "success",
-            "resolve_pin_checkout": "success",
+            "require_main_dispatch": "success",
         }
         for target in ("all", "feedz"):
             self.assertTrue(self.publisher_event_runs("publish_candidate_feedz", "workflow_dispatch", target))
-        self.assertTrue(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "all", results=success))
+            self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", target, results=success))
         self.assertFalse(self.publisher_event_runs("publish_candidate_feedz", "workflow_dispatch", "nuget"))
         nuget_only = dict(success, publish_candidate_feedz="skipped")
         self.assertTrue(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "nuget", results=nuget_only))
         missing_release = dict(success, require_published_release="failure")
-        self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "all", results=missing_release))
-        self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "all",
+        self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "nuget", results=missing_release))
+        self.assertFalse(self.publisher_event_runs("publish_candidate_nuget", "workflow_dispatch", "nuget",
                                                    results=dict(success, retrieve_candidate="failure")))
         for bogus in ("", "both", "NUGET", "nuget,feedz"):
             self.assertFalse(self.publisher_event_runs("publish_candidate_feedz", "workflow_dispatch", bogus))
@@ -709,8 +729,8 @@ class WorkflowShapeTests(unittest.TestCase):
 
     def test_release_evidence_reuses_the_resolved_sha_and_runs_from_main(self):
         select = self.jobs["select_release_evidence"]
-        self.assertIn("resolve_pin_checkout", select["needs"])
-        self.assertEqual("${{ github.sha }}", select["outputs"]["sha"])
+        self.assertIn("require_main_dispatch", select["needs"])
+        self.assertNotIn("sha", select.get("outputs") or {})
         self.assertIn("github.ref == 'refs/heads/main'", select["if"])
         self.assertNotIn("github.event_name == 'release'", select["if"])
         pin_ref = "${{ github.sha }}"

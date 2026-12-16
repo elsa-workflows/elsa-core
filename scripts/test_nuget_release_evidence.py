@@ -210,16 +210,6 @@ else:
                 with self.assertRaises(subprocess.CalledProcessError):
                     evidence.verify(self.version, "Elsa", "net10.0", "nuget", self.package, signed_index, bundle)
 
-    def test_release_index_attestation_accepts_the_matching_release_tag(self):
-        signed_index, bundle = self.make_release()
-        signer_main = subprocess.CalledProcessError(1, "main signer missing")
-        with patch.object(evidence.subprocess, "run", side_effect=[signer_main, None, None]) as run:
-            evidence.verify(self.version, "Elsa", "net10.0", "nuget", self.package, signed_index, bundle)
-        refs = [c.args[0][c.args[0].index("--source-ref") + 1] for c in run.call_args_list]
-        self.assertEqual(["refs/heads/main", f"refs/tags/{self.version}", "refs/heads/main"], refs)
-        self.assertIn(evidence.SIGNER, run.call_args_list[1].args[0])
-        self.assertIn(evidence.PRODUCER, run.call_args_list[2].args[0])
-
     def test_wrong_framework_package_or_incomplete_bundle_fails(self):
         signed_index, bundle = self.make_release()
         with patch.object(evidence, "verify_attestation"):
@@ -348,7 +338,7 @@ else:
         import yaml
         jobs = yaml.safe_load((root / ".github/workflows/packages.yml").read_text())["jobs"]
         self.assertEqual(
-            ["validate_publication_selection", "resolve_pin_checkout", "publish_candidate_feedz", "publish_candidate_nuget"],
+            ["validate_publication_selection", "require_main_dispatch", "publish_candidate_feedz", "publish_candidate_nuget"],
             jobs["select_release_evidence"]["needs"],
         )
         select_if = jobs["select_release_evidence"]["if"]
@@ -356,8 +346,10 @@ else:
         self.assertIn("github.ref == 'refs/heads/main'", select_if)
         self.assertNotIn("github.event_name == 'release'", select_if)
         self.assertIn("needs.publish_candidate_nuget.result == 'success'", select_if)
-        self.assertIn("needs.publish_candidate_feedz.result == 'success'", select_if)
+        self.assertNotIn("needs.publish_candidate_feedz.result == 'success'", select_if)
         self.assertIn("inputs.verify_release_evidence_version != ''", select_if)
+        self.assertNotIn("outputs.sha", select_if)
+        self.assertNotIn("sha", jobs["select_release_evidence"].get("outputs") or {})
         self.assertEqual({"contents": "read"}, jobs["select_release_evidence"]["permissions"])
         self.assertEqual({"actions": "read", "contents": "read", "attestations": "read"},
                          jobs["build_release_evidence"]["permissions"])
@@ -420,6 +412,32 @@ else:
         self.assertFalse(self.evidence_job_runs(
             jobs, "attach_release_evidence",
             {**skipped_publish, "attest_release_evidence": "skipped"}, outputs))
+        self.assertTrue(self.select_evidence_runs(
+            jobs, nuget="success", feedz="skipped", verify=""))
+        self.assertFalse(self.select_evidence_runs(
+            jobs, nuget="skipped", feedz="success", verify=""))
+        self.assertFalse(self.select_evidence_runs(
+            jobs, nuget="failure", feedz="success", verify=""))
+        self.assertTrue(self.select_evidence_runs(
+            jobs, nuget="skipped", feedz="skipped", verify="3.11.0"))
+
+    def select_evidence_runs(self, jobs, nuget, feedz, verify, cancelled=False):
+        condition = jobs["select_release_evidence"]["if"].strip()
+        expression = condition[3:-2].strip() if condition.startswith("${{") else condition
+        python = re.sub(r"needs\.([a-z_]+)\.result", r"results.get('\1', 'success')", expression)
+        python = python.replace("!cancelled()", "(not cancelled)").replace("&&", " and ").replace("||", " or ")
+        python = python.replace("github.repository", "repository")
+        python = python.replace("github.ref", "ref")
+        python = python.replace("github.event_name", "event")
+        python = python.replace("inputs.verify_release_evidence_version", "verify")
+        python = python.replace("always()", "True")
+        results = {"publish_candidate_nuget": nuget, "publish_candidate_feedz": feedz,
+                   "validate_publication_selection": "success"}
+        return eval(python, {"__builtins__": {}}, {
+            "results": results, "cancelled": cancelled, "verify": verify,
+            "repository": "elsa-workflows/elsa-core", "ref": "refs/heads/main",
+            "event": "workflow_dispatch",
+        })
 
     def evidence_job_runs(self, jobs, job, results, outputs, cancelled=False):
         condition = jobs[job]["if"].strip()

@@ -1,14 +1,19 @@
 name: Packages
 
 # Publication order for a pin-driven Elsa 3 release (always dispatch this file from main):
-#   1. Feedz and QA via workflow_dispatch (promote_candidate_version, target feedz).
+#   1. Feedz and QA via workflow_dispatch (promote_candidate_version, target feedz or all).
+#      all is Feedz only for candidate promotion.
 #   2. Tag and GitHub Release (human; this workflow does not create them). A release event
 #      runs the tagged commit's packages.yml, not main's, so it cannot publish these pins.
-#   3. nuget.org via workflow_dispatch on main (promote_target nuget or all) only after a
+#   3. nuget.org via workflow_dispatch on main (promote_target nuget) only after a
 #      published, non-draft, non-prerelease GitHub Release whose tag commit equals the pin
 #      source_sha, and after Elsa VERSION is on Feedz. That gate runs before nuget-org.
 # publish_nuget on dispatch is rejected on this workflow. Older tags and release/* branches
-# still run that ref's packages.yml; nuget-org environment approval is the remaining control.
+# still run that ref's packages.yml. nuget-org (deployment branch main) covers 3.11.x and
+# main; it does not cover publish_nuget on refs/tags/3.10.1-3.10.3 or release/3.10.0, which
+# has no environment. Controls that do apply: nuget.org Trusted Publishing for packages.yml
+# is bound to the nuget-org environment, and the unused repo-level NUGET_API_KEY secret
+# (none of the checked refs read it; it can be removed). This PR does not change those refs.
 
 on:
   workflow_dispatch:
@@ -44,7 +49,7 @@ on:
         type: string
         default: ''
       promote_target:
-        description: Which publisher a candidate promotion runs, only with promote_candidate_version. feedz is QA. nuget.org (nuget or all) runs only after the matching GitHub Release exists. Leave as all for every other run.
+        description: Which publisher a candidate promotion runs, only with promote_candidate_version. all and feedz are Feedz QA. nuget.org is nuget only, after the matching GitHub Release exists and Feedz already has the version. Leave as all for every other run.
         required: true
         type: choice
         options:
@@ -105,21 +110,18 @@ jobs:
           VERIFY_RELEASE_EVIDENCE_VERSION: ${{ inputs.verify_release_evidence_version }}
         run: python3 scripts/validate_packages_publication_selection.py
 
-  resolve_pin_checkout:
-    name: Resolve the pin checkout SHA
-    # nuget-org approval can wait for hours. github.sha is this run's commit and does not
-    # follow a moving refs/heads/main tip. Pin-driven jobs check out github.sha directly
-    # (not this job's output) so CodeQL does not treat the checkout as untrusted.
-    # This job still records that SHA and asserts the dispatch is on main.
+  require_main_dispatch:
+    name: Require a main dispatch
+    # Pin-driven jobs check out github.sha (this run's commit, not a moving main tip, and
+    # not a job-output SHA that CodeQL treats as untrusted). This job asserts the dispatch
+    # is on main before those jobs start.
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.promote_candidate_version != '' || inputs.verify_release_evidence_version != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-    outputs:
-      sha: ${{ github.sha }}
     steps:
-      - name: Record this run's commit
+      - name: Require a main dispatch
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'elsa-workflows/elsa-core'
@@ -529,7 +531,8 @@ jobs:
     # cancel a publish half-done. Move the two together.
     timeout-minutes: 30
     # Rejected by the selection check on this workflow. Older tags still carry a
-    # live dispatch publisher; nuget-org environment approval is the remaining control there.
+    # live dispatch publisher in that ref's YAML. nuget-org does not cover 3.10.x
+    # tag/release-branch publish_nuget jobs that have no environment.
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_nuget && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') }}
     environment: nuget-org
     permissions:
@@ -760,7 +763,7 @@ jobs:
   # does not create a tag. Guards live in scripts/verify_consolidated_candidate.py.
   validate_candidate_pin:
     name: Validate the candidate pin
-    needs: [validate_publication_selection, resolve_pin_checkout]
+    needs: [validate_publication_selection, require_main_dispatch]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_candidate_version != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -784,7 +787,7 @@ jobs:
 
   retrieve_candidate:
     name: Retrieve and verify the pinned candidate
-    needs: [validate_candidate_pin, resolve_pin_checkout]
+    needs: [validate_candidate_pin, require_main_dispatch]
     # No publisher secret or environment here; only the read-only token used to fetch the artifact.
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -833,9 +836,10 @@ jobs:
 
   require_published_release:
     name: Require a published GitHub Release and Feedz QA
-    # Token-free, no nuget-org environment. Fails closed before any nuget.org approval.
-    needs: [validate_candidate_pin, resolve_pin_checkout]
-    if: ${{ inputs.promote_target == 'all' || inputs.promote_target == 'nuget' }}
+    # No nuget-org environment. github.token is contents: read on this job and does not
+    # wait on nuget-org approval. Fails closed before any nuget.org login.
+    needs: [validate_candidate_pin, require_main_dispatch]
+    if: ${{ inputs.promote_target == 'nuget' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -861,11 +865,13 @@ jobs:
         with:
           python-version: '3.12'
       - name: Require a published stable GitHub Release, tag commit == pin source_sha, and Feedz
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify_consolidated_candidate.py require-published-release --version "$VERSION"
 
   publish_candidate_feedz:
     name: Publish the pinned candidate to Feedz
-    needs: [retrieve_candidate, resolve_pin_checkout]
+    needs: [retrieve_candidate, require_main_dispatch]
     # Keys on the target only, never on a version. Retrieval and every verification above it always run.
     if: ${{ inputs.promote_target == 'all' || inputs.promote_target == 'feedz' }}
     environment: feedz-publish
@@ -925,11 +931,10 @@ jobs:
 
   publish_candidate_nuget:
     name: Publish the pinned candidate to nuget.org
-    # On 'all', nuget.org waits for Feedz and runs only if Feedz succeeded. On 'nuget', Feedz is skipped
-    # and !cancelled() stops that skip from also skipping this job. require_published_release must
+    # nuget.org is promote_target nuget only. all is Feedz QA. require_published_release must
     # succeed before nuget-org: published stable GitHub Release, tag commit == pin source_sha, Feedz QA.
-    needs: [validate_candidate_pin, retrieve_candidate, publish_candidate_feedz, require_published_release, resolve_pin_checkout]
-    if: ${{ !cancelled() && needs.validate_candidate_pin.result == 'success' && needs.retrieve_candidate.result == 'success' && needs.require_published_release.result == 'success' && (inputs.promote_target == 'all' || inputs.promote_target == 'nuget') && (needs.publish_candidate_feedz.result == 'success' || (inputs.promote_target == 'nuget' && needs.publish_candidate_feedz.result == 'skipped')) }}
+    needs: [validate_candidate_pin, retrieve_candidate, require_published_release, require_main_dispatch]
+    if: ${{ inputs.promote_target == 'nuget' }}
     environment: nuget-org
     # One nuget promotion per version at a time; a second dispatch waits instead of racing.
     concurrency:
@@ -1000,8 +1005,8 @@ jobs:
   # Existing publish job names, environments and permissions are unchanged.
   select_release_evidence:
     name: Admit release evidence
-    needs: [validate_publication_selection, resolve_pin_checkout, publish_candidate_feedz, publish_candidate_nuget]
-    if: ${{ always() && !cancelled() && github.repository == 'elsa-workflows/elsa-core' && github.ref == 'refs/heads/main' && ((needs.publish_candidate_feedz.result == 'success' && needs.publish_candidate_nuget.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.verify_release_evidence_version != '' && needs.validate_publication_selection.result == 'success')) }}
+    needs: [validate_publication_selection, require_main_dispatch, publish_candidate_feedz, publish_candidate_nuget]
+    if: ${{ always() && !cancelled() && github.repository == 'elsa-workflows/elsa-core' && github.ref == 'refs/heads/main' && ((needs.publish_candidate_nuget.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.verify_release_evidence_version != '' && needs.validate_publication_selection.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1012,7 +1017,6 @@ jobs:
       version: ${{ steps.admit.outputs.version }}
       source: ${{ steps.admit.outputs.source }}
       release: ${{ steps.admit.outputs.release }}
-      sha: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
