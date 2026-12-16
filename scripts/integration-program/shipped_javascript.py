@@ -1,6 +1,7 @@
 """Identify npm components from the exact bundles and embedded resources in a packed NuGet archive."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -18,8 +19,26 @@ def sha(data):
 
 def inspected_resources(package_path):
     inspector = Path(__file__).resolve().parents[1] / "release-evidence/InspectResources.cs"
-    return json.loads(subprocess.check_output(["dotnet", "run", "--file", str(inspector), "--", str(package_path)],
-                                              cwd=inspector.parent))
+    package = Path(package_path)
+    with tempfile.TemporaryDirectory(prefix="elsa-inspect-resources-") as temporary:
+        output = Path(temporary) / "resources.json"
+        environment = dict(os.environ, DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1",
+                           DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
+        completed = subprocess.run(
+            ["dotnet", "run", "--file", str(inspector), "--", str(package), str(output)],
+            cwd=inspector.parent, capture_output=True, text=True, env=environment)
+        def snippet(data):
+            return (data or "")[:300]
+        prefix = f"InspectResources failed for {package.name}"
+        detail = f"stdout={snippet(completed.stdout)!r}; stderr={snippet(completed.stderr)!r}"
+        if completed.returncode != 0:
+            raise ValueError(f"{prefix}: exit {completed.returncode}; {detail}")
+        if not output.is_file() or output.stat().st_size == 0:
+            raise ValueError(f"{prefix}: missing or empty output file; {detail}")
+        try:
+            return json.loads(output.read_text())
+        except json.JSONDecodeError as error:
+            raise ValueError(f"{prefix}: invalid JSON; {detail}") from error
 
 
 def react_libraries(package_path, row, candidate, react_root):
@@ -31,8 +50,12 @@ def react_libraries(package_path, row, candidate, react_root):
     else:
         return {}
     records = {}
-    for line in (candidate / "react-vite-assets.jsonl").read_text().splitlines():
-        item = json.loads(line)
+    ledger = candidate / "react-vite-assets.jsonl"
+    for number, line in enumerate(ledger.read_text().splitlines(), start=1):
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Invalid Vite ledger line {number} in {ledger}") from error
         if item["file"].startswith(bundle + "/"):
             records[resource_prefix + item["file"][len(bundle) + 1:]] = item
     require(records, f"No emitted Vite evidence for {row['id']}")

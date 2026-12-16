@@ -40,6 +40,9 @@ public class WorkflowStateMapper
         target.DefinitionVersionId = source.DefinitionVersionId;
         target.Version = source.DefinitionVersion;
         target.ParentWorkflowInstanceId = source.ParentWorkflowInstanceId;
+        // Only carry a known owner tenant; a null keeps ambient stamping for legacy states.
+        if (source.TenantId != null)
+            target.TenantId = source.TenantId;
         target.Status = source.Status;
         target.SubStatus = source.SubStatus;
         target.IsExecuting = source.IsExecuting;
@@ -71,6 +74,7 @@ public class WorkflowStateMapper
         workflowState.DefinitionVersionId = source.DefinitionVersionId;
         workflowState.DefinitionVersion = source.Version;
         workflowState.ParentWorkflowInstanceId = source.ParentWorkflowInstanceId;
+        workflowState.TenantId = source.TenantId;
         workflowState.Status = source.Status;
         workflowState.SubStatus = source.SubStatus;
         workflowState.IsExecuting = source.IsExecuting;

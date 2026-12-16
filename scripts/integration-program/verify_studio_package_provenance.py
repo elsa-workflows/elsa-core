@@ -13,13 +13,13 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from run_slack_package_proof import require_sourcelink_tool
+from source_frameworks import source_frameworks
 
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_ID = "Elsa.Studio.Core"
 REPOSITORY_URL = "https://github.com/elsa-workflows/elsa-core"
 ICON_SHA256 = "82fd76d734d59efc6132af0b0b999146254fa5a296ea5d64f85597bb1cda524e"
-FRAMEWORKS = ("net8.0", "net9.0", "net10.0")
 
 
 def sha256(content: bytes) -> str:
@@ -57,6 +57,7 @@ def verify(package_dir: Path, version: str, commit: str, sourcelink_tool: Path |
         raise ValueError(f"Expected only the Studio Core proof pair; got {sorted(actual)}")
     nupkg = package_dir / f"{PACKAGE_ID}.{version}.nupkg"
     snupkg = package_dir / f"{PACKAGE_ID}.{version}.snupkg"
+    frameworks = source_frameworks(ROOT)
     icon = (ROOT / "icon.png").read_bytes()
     if sha256(icon) != ICON_SHA256:
         raise ValueError("Core root icon changed from the reviewed shared icon")
@@ -81,13 +82,13 @@ def verify(package_dir: Path, version: str, commit: str, sourcelink_tool: Path |
             raise ValueError("Studio nuspec identity, icon, or Core repository provenance changed")
         if names.intersection({"icon.png"}) != {"icon.png"} or archive.read("icon.png") != icon:
             raise ValueError("Studio package does not contain the reviewed shared icon bytes")
-        for framework in FRAMEWORKS:
+        for framework in frameworks:
             if f"lib/{framework}/{PACKAGE_ID}.dll" not in names:
                 raise ValueError(f"Studio package omits {framework} assembly")
 
     with ZipFile(snupkg) as archive:
         names = set(archive.namelist())
-        pdbs = {framework: f"lib/{framework}/{PACKAGE_ID}.pdb" for framework in FRAMEWORKS}
+        pdbs = {framework: f"lib/{framework}/{PACKAGE_ID}.pdb" for framework in frameworks}
         if any(path not in names for path in pdbs.values()):
             raise ValueError("Studio symbol package omits a target-framework PDB")
         if sourcelink_tool is not None:
@@ -111,7 +112,7 @@ def verify(package_dir: Path, version: str, commit: str, sourcelink_tool: Path |
         "version": version,
         "repository": REPOSITORY_URL,
         "commit": commit,
-        "frameworks": list(FRAMEWORKS),
+        "frameworks": list(frameworks),
         "iconSha256": ICON_SHA256,
         "nupkgSha256": sha256(nupkg.read_bytes()),
         "snupkgSha256": sha256(snupkg.read_bytes()),

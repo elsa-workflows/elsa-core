@@ -18,13 +18,13 @@ import xml.etree.ElementTree as ET
 
 from run_current_import_affected_tests import assert_clean_source, classify
 from run_execution_cycle_proof import digest, execute, test_summary, tracked_input
+from source_frameworks import source_frameworks
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = "scripts/integration-program/admission-proof-cases.json"
 FAMILIES = ("identity", "admission", "create", "permit", "consume", "entry", "pipeline",
             "binding", "control", "continue", "withdraw", "resolve", "terminal", "time",
             "capacity", "bootstrap", "host", "compat")
-FRAMEWORKS = ("net8.0", "net9.0", "net10.0")
 PROPERTIES = ("-m:1", "-p:UseProjectReferences=true", "-p:IsPackable=false",
               "-p:GeneratePackageOnBuild=false", "-p:CollectCoverage=false")
 TOKEN = re.compile(r"[a-z][a-z0-9-]{0,95}\Z")
@@ -331,13 +331,13 @@ def proof_environment(directory: Path, head: str):
             else: os.environ[key] = value
 
 
-def command_receipt(row: dict, *, test: bool = False) -> None:
+def command_receipt(row: dict, frameworks: tuple[str, ...], *, test: bool = False) -> None:
     expected = {"project", "framework", "exitCode", "durationSeconds", "logSha256",
                 "compilerDiagnostics", "status"}
     if test:
         expected |= {"filter", "counters", "cases", "trxSha256", "identities"}
     keys(row, expected)
-    require(valid_path(row["project"], ".csproj") and row["framework"] in FRAMEWORKS
+    require(valid_path(row["project"], ".csproj") and row["framework"] in frameworks
             and type(row["exitCode"]) is int and type(row["durationSeconds"]) in (int, float)
             and 0 <= row["durationSeconds"] <= 3600 and matches(HEX, row["logSha256"])
             and row["status"] in ("passed", "failed", "incomplete"), "invalid_command_receipt")
@@ -367,7 +367,7 @@ def command_receipt(row: dict, *, test: bool = False) -> None:
         require((row["exitCode"] == 0) == (row["status"] == "passed"), "false_build_status")
 
 
-def validate_receipt(data: dict, manifest: dict, expected_head: str) -> None:
+def validate_receipt(data: dict, manifest: dict, expected_head: str, frameworks: tuple[str, ...]) -> None:
     keys(data, {"schemaVersion", "sourceRevision", "sourceTree", "runIdentity", "inputSha256",
                "caseManifestSha256", "compiledAssemblySha256", "publicationPerformed", "liveProviderCalls",
                "verificationComplete", "postSourceVerified", "failureCategory", "testBuilds", "tests",
@@ -399,7 +399,7 @@ def validate_receipt(data: dict, manifest: dict, expected_head: str) -> None:
     for name in ("testBuilds", "tests", "builds"):
         identities = []
         for row in data[name]:
-            command_receipt(row, test=name == "tests")
+            command_receipt(row, frameworks, test=name == "tests")
             require(row["project"] in (manifest["buildProjects"] if name == "builds" else projects),
                     "unexpected_command_project")
             if name != "builds":
@@ -462,14 +462,15 @@ def validate_receipt(data: dict, manifest: dict, expected_head: str) -> None:
                 "false_complete")
         for name, expected in (("testBuilds", {(p, "net10.0") for p in projects}),
                                ("tests", {(p, "net10.0") for p in projects}),
-                               ("builds", {(p, f) for p in manifest["buildProjects"] for f in FRAMEWORKS})):
+                               ("builds", {(p, f) for p in manifest["buildProjects"] for f in frameworks})):
             require({(r["project"], r["framework"]) for r in data[name]} == expected
                     and all(r["status"] == "passed" for r in data[name]), "missing_complete_command")
         require(cleanup_projects == {c["project"] for c in manifest["cases"] if c["topology"] != "in-process"},
                 "missing_complete_cleanup")
 
 
-def validate_retained(output: Path, manifest: dict, expected_head: str, root: Path | None = None) -> None:
+def validate_retained(output: Path, manifest: dict, expected_head: str, frameworks: tuple[str, ...],
+                      root: Path | None = None) -> None:
     require(output.is_dir() and not output.is_symlink() and {p.name for p in output.iterdir()} == {"receipt.json"},
             "retained_layout")
     regular(output / "receipt.json")
@@ -479,7 +480,7 @@ def validate_retained(output: Path, manifest: dict, expected_head: str, root: Pa
             b"synthetic-refresh-token", b"access-never-log-8a6f", b"refresh-never-log-1f92",
             b"password=", b"bearer ")), "private_marker")
     receipt = read_json(output / "receipt.json", 16 * 1024 * 1024)
-    validate_receipt(receipt, manifest, expected_head)
+    validate_receipt(receipt, manifest, expected_head, frameworks)
     if root is not None:
         require(receipt["inputSha256"] == source_hashes(root), "retained_source_changed")
         tree = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD^{tree}"], text=True).strip()
@@ -496,6 +497,7 @@ def run(root: Path, output: Path, head: str) -> dict:
     hashes = source_hashes(root)
     require(MANIFEST in hashes, "untracked_manifest")
     manifest = read_json(tracked_input(root, MANIFEST))
+    frameworks = source_frameworks(root)
     run_identity = {"repository": os.environ.get("GITHUB_REPOSITORY"),
                     "runId": int(os.environ.get("GITHUB_RUN_ID", "0")),
                     "attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "0")),
@@ -511,7 +513,7 @@ def run(root: Path, output: Path, head: str) -> dict:
     def save():
         path = retained / "receipt.json"
         path.write_text(json.dumps(receipt, indent=2) + "\n"); path.chmod(0o600)
-        validate_retained(retained, manifest, head)
+        validate_retained(retained, manifest, head, frameworks)
     save()
     try:
         validate_manifest(manifest)
@@ -556,7 +558,7 @@ def run(root: Path, output: Path, head: str) -> dict:
                 for c in manifest["cases"] if c["caseId"] not in {r["caseId"] for r in observations}]
             save()
         receipt["cases"] = observations; save()
-        for framework in FRAMEWORKS:
+        for framework in frameworks:
             for project in manifest["buildProjects"]:
                 require(project in hashes, "untracked_build_project")
                 result = {"project": project, "framework": framework}
@@ -587,7 +589,7 @@ if __name__ == "__main__":
         if args.validate_retained:
             assert_clean_source(args.root.resolve(), args.expected_head)
             validate_retained(args.output, read_json(tracked_input(args.root.resolve(), MANIFEST)),
-                              args.expected_head, args.root.resolve())
+                              args.expected_head, source_frameworks(args.root.resolve()), args.root.resolve())
         else:
             result = run(args.root, args.output, args.expected_head)
             raise SystemExit(0 if result["verificationComplete"] else 1)

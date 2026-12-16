@@ -202,7 +202,6 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: |
-            8.0.x
             9.0.x
             10.0.x
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -290,18 +289,22 @@ jobs:
           - name: elsa-server
             dockerfile: docker/ElsaServer.Dockerfile
             image: elsa-server-smoke
+            version_dll: Elsa.Workflows.Core.dll
             skip_otel: '0'
           - name: elsa-server-and-studio
             dockerfile: docker/ElsaServerAndStudio.Dockerfile
             image: elsa-server-and-studio-smoke
+            version_dll: Elsa.Workflows.Core.dll
             skip_otel: '0'
           - name: elsa-studio
             dockerfile: docker/ElsaStudio.Dockerfile
             image: elsa-studio-smoke
+            version_dll: Elsa.Studio.Core.dll
             skip_otel: '0'
           - name: elsa-server-datadog
             dockerfile: docker/ElsaServer-Datadog.Dockerfile
             image: elsa-server-datadog-smoke
+            version_dll: Elsa.Workflows.Core.dll
             skip_otel: '1'
     steps:
       - name: Checkout
@@ -319,7 +322,92 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build ${{ matrix.name }} image
-        run: docker build -f ${{ matrix.dockerfile }} -t ${{ matrix.image }} .
+        run: docker build --build-arg VERSION=3.99.0-smoke.1 -f ${{ matrix.dockerfile }} -t ${{ matrix.image }} .
+
+      - name: Require the build-arg version in the image assemblies
+        run: |
+          set -euo pipefail
+          cid="$(docker create "${{ matrix.image }}")"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/app/${{ matrix.version_dll }}" /tmp/version-check.dll
+          # AssemblyInformationalVersion is stored as UTF-8 in the assembly metadata.
+          grep -aq '3\.99\.0-smoke\.1' /tmp/version-check.dll
+
+      - name: Require the combined image command to be the Server+Studio host
+        if: matrix.name == 'elsa-server-and-studio'
+        run: |
+          set -euo pipefail
+          cmd="$(docker inspect -f '{{json .Config.Cmd}}' "${{ matrix.image }}")"
+          echo "$cmd"
+          test "$cmd" = '["dotnet","Elsa.ServerAndStudio.Web.dll"]'
+
+      - name: Require the combined image to serve Studio assets and the Server API
+        if: matrix.name == 'elsa-server-and-studio'
+        run: |
+          set -euo pipefail
+          cid="$(docker run -d --rm \
+            -e ASPNETCORE_ENVIRONMENT=Development \
+            -e HTTP_PORTS=8080 \
+            -e HTTP__BASEURL=http://127.0.0.1:8080 \
+            -e Backend__Url=http://127.0.0.1:8080/elsa/api \
+            -p 18080:8080 \
+            "${{ matrix.image }}")"
+          trap 'status=$?; if [ "$status" -ne 0 ]; then docker logs "$cid" || true; fi; docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          ok=0
+          for _ in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:18080/health/live" >/dev/null; then
+              ok=1
+              break
+            fi
+            sleep 2
+          done
+          test "$ok" = 1
+          curl -fsS "http://127.0.0.1:18080/health/ready" >/dev/null
+          curl -fsS "http://127.0.0.1:18080/_content/Elsa.Studio.Workflows.Designer/designer.css" -o /tmp/combined-designer.css
+          test -s /tmp/combined-designer.css
+          curl -fsS "http://127.0.0.1:18080/login" -o /tmp/combined-login.html
+          grep -F -q '_content/Elsa.Studio.Workflows.Designer/designer.css' /tmp/combined-login.html
+          grep -F -q '_framework/blazor.server.js' /tmp/combined-login.html
+          curl -fsS "http://127.0.0.1:18080/workflows/definitions" -o /tmp/combined-workflows.html
+          grep -F -q '_content/Elsa.Studio.Workflows.Designer/designer.css' /tmp/combined-workflows.html
+          curl -fsS "http://127.0.0.1:18080/" -o /tmp/combined-root.html
+          if grep -qx 'Healthy' /tmp/combined-root.html; then
+            echo 'GET / must not be the health-check body.' >&2
+            exit 1
+          fi
+          grep -F -q '_content/Elsa.Studio.Workflows.Designer/designer.css' /tmp/combined-root.html
+          if ! grep -F -q 'href="Elsa.ServerAndStudio.Web.styles.css"' /tmp/combined-root.html; then
+            echo 'GET / must link the host CSS isolation bundle Elsa.ServerAndStudio.Web.styles.css.' >&2
+            exit 1
+          fi
+          # A missing bundle falls through to the Studio host page (HTML, 200), so check the status, content type and body.
+          styles_status="$(curl -sS -o /tmp/combined-styles.css -w '%{http_code} %{content_type}' "http://127.0.0.1:18080/Elsa.ServerAndStudio.Web.styles.css")"
+          case "$styles_status" in
+            "200 text/css"*) ;;
+            *)
+              echo "GET /Elsa.ServerAndStudio.Web.styles.css must return 200 with a text/css content type, got: $styles_status" >&2
+              exit 1
+              ;;
+          esac
+          if [ ! -s /tmp/combined-styles.css ]; then
+            echo 'GET /Elsa.ServerAndStudio.Web.styles.css returned an empty body.' >&2
+            exit 1
+          fi
+          echo 'The combined image links and serves Elsa.ServerAndStudio.Web.styles.css.'
+          login_ok=0
+          for _ in $(seq 1 30); do
+            if curl -fsS -X POST "http://127.0.0.1:18080/elsa/api/identity/login" \
+              -H 'Content-Type: application/json' \
+              -d '{"username":"admin","password":"password"}' \
+              -o /tmp/combined-login.json; then
+              if python3 -c 'import json,sys; data=json.load(open("/tmp/combined-login.json")); assert data.get("isAuthenticated") is True and data.get("accessToken")'; then
+                login_ok=1
+                break
+              fi
+            fi
+            sleep 2
+          done
+          test "$login_ok" = 1
 
       - name: Require the Studio image command to be the Studio host
         if: matrix.name == 'elsa-studio'
@@ -577,10 +665,14 @@ jobs:
           import json
           from pathlib import Path
           import subprocess
+          import sys
+
+          sys.path.insert(0, 'scripts/integration-program')
+          from source_frameworks import source_frameworks
 
           project = Path('extensions/src/Elsa.Testing.Extensions/Elsa.Testing.Extensions.csproj')
           package = 'Microsoft.AspNetCore.Mvc.Testing'
-          for framework in ('net8.0', 'net9.0', 'net10.0'):
+          for framework in source_frameworks(Path('.')):
               subprocess.run([
                   'dotnet', 'build', str(project), '--configuration', 'Release',
                   '--framework', framework, '--nologo', '-m:1',
@@ -694,6 +786,52 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # Fresh-checkout restore of projects that only restore inside their own proof scripts (#9472)
+  fresh-checkout-restore:
+    needs: changes
+    if: ${{ fromJSON(needs.changes.outputs.suites)['integration-tools'] }}
+    name: Fixture and sample projects restore on a fresh checkout
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install pinned pnpm
+        run: npm install --global pnpm@10.33.0
+
+      - name: Restore the admission fixture without CandidateVersion
+        run: dotnet restore scripts/integration-program/admission-package-consumer/AdmissionPackageConsumer.csproj
+
+      - name: Build the admission fixture without CandidateVersion and expect the guard to fail
+        run: |
+          log="$RUNNER_TEMP/admission-build.log"
+          if dotnet build scripts/integration-program/admission-package-consumer/AdmissionPackageConsumer.csproj --no-restore > "$log" 2>&1; then
+            cat "$log"
+            echo "::error::The admission fixture built without CandidateVersion."
+            exit 1
+          fi
+          cat "$log"
+          grep -F "CandidateVersion is required" "$log"
+
+      - name: Restore the ReactStudio.Modularity projects before the local feed is packed
+        run: |
+          dotnet restore studio/samples/ReactStudio.Modularity/Host/Host.csproj
+          dotnet restore studio/samples/ReactStudio.Modularity/Labels/Elsa.ReactStudio.Spike.Labels.csproj
+          dotnet restore studio/samples/ReactStudio.Modularity/ThirdParty/Example.ReactStudio.Spike.Weather.csproj
+
+      - name: Run the ReactStudio.Modularity proof
+        env:
+          # verify.sh launches /usr/bin/chromium by default; the runner image ships Google Chrome instead.
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: bash studio/samples/ReactStudio.Modularity/verify.sh
+
   # Current imported-source test impact
   select-tests:
     needs: changes
@@ -713,7 +851,6 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: |
-            8.0.x
             9.0.x
             10.0.x
       - name: Test selection policy
@@ -753,7 +890,6 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: |
-            8.0.x
             9.0.x
             10.0.x
       - name: Test affected-test runner policy
@@ -1365,6 +1501,9 @@ jobs:
           import xml.etree.ElementTree as ET
           from zipfile import ZipFile
 
+          sys.path.insert(0, "scripts/integration-program")
+          from source_frameworks import source_frameworks
+
           directory, version, elsa_version, slacknet_version, source_sha = (
               Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
           )
@@ -1372,7 +1511,7 @@ jobs:
           actual = sorted(path.name for path in directory.iterdir() if path.is_file())
           if actual != [f"{expected}.nupkg", f"{expected}.snupkg"]:
               raise SystemExit(f"Expected only Elsa.Slack artifacts, got {actual}")
-          frameworks = ("net8.0", "net9.0", "net10.0")
+          frameworks = source_frameworks(Path("."))
           with ZipFile(directory / f"{expected}.nupkg") as package:
               names = [name for name in package.namelist() if name.endswith(".nuspec")]
               if len(names) != 1:
@@ -2046,7 +2185,7 @@ jobs:
       fail-fast: false
       matrix:
         baseline: ['3.8.4', '3.9.0']
-        framework: ['net8.0', 'net9.0', 'net10.0']
+        framework: ['net9.0', 'net10.0']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -2091,6 +2230,7 @@ jobs:
       - mongo-atomic-proof
       - retained-testing-helper
       - import-rehearsal-tests
+      - fresh-checkout-restore
       - select-tests
       - run-affected-tests
       - selector-and-plan

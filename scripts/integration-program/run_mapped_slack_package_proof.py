@@ -27,6 +27,7 @@ from xml.etree import ElementTree
 
 import run_slack_package_proof as shared
 from product_layout import current_path, map_path
+from source_frameworks import props_frameworks
 import verify_import_source_tip_refresh as source_tip_refresh
 import verify_import_source_tip_refresh_r2 as source_tip_refresh_r2
 import verify_import_source_tip_refresh_r5 as source_tip_refresh_r5
@@ -63,6 +64,8 @@ PACKAGE_VERSION = RELEASE_UNIT["versioning"]["local_proof_version"]
 REQUIRED_PROOF_DEPENDENCIES = require_tested_artifact_dependencies(RELEASE_UNIT, ("Elsa", "SlackNet"))
 ELSA_VERSION = REQUIRED_PROOF_DEPENDENCIES["Elsa"]
 SLACK_NET_VERSION = REQUIRED_PROOF_DEPENDENCIES["SlackNet"]
+# Historical pin: elsa-slack's mapped elsa-core source is 8e893e02 (net8.0;net9.0;net10.0).
+# This list must not be tidied to main's frameworks.
 TFMS = tuple(RELEASE_UNIT["target_frameworks"])
 REPOSITORY_URL = "https://github.com/elsa-workflows/elsa-extensions"
 IMPORTED_REPOSITORY_URL = "https://github.com/elsa-workflows/elsa-core"
@@ -276,6 +279,27 @@ def require_pinned_source(root: Path, expected_sha: str, name: str) -> None:
     status = git_value(root, "status", "--porcelain", "--untracked-files=all")
     if actual != expected_sha or status:
         raise RuntimeError(f"{name} source must be clean at {expected_sha}: head={actual}, status={status!r}")
+
+
+# Historical product props in the prepared 8e893e02 rehearsal. current_path maps them
+# to core/src, extensions/src and studio/src when the root is a current monorepo.
+_HISTORICAL_PRODUCT_PROPS = (
+    "src/Directory.Build.props",
+    "src/extensions/Directory.Build.props",
+    "src/studio/Directory.Build.props",
+)
+
+
+def require_historical_tfms(rehearsal: Path) -> None:
+    found = {
+        relative: props_frameworks(current_path(rehearsal, relative))
+        for relative in _HISTORICAL_PRODUCT_PROPS
+    }
+    if len(set(found.values())) != 1:
+        raise ValueError(f"Product Directory.Build.props disagree on TargetFrameworks: {found}")
+    actual = next(iter(found.values()))
+    if TFMS != actual:
+        raise ValueError(f"historical pin, must not track main: TFMS {TFMS} != mapped source {actual}")
 
 
 def compare_mapped_source(rehearsal: Path, extensions: Path) -> list[dict[str, str]]:
@@ -974,12 +998,13 @@ def source_link_test_label(url_count: int, embedded_count: int) -> str:
 
 
 def verify_imported_source_link(
-    output: Path, head: str, source_link_assembly: Path, dotnet: Path, env: dict[str, str], *, require_url_fetch: bool
+    output: Path, head: str, source_link_assembly: Path, dotnet: Path, env: dict[str, str], *,
+    frameworks: tuple[str, ...] | list[str], require_url_fetch: bool
 ) -> list[dict]:
     """SourceLink 3.1.1 `test` skips embedded documents yet still reports a pass, so count URL-fetched documents."""
     expected_url = f"https://raw.githubusercontent.com/elsa-workflows/elsa-core/{head}/*"
     results = []
-    for framework in TFMS:
+    for framework in frameworks:
         pdb = output / "pdb" / f"Elsa.Slack.{framework}.pdb"
         json_log = output / "logs" / f"imported-sourcelink-{framework}-json.log"
         run([str(dotnet), str(source_link_assembly), "print-json", str(pdb)], cwd=output, env=env, log=json_log)
@@ -1059,6 +1084,10 @@ def main() -> int:
         source_link_assembly = None
         source_link_version = None
         source_link_payload_sha256 = None
+
+    # Manifest pin: rehearsal is the mapped 8e893e02 source. TFMS must match it and must not track main.
+    if source_commits == SOURCE_COMMITS:
+        require_historical_tfms(rehearsal)
 
     output_argument = args.output_dir.expanduser().absolute()
     reject_symlink_ancestors(output_argument)
@@ -1147,7 +1176,8 @@ def main() -> int:
     embedded_sources = verify_embedded_sources(output, snupkgs[0], extensions, env, pack_config, dotnet)
     # The mapped pack embeds all sources (verified byte-for-byte above), so SourceLink only checks URL mapping here.
     source_link = verify_imported_source_link(
-        output, imported_head, source_link_assembly, dotnet, env, require_url_fetch=False
+        output, imported_head, source_link_assembly, dotnet, env,
+        frameworks=TFMS, require_url_fetch=False
     ) if imported_head and source_link_assembly else []
 
     # Recheck the source and preparation receipt after all builds. Ignored bin/obj

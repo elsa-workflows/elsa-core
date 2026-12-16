@@ -206,6 +206,14 @@ public partial class WorkflowInstanceDesigner : IAsyncDisposable
 
     private async Task UpdateObserverAsync()
     {
+#if NET9_0_OR_GREATER
+        // A static (prerender) render waits until no lifecycle task is pending. The elapsed timer re-renders every
+        // second, and when a re-render's async child work is still running at the next tick that point never comes:
+        // the prerender request hangs until the host times it out. The interactive render starts both again.
+        if (!RendererInfo.IsInteractive)
+            return;
+#endif
+
         if (WorkflowInstance?.Status == WorkflowStatus.Running)
         {
             await CreateObserverAsync();

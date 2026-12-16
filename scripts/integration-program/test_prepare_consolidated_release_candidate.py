@@ -16,6 +16,7 @@ import zipfile
 
 import prepare_consolidated_release_candidate as candidate
 import prove_consolidated_packages as packages
+from test_source_frameworks import write_product_props
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = "a" * 40
@@ -80,7 +81,12 @@ def _dropins_csproj(*, net8_pkcs="9.0.21", net8_asn1="9.0.21"):
     return "<Project>\n<ItemGroup>\n" + "\n".join(references) + "\n</ItemGroup>\n</Project>\n"
 
 
-def write_pinned_tree(root: Path, *, postfix=True, dropins=True, mutate=None):
+def _dropins_csproj_without_overrides():
+    return "<Project>\n<ItemGroup>\n    <PackageReference Include=\"System.Formats.Asn1\" />\n</ItemGroup>\n</Project>\n"
+
+
+def write_pinned_tree(root: Path, *, postfix=True, dropins=True, mutate=None, tfms="net8.0;net9.0;net10.0"):
+    write_product_props(root, tfms)
     (root / "extensions/src/dropins/Elsa.DropIns").mkdir(parents=True, exist_ok=True)
     (root / "studio/src").mkdir(parents=True, exist_ok=True)
     if postfix:
@@ -262,11 +268,17 @@ class CandidateContractsTests(unittest.TestCase):
         self.assertRegex(workflow, r"(?m)^env:\n(?:  #[^\n]*\n)*  PYTHONDONTWRITEBYTECODE: '1'\n")
         with tempfile.TemporaryDirectory() as temporary:
             checkout = Path(temporary)
+            # Mirror the tooling checkout layout: the proof imports scripts/ci/select_pr_suites.py.
+            scripts = checkout / "scripts/integration-program"
+            scripts.mkdir(parents=True)
+            (checkout / "scripts/ci").mkdir()
             for name in ("prepare_consolidated_release_candidate.py", "prove_consolidated_packages.py",
-                         "prove_consolidated_package_consumers.py", "product_layout.py", "product-layout.json"):
-                shutil.copy2(ROOT / "scripts/integration-program" / name, checkout / name)
-            def execute(command, **kwargs):
-                return subprocess.run(command, cwd=checkout, check=True, capture_output=True, text=True, **kwargs)
+                         "prove_consolidated_package_consumers.py", "source_frameworks.py", "product_layout.py",
+                         "product-layout.json"):
+                shutil.copy2(ROOT / "scripts/integration-program" / name, scripts / name)
+            shutil.copy2(ROOT / "scripts/ci/select_pr_suites.py", checkout / "scripts/ci/select_pr_suites.py")
+            def execute(command, cwd=checkout, **kwargs):
+                return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True, **kwargs)
             execute(["git", "init", "--quiet"])
             execute(["git", "add", "."])
             execute(["git", "-c", "user.name=Candidate contract", "-c", "user.email=candidate@example.invalid",
@@ -275,7 +287,7 @@ class CandidateContractsTests(unittest.TestCase):
             execute([sys.executable, "-c", "from pathlib import Path; import prepare_consolidated_release_candidate; "
                      "import prove_consolidated_package_consumers; import prove_consolidated_packages; "
                      "prove_consolidated_packages.clean_head(Path.cwd())"],
-                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                    cwd=scripts, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
             self.assertEqual("", execute(["git", "status", "--porcelain"]).stdout)
             self.assertFalse(list(checkout.rglob("__pycache__")))
 
@@ -289,8 +301,13 @@ class CandidateContractsTests(unittest.TestCase):
         self.assertEqual("3.10.1.0", packages.assembly_identity("3.10.1"))
         packages.validate_mode("3.10.2", "candidate")
         self.assertEqual("3.10.2.0", packages.assembly_identity("3.10.2"))
-        for mode, versions in (("candidate", ("3.10.0-proof.1.1", "3.10.0-rc1", "3.10.01", "3.11.01", "3.11.0-preview.1", "3.9.0", "1.0.1")),
-                               ("proof", ("3.10.0", "3.10.1", "3.10.2", "3.10.0-proof.0.1", "3.10.0-proof.1.0"))):
+        for version, assembly in (("3.12.0", "3.12.0.0"), ("3.12.7", "3.12.7.0"), ("3.12.0-preview.1", "3.12.0.0")):
+            with self.subTest(version=version):
+                packages.validate_mode(version, "candidate")
+                self.assertEqual(assembly, packages.assembly_identity(version))
+        for mode, versions in (("candidate", ("3.10.0-proof.1.1", "3.10.0-rc1", "3.10.01", "3.11.01", "3.11.0-preview.1", "3.9.0", "1.0.1",
+                                              "3.12.01", "3.12.0-rc1", "3.12.0-preview", "3.12.0-preview.0", "3.12.0-preview.01", "3.13.0")),
+                               ("proof", ("3.10.0", "3.10.1", "3.10.2", "3.12.0", "3.10.0-proof.0.1", "3.10.0-proof.1.0"))):
             for version in versions:
                 with self.subTest(mode=mode, version=version), self.assertRaises(ValueError):
                     packages.validate_mode(version, mode)
@@ -315,7 +332,15 @@ class CandidateContractsTests(unittest.TestCase):
         self.assertEqual("Restore;PrepareForBuild;Pack;GenerateNuspec", target.get("BeforeTargets"))
         errors = [node.get("Condition") for node in target.findall("Error")]
         self.assertIn("'$(ConsolidatedPackageProof)' == 'true'", errors)
-        self.assertIn("'$(Version)' != '$(PackageVersion)' or '$(Configuration)' != 'Release' or !$([System.Text.RegularExpressions.Regex]::IsMatch('$(Version)', '^(3\\.10\\.(0|[1-9][0-9]*)|3\\.11\\.(0|[1-9][0-9]*))$'))", errors)
+        condition = next(item for item in errors if "IsMatch" in item)
+        pattern = re.search(r"IsMatch\('\$\(Version\)', '([^']+)'\)", condition).group(1)
+        for version in ("3.10.0", "3.10.3", "3.11.0", "3.11.2", "3.12.0", "3.12.4", "3.12.0-preview.1", "3.12.3-preview.12"):
+            with self.subTest(accepted=version):
+                self.assertTrue(re.fullmatch(pattern, version))
+        for version in ("3.10.0-preview.1", "3.11.0-preview.1", "3.10.01", "3.12.01", "3.12.0-rc1", "3.12.0-preview.0", "3.13.0", "3.9.0"):
+            with self.subTest(rejected=version):
+                self.assertIsNone(re.fullmatch(pattern, version))
+        self.assertIn("'$(Version)' != '$(PackageVersion)' or '$(Configuration)' != 'Release'", condition)
         build = (ROOT / "build/Build.cs").read_text()
         for start, end in (("RestoreSettings", "CompileSettings"), ("CompileSettings", "PackSettings"), ("PackSettings", "TestProjects")):
             section = build.split(start, 1)[1].split(end, 1)[0]
@@ -448,6 +473,33 @@ class CandidateContractsTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, pattern):
                         candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
 
+    def test_expected_frameworks_come_from_the_packed_source(self):
+        net9_10 = _dropins_csproj_without_overrides()
+        with tempfile.TemporaryDirectory() as temporary:
+            # A source that still ships net8 keeps every net8 requirement.
+            root = Path(temporary) / "net8"
+            write_pinned_tree(root, mutate=lambda files: files.__setitem__(candidate.DROPINS_PROJECT, net9_10))
+            with self.assertRaisesRegex(ValueError, "VersionOverride"):
+                candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
+            # A source without net8 owes no net8 pin or DropIns override, but still owes the net9 and net10 floors.
+            root = Path(temporary) / "net9-10"
+            write_pinned_tree(root, tfms="net9.0;net10.0", mutate=lambda files: files.__setitem__(candidate.DROPINS_PROJECT, net9_10))
+            candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
+            root = Path(temporary) / "net9-10-unpatched"
+            write_pinned_tree(root, tfms="net9.0;net10.0", mutate=lambda files: files.update(
+                {"Directory.Packages.props": files["Directory.Packages.props"].replace(
+                    _package_version("System.Security.Cryptography.Pkcs", "9.0.21", _tfm_eq("net9.0")),
+                    _package_version("System.Security.Cryptography.Pkcs", "9.0.1", _tfm_eq("net9.0")))}))
+            with self.assertRaisesRegex(ValueError, "9.0.21"):
+                candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
+
+    def test_a_source_framework_without_a_reviewed_floor_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_pinned_tree(root, tfms="net9.0;net10.0;net11.0")
+            with self.assertRaisesRegex(ValueError, "No reviewed pin floor.*net11.0"):
+                candidate.require_candidate_source(root, POSTFIX_SOURCE, "3.10.1")
+
     def test_check_source_and_nupkg_helpers_are_tested_functions(self):
         self.assertEqual(Path("/x"), candidate.parse_check_source_args(
             ["check-source", "--version", "3.10.2", "--source", "b" * 40, "--source-root", "/x"]).source_root)
@@ -488,6 +540,8 @@ class CandidateContractsTests(unittest.TestCase):
                         candidate.run_check_source(root, sha, version)
             self.assertEqual("release/3.10.0", candidate.release_line("3.10.2"))
             self.assertEqual("release/3.11.0", candidate.release_line("3.11.4"))
+            self.assertEqual("release/3.12.0", candidate.release_line("3.12.1"))
+            self.assertEqual("release/3.12.0", candidate.release_line("3.12.0-preview.2"))
             with self.assertRaises(ValueError):
                 candidate.release_line("3.10")
             subprocess.run(["git", "-C", str(root), "-c", "user.name=Candidate contract",

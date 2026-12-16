@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
 import uuid
@@ -85,7 +86,9 @@ def project_references(project: SolutionProject, by_path: dict[str, SolutionProj
         return []
     references = []
     for include in re.findall(r'<ProjectReference\s+Include="([^"$]+)"', file.read_text(encoding="utf-8-sig")):
-        target = os.path.normpath(os.path.join(os.path.dirname(project.path), include.replace("\\", "/")))
+        # Solution and project paths are posix-relative, so resolve references with posix semantics on every OS;
+        # os.path.normpath would rewrite separators on Windows and silently miss every ProjectReference.
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(project.path), include.replace("\\", "/")))
         if target in by_path:
             references.append(by_path[target])
     return references

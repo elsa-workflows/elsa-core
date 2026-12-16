@@ -25,7 +25,10 @@ internal class ResumeBulkDispatchWorkflowActivity(IBookmarkQueue bookmarkQueue, 
     private static readonly string ActivityTypeName = ActivityTypeNameHelper.GenerateTypeName<BulkDispatchWorkflows>();
 
     public Task HandleAsync(WorkflowExecuted notification, CancellationToken cancellationToken) =>
-        ResumeParentAsync(notification.WorkflowState, null, cancellationToken);
+        // The stimulus hash is the parent instance id only, so every waiting bulk activity of that parent shares it.
+        // Name the activity the child was waiting on when it recorded one. A child dispatched before that id was stored
+        // resumes by the hash alone, which is what a parent suspended at upgrade is still bookmarked with.
+        ResumeParentAsync(notification.WorkflowState, WaitingActivityInstanceId(notification.WorkflowState), cancellationToken);
 
     public Task HandleAsync(WorkflowCancelled notification, CancellationToken cancellationToken) =>
         // Cancelling a workflow that had already finished or faulted leaves its sub-status as it was, and its completion
@@ -33,8 +36,7 @@ internal class ResumeBulkDispatchWorkflowActivity(IBookmarkQueue bookmarkQueue, 
         // stimulus, so the resume targets the activity instance the child names: cancelling one bulk activity cancels its
         // children, and those must not count toward a sibling bulk activity, nor may a child that no bulk activity dispatched.
         notification.WorkflowState is { SubStatus: WorkflowSubStatus.Cancelled } workflowState
-        && workflowState.Properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingActivityInstanceId, out var waitingActivityInstanceId)
-        && !string.IsNullOrWhiteSpace(waitingActivityInstanceId)
+        && WaitingActivityInstanceId(workflowState) is { } waitingActivityInstanceId
             ? ResumeParentAsync(workflowState, waitingActivityInstanceId, cancellationToken)
             : Task.CompletedTask;
 
@@ -95,7 +97,19 @@ internal class ResumeBulkDispatchWorkflowActivity(IBookmarkQueue bookmarkQueue, 
         await stimulusSender.SendAsync(notification.StimulusHash, new()
         {
             WorkflowInstanceId = notification.ParentWorkflowInstanceId,
+            // Same shared hash as child completion. Name the waiting activity when the dispatch recorded one, and
+            // leave it unset when it did not, so a denial queued before the upgrade still resumes by hash.
+            ActivityInstanceId = string.IsNullOrWhiteSpace(notification.ActivityInstanceId) ? null : notification.ActivityInstanceId,
             Input = input
         }, cancellationToken);
     }
+
+    /// <summary>
+    /// The activity instance this child says it is waiting on. Blank counts as absent, so the resume stays hash-only.
+    /// </summary>
+    private static string? WaitingActivityInstanceId(WorkflowState workflowState) =>
+        workflowState.Properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingActivityInstanceId, out var waitingActivityInstanceId)
+        && !string.IsNullOrWhiteSpace(waitingActivityInstanceId)
+            ? waitingActivityInstanceId
+            : null;
 }

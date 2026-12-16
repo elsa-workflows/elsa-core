@@ -72,10 +72,14 @@ public static class OracleProvidersExtensions
         var management = new Management();
         var runtime = new Runtime();
 
-        options.ConfigureModel<ManagementElsaDbContext>(modelBuilder => modelBuilder
-            .ApplyConfiguration<WorkflowDefinition>(management)
-            .ApplyConfiguration<WorkflowInstance>(management)
-            .ApplyConfiguration<WorkflowDefinitionRegistryGeneration>(management));
+        options.ConfigureModel<ManagementElsaDbContext>(modelBuilder =>
+        {
+            modelBuilder
+                .ApplyConfiguration<WorkflowDefinition>(management)
+                .ApplyConfiguration<WorkflowInstance>(management)
+                .ApplyConfiguration<WorkflowDefinitionRegistryGeneration>(management);
+            Management.MapJsonTextEquals(modelBuilder);
+        });
 
         options.ConfigureModel<RuntimeElsaDbContext>(modelBuilder => modelBuilder
             .ApplyConfiguration<StoredTrigger>(runtime)

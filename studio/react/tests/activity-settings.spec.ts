@@ -1,4 +1,16 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+async function chooseOption(page: Page, name: string | RegExp) {
+  const option = page.getByRole("option", typeof name === "string" ? { name, exact: true } : { name });
+  await expect(option).toBeVisible();
+  await option.click();
+}
+
+async function openChoice(page: Page, control: Locator, name: string | RegExp) {
+  await expect(control).toBeEnabled();
+  await control.click();
+  await chooseOption(page, name);
+}
 
 const descriptor = { typeName: "Example.Reusable", name: "Reusable", displayName: "Reusable task", version: 1, category: "Tests", kind: "Task",
   inputs: [{ name: "Message", typeName: "String" }], outputs: [{ name: "Result", typeName: "String" }], ports: [], customProperties: { RootType: "WorkflowDefinitionActivity", Resilient: true } };
@@ -60,27 +72,21 @@ test(catalogFailure ? "catalog failures preserve local clear and expression acti
   if (catalogFailure) {
     await page.getByRole("tab", { name: "Commit strategy", exact: true }).click();
     await expect(page.getByRole("alert").filter({ hasText: "Could not load commit strategies" })).toBeVisible();
-    await page.getByRole("combobox", { name: "Commit strategy", exact: true }).click();
-    await page.getByRole("option", { name: "Inherit", exact: true }).click();
+    await openChoice(page, page.getByRole("combobox", { name: "Commit strategy", exact: true }), "Inherit");
     await expect(saved).not.toContainText('"commitStrategyName"');
     await page.getByRole("tab", { name: "Log", exact: true }).click();
     await expect(page.getByRole("alert").filter({ hasText: "Could not load log persistence strategies" })).toBeVisible();
-    await page.getByLabel("Input: Message mode").click();
-    await page.getByRole("option", { name: "Expression", exact: true }).click();
-    await page.getByLabel("Input: Message expression value").click();
-    await page.getByRole("option", { name: "Include", exact: true }).click();
+    await openChoice(page, page.getByLabel("Input: Message mode"), "Expression");
+    await openChoice(page, page.getByLabel("Input: Message expression value"), "Include");
     await expect(saved).toContainText('"expression":{"type":"Literal","value":"Include"}');
-    await page.getByLabel("Input: Message mode").click();
-    await page.getByRole("option", { name: "Inherit", exact: true }).click();
+    await openChoice(page, page.getByLabel("Input: Message mode"), "Inherit");
     await expect(saved).toContainText('"message":null');
     await page.getByRole("tab", { name: "Resilience", exact: true }).click();
     await expect(page.getByRole("alert").filter({ hasText: "Could not load resilience strategies" })).toBeVisible();
-    await page.getByLabel("Resilience mode").click();
-    await page.getByRole("option", { name: "Expression", exact: true }).click();
+    await openChoice(page, page.getByLabel("Resilience mode"), "Expression");
     await page.getByLabel("Resilience expression value").fill("fallback-policy");
     await expect(saved).toContainText('"expression":{"type":"Literal","value":"fallback-policy"}');
-    await page.getByLabel("Resilience mode").click();
-    await page.getByRole("option", { name: "Default", exact: true }).click();
+    await openChoice(page, page.getByLabel("Resilience mode"), "Default");
     await expect(saved).not.toContainText('"resilienceStrategy"');
     await page.getByRole("button", { name: "Toggle read only", exact: true }).click();
     await expect(page.getByLabel("Resilience mode")).toBeDisabled();
@@ -88,34 +94,26 @@ test(catalogFailure ? "catalog failures preserve local clear and expression acti
     return;
   }
   await page.getByRole("tab", { name: "Commit strategy", exact: true }).click();
-  await page.getByRole("combobox", { name: "Commit strategy", exact: true }).click();
-  await page.getByRole("option", { name: "Always commit", exact: true }).click();
+  await openChoice(page, page.getByRole("combobox", { name: "Commit strategy", exact: true }), "Always commit");
   await expect(saved).toContainText('"commitStrategyName":"Always"');
   await page.getByRole("tab", { name: "Log", exact: true }).click();
   await expect(page.getByLabel("Input: Message strategy")).toContainText("Include");
-  await page.getByLabel("Input: Message mode").click();
-  await page.getByRole("option", { name: "Expression", exact: true }).click();
-  await page.getByLabel("Input: Message expression value").click();
-  await page.getByRole("option", { name: "Include", exact: true }).click();
+  await openChoice(page, page.getByLabel("Input: Message mode"), "Expression");
+  await openChoice(page, page.getByLabel("Input: Message expression value"), "Include");
   await expect(saved).toContainText('"expression":{"type":"Literal","value":"Include"}');
-  await page.getByLabel("Input: Message mode").click();
-  await page.getByRole("option", { name: "Inherit", exact: true }).click();
+  await openChoice(page, page.getByLabel("Input: Message mode"), "Inherit");
   const cleared = JSON.parse((await saved.textContent())!);
   expect(cleared.customProperties.logPersistenceConfig.inputs.message).toBeNull();
   expect(cleared.customProperties.logPersistenceMode.inputs.message).toBeUndefined();
-  await page.getByLabel("Output: Result mode").click();
-  await page.getByRole("option", { name: "Strategy", exact: true }).click();
-  await page.getByLabel("Output: Result strategy").click();
-  await page.getByRole("option", { name: "Exclude", exact: true }).click();
+  await openChoice(page, page.getByLabel("Output: Result mode"), "Strategy");
+  await openChoice(page, page.getByLabel("Output: Result strategy"), "Exclude");
   await expect(saved).toContainText('"strategyType":"Elsa.Workflows.LogPersistence.Strategies.Exclude, Elsa.Workflows.Core"');
   await page.getByRole("tab", { name: "Task", exact: true }).click();
   await page.getByLabel("Run asynchronously", { exact: true }).check();
   await expect(saved).toContainText('"runAsynchronously":true');
   await page.getByRole("tab", { name: "Resilience", exact: true }).click();
-  await page.getByLabel("Resilience mode").click();
-  await page.getByRole("option", { name: "Strategy", exact: true }).click();
-  await page.getByLabel("Resilience strategy", { exact: true }).click();
-  await page.getByRole("option", { name: "Retry three times", exact: true }).click();
+  await openChoice(page, page.getByLabel("Resilience mode"), "Strategy");
+  await openChoice(page, page.getByLabel("Resilience strategy", { exact: true }), "Retry three times");
   await expect(saved).toContainText('"resilienceStrategy":{"mode":"Identifier","strategyId":"retry-three"}');
   await page.getByRole("tab", { name: "Version", exact: true }).click();
   await expect(page.getByRole("button", { name: "Use version 3", exact: true })).toBeDisabled();
@@ -176,8 +174,7 @@ for (const failNextPage of [false, true]) test(`instance retries select executio
     await expect(page.getByRole("button", { name: "Details for attempt 10", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Next attempts", exact: true })).toBeDisabled();
   }
-  await page.getByLabel("Retry activity execution").click();
-  await page.getByRole("option", { name: /execution-first/ }).click();
+  await openChoice(page, page.getByLabel("Retry activity execution"), /execution-first/);
   await expect(page.getByText("No retry attempts for this execution.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Details for attempt 10", exact: true })).toHaveCount(0);
   expect(calls.some(call => call.includes("execution-latest?skip=10&take=10"))).toBe(true);

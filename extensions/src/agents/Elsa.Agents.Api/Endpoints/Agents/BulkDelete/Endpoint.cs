@@ -1,4 +1,5 @@
 using Elsa.Abstractions;
+using Elsa.Agents.Api.Permissions;
 using Elsa.Agents.Persistence.Contracts;
 using Elsa.Agents.Persistence.Filters;
 using JetBrains.Annotations;
@@ -15,7 +16,7 @@ public class Endpoint(IAgentManager agentManager) : ElsaEndpoint<BulkDeleteReque
     public override void Configure()
     {
         Post("/ai/bulk-actions/agents/delete");
-        ConfigurePermissions("ai/agents:delete");
+        RequirePermission(AgentResourcePermissions.Agents, AgentResourcePermissions.Delete);
     }
 
     /// <inheritdoc />

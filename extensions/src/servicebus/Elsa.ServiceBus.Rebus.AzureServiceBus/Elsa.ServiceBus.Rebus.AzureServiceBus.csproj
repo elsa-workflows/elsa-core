@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <Description>
+            Provides Azure Service Bus transport configuration for Elsa's Rebus integration.
+        </Description>
+        <PackageTags>elsa extension module service-bus rebus azure</PackageTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Rebus.AzureServiceBus" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="../Elsa.ServiceBus.Rebus/Elsa.ServiceBus.Rebus.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="Elsa.ServiceBus.Rebus.UnitTests"/>
+    </ItemGroup>
+
+    <ItemGroup Label="Elsa" Condition="'$(UseProjectReferences)' != 'true'">
+        <PackageReference Include="CShells.Abstractions" />
+    </ItemGroup>
+
+    <ItemGroup Label="Elsa" Condition="'$(UseProjectReferences)' == 'true'">
+        <PackageReference Include="CShells.Abstractions" />
+    </ItemGroup>
+
+</Project>
