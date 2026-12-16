@@ -250,7 +250,7 @@ public partial class Flowchart
 
     private static bool IsWaitAllActiveJoinReady(ActivityExecutionContext flowContext, FlowGraph flowGraph, List<Token> tokens, IActivity join)
     {
-        return !IsScheduled(flowContext, join) && !HasActiveUpstreamWork(flowGraph, tokens, join);
+        return !IsScheduled(flowContext, join) && !HasActiveUpstreamWork(flowContext, flowGraph, tokens, join);
     }
 
     private async ValueTask ScheduleWaitAllActiveJoinAsync(ActivityCompletedContext ctx, IActivity join)
@@ -264,10 +264,10 @@ public partial class Flowchart
     }
 
     /// <summary>
-    /// A branch is still active while an unconsumed token targets an activity that can lead to the join: that activity was
-    /// reached but has not completed yet.
+    /// Rule: the join waits for reached-but-unfinished work on a forward path to it, and for scheduled or running work that
+    /// reaches it over a loop-back without first passing through an activity the join itself feeds.
     /// </summary>
-    private static bool HasActiveUpstreamWork(FlowGraph flowGraph, List<Token> tokens, IActivity join)
+    private static bool HasActiveUpstreamWork(ActivityExecutionContext flowContext, FlowGraph flowGraph, List<Token> tokens, IActivity join)
     {
         // Activities the join reaches over forward connections run after the join, in this activation or a later loop iteration.
         var downstream = new HashSet<IActivity> { join };
@@ -283,10 +283,7 @@ public partial class Flowchart
             }
         }
 
-        // Walk inbound connections backwards from the join. A downstream activity is skipped when it is reached over a forward
-        // connection (e.g. j2 after j1 in a loop), because it cannot run before the join. It is kept when it is reached over a
-        // loop-back connection, because then it is part of a loop that returns to the join's inbound path
-        // (e.g. Review -> Rework -> Review -> Join, even when the join also connects to Rework).
+        // Walk inbound connections backwards from the join, stopping at the join's own downstream activities.
         var upstream = new HashSet<IActivity>();
         var toVisit = new Queue<IActivity>();
         toVisit.Enqueue(join);
@@ -297,8 +294,17 @@ public partial class Flowchart
             {
                 var source = inbound.Source.Activity;
 
-                if (downstream.Contains(source) && IsForwardConnection(flowGraph, inbound))
+                if (downstream.Contains(source))
+                {
+                    // A downstream activity reached over a loop-back is part of a loop that returns to the join's inbound path
+                    // (e.g. Join -> Rework -> Fork -> Other -> Join). Count it, but don't walk past it: what lies behind it runs
+                    // after the join (e.g. b1 -> j2 -> decision -> fork -> a1 -> j1, where the decision is downstream of j1).
+                    // Reached over a forward connection (e.g. j2 after j1 in a loop), it cannot run before the join.
+                    if (!IsForwardConnection(flowGraph, inbound))
+                        upstream.Add(source);
+
                     continue;
+                }
 
                 if (upstream.Add(source))
                     toVisit.Enqueue(source);
@@ -307,8 +313,21 @@ public partial class Flowchart
 
         // Tokens waiting at the join itself are not upstream work.
         upstream.Remove(join);
-        var upstreamIds = upstream.Select(x => x.Id).ToHashSet();
-        return tokens.Any(t => t is { Consumed: false, Blocked: false } && upstreamIds.Contains(t.ToActivityId));
+
+        // Work on a forward path to the join always counts. Work that reaches the join only over a loop-back counts while it is
+        // scheduled or running (e.g. Rework suspended in a loop); an activity there that holds a token but is still waiting for
+        // its own inbound branches (e.g. a merging loop decision) does not.
+        var forwardAncestors = flowGraph.GetAncestorActivities(join);
+        var targetedIds = tokens.Where(t => t is { Consumed: false, Blocked: false }).Select(t => t.ToActivityId).ToHashSet();
+
+        return upstream.Any(activity =>
+            targetedIds.Contains(activity.Id) &&
+            (forwardAncestors.Contains(activity) || IsScheduledOrRunning(flowContext, activity)));
+    }
+
+    private static bool IsScheduledOrRunning(ActivityExecutionContext flowContext, IActivity activity)
+    {
+        return IsScheduled(flowContext, activity) || flowContext.Children.Any(x => x.Activity == activity && x.Status == ActivityStatus.Running);
     }
 
     /// <summary>
