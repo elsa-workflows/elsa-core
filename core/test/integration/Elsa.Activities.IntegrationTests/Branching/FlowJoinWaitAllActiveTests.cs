@@ -269,44 +269,9 @@ public class FlowJoinWaitAllActiveTests
     public async Task Sibling_Joins_Feeding_The_Loop_Decision_Do_Not_Wait_On_Each_Other(FlowchartExecutionMode executionMode, bool loopOnce, bool decisionWaitsForBothJoins)
     {
         // Arrange: two sibling joins in one loop body both feed the decision that closes the loop.
-        //   entry -> fork; fork -> a1, a2 -> join1; fork -> b1, b2 -> join2; join1, join2 -> decision
-        //   decision True -> fork (loop); decision False -> end
         var iterations = 0;
-        var entry = new WriteLine("entry");
-        var fork = new WriteLine("fork");
-        var a1 = new WriteLine("a1");
-        var a2 = new WriteLine("a2");
-        var b1 = new WriteLine("b1");
-        var b2 = new WriteLine("b2");
-        var join1 = CreateJoin();
-        var join2 = CreateJoin();
         var decision = new FlowDecision(_ => loopOnce && ++iterations < 2);
-        var end = new WriteLine("end");
-
-        if (decisionWaitsForBothJoins)
-            decision.SetMergeMode(MergeMode.Merge);
-
-        var flowchart = new Flowchart
-        {
-            Start = entry,
-            Activities = { entry, fork, a1, a2, b1, b2, join1, join2, decision, end },
-            Connections =
-            {
-                new Connection(entry, fork),
-                new Connection(fork, a1),
-                new Connection(fork, a2),
-                new Connection(fork, b1),
-                new Connection(fork, b2),
-                new Connection(a1, join1),
-                new Connection(a2, join1),
-                new Connection(b1, join2),
-                new Connection(b2, join2),
-                new Connection(join1, decision),
-                new Connection(join2, decision),
-                new Connection(new Endpoint(decision, "True"), new Endpoint(fork)),
-                new Connection(new Endpoint(decision, "False"), new Endpoint(end)),
-            }
-        };
+        var flowchart = CreateSiblingJoinFlowchart(decision, b1: new WriteLine("b1"), decisionWaitsForBothJoins);
 
         // Act
         var result = await RunFlowchartAsync(_services, flowchart, executionMode);
@@ -321,55 +286,22 @@ public class FlowJoinWaitAllActiveTests
     }
 
     [Theory]
-    [InlineData(FlowchartExecutionMode.TokenBased, true)]
-    [InlineData(FlowchartExecutionMode.TokenBased, false)]
-    [InlineData(FlowchartExecutionMode.CounterBased, true)]
-    [InlineData(FlowchartExecutionMode.CounterBased, false)]
-    public async Task Sibling_Join_Does_Not_Wait_For_A_Suspended_Branch_Of_The_Other_Join(FlowchartExecutionMode executionMode, bool decisionWaitsForBothJoins)
+    [InlineData(FlowchartExecutionMode.TokenBased, true, false)]
+    [InlineData(FlowchartExecutionMode.TokenBased, false, false)]
+    [InlineData(FlowchartExecutionMode.TokenBased, true, true)]
+    [InlineData(FlowchartExecutionMode.TokenBased, false, true)]
+    [InlineData(FlowchartExecutionMode.CounterBased, true, false)]
+    [InlineData(FlowchartExecutionMode.CounterBased, false, false)]
+    [InlineData(FlowchartExecutionMode.CounterBased, true, true)]
+    [InlineData(FlowchartExecutionMode.CounterBased, false, true)]
+    public async Task Sibling_Join_Does_Not_Wait_For_A_Suspended_Branch_Of_The_Other_Join(FlowchartExecutionMode executionMode, bool decisionWaitsForBothJoins, bool a2BehindAnUntakenDecision)
     {
         // Arrange: the sibling-join shape with b1 replaced by an activity that suspends; the decision loops back once.
-        //   entry -> fork; fork -> a1, a2 -> join1 -> "join1"; fork -> b1 (suspends), b2 -> join2 -> "join2"; both -> decision
-        //   decision True -> fork (loop); decision False -> end
+        // Optionally, a2 sits on the untaken side of an exclusive decision, so join1 only ever gets a1's input.
         var iterations = 0;
-        var entry = new WriteLine("entry");
-        var fork = new WriteLine("fork");
-        var a1 = new WriteLine("a1");
-        var a2 = new WriteLine("a2");
-        var b1 = new WaitForResume();
-        var b2 = new WriteLine("b2");
-        var join1 = CreateJoin();
-        var join2 = CreateJoin();
-        var afterJoin1 = new WriteLine("join1");
-        var afterJoin2 = new WriteLine("join2");
         var decision = new FlowDecision(_ => ++iterations < 2);
-        var end = new WriteLine("end");
-
-        if (decisionWaitsForBothJoins)
-            decision.SetMergeMode(MergeMode.Merge);
-
-        var flowchart = new Flowchart
-        {
-            Start = entry,
-            Activities = { entry, fork, a1, a2, b1, b2, join1, join2, afterJoin1, afterJoin2, decision, end },
-            Connections =
-            {
-                new Connection(entry, fork),
-                new Connection(fork, a1),
-                new Connection(fork, a2),
-                new Connection(fork, b1),
-                new Connection(fork, b2),
-                new Connection(a1, join1),
-                new Connection(a2, join1),
-                new Connection(b1, join2),
-                new Connection(b2, join2),
-                new Connection(join1, afterJoin1),
-                new Connection(join2, afterJoin2),
-                new Connection(afterJoin1, decision),
-                new Connection(afterJoin2, decision),
-                new Connection(new Endpoint(decision, "True"), new Endpoint(fork)),
-                new Connection(new Endpoint(decision, "False"), new Endpoint(end)),
-            }
-        };
+        var b1 = new WaitForResume();
+        var flowchart = CreateSiblingJoinFlowchart(decision, b1, decisionWaitsForBothJoins, a2BehindAnUntakenDecision);
 
         await _services.PopulateRegistriesAsync();
         var runner = _services.GetRequiredService<IWorkflowRunner>();
@@ -380,7 +312,7 @@ public class FlowJoinWaitAllActiveTests
         // Act: run until b1 suspends.
         var state = (await runner.RunAsync(workflow, options)).WorkflowState;
 
-        // Assert: join1 ran on a1 and a2 alone; it did not wait for the suspended b1 of the other join.
+        // Assert: join1 ran on its own inputs; it did not wait for the suspended b1 of the other join.
         Assert.Contains(state.Bookmarks, x => x.ActivityId == b1.Id);
         Assert.Contains("join1", _output.Lines);
 
@@ -403,6 +335,66 @@ public class FlowJoinWaitAllActiveTests
             Assert.Equal(2, lines.Count(l => l == "join2"));
             Assert.Single(lines, l => l == "end");
         }
+    }
+
+    /// <summary>
+    /// Two sibling joins in one loop body both feed the decision that closes the loop:
+    ///   entry -> fork; fork -> a1, a2 -> join1 -> "join1"; fork -> b1, b2 -> join2 -> "join2"; both -> decision
+    ///   decision True -> fork (loop); decision False -> end
+    /// With <paramref name="a2BehindAnUntakenDecision"/>, a2 is reached as fork -> c -True-> a2, and c always takes False.
+    /// </summary>
+    private static Flowchart CreateSiblingJoinFlowchart(FlowDecision decision, IActivity b1, bool decisionWaitsForBothJoins, bool a2BehindAnUntakenDecision = false)
+    {
+        var entry = new WriteLine("entry");
+        var fork = new WriteLine("fork");
+        var a1 = new WriteLine("a1");
+        var a2 = new WriteLine("a2");
+        var b2 = new WriteLine("b2");
+        var join1 = CreateJoin();
+        var join2 = CreateJoin();
+        var afterJoin1 = new WriteLine("join1");
+        var afterJoin2 = new WriteLine("join2");
+        var end = new WriteLine("end");
+
+        if (decisionWaitsForBothJoins)
+            decision.SetMergeMode(MergeMode.Merge);
+
+        var flowchart = new Flowchart
+        {
+            Start = entry,
+            Activities = { entry, fork, a1, a2, b1, b2, join1, join2, afterJoin1, afterJoin2, decision, end },
+            Connections =
+            {
+                new Connection(entry, fork),
+                new Connection(fork, a1),
+                new Connection(fork, b1),
+                new Connection(fork, b2),
+                new Connection(a1, join1),
+                new Connection(a2, join1),
+                new Connection(b1, join2),
+                new Connection(b2, join2),
+                new Connection(join1, afterJoin1),
+                new Connection(join2, afterJoin2),
+                new Connection(afterJoin1, decision),
+                new Connection(afterJoin2, decision),
+                new Connection(new Endpoint(decision, "True"), new Endpoint(fork)),
+                new Connection(new Endpoint(decision, "False"), new Endpoint(end)),
+            }
+        };
+
+        if (a2BehindAnUntakenDecision)
+        {
+            var c = new FlowDecision(_ => false);
+            flowchart.Activities.Add(c);
+            flowchart.Connections.Add(new Connection(fork, c));
+            flowchart.Connections.Add(new Connection(new Endpoint(c, "True"), new Endpoint(a2)));
+        }
+        else
+        {
+            flowchart.Connections.Add(new Connection(fork, a2));
+        }
+
+        return flowchart;
     }
 
     private static FlowJoin CreateJoin() => new() { Mode = new(FlowJoinMode.WaitAllActive) };
