@@ -1,5 +1,6 @@
 using Elsa.Persistence.EFCore.Extensions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Oracle.ManagedDataAccess.Client;
 
 namespace Elsa.Persistence.EFCore.UnitTests;
@@ -61,13 +62,14 @@ public class OracleBulkUpsertNullPayloadTests
         var first = AssertNClob(parameters[1], json);
         Assert.Null(parameters[3]);
         var last = AssertNClob(parameters[5], rows[2].Payload!);
-        Assert.NotEqual(first.ParameterName, last.ParameterName);
+        Assert.Equal("lob1", first.ParameterName);
+        Assert.Equal("lob5", last.ParameterName);
     }
 
     [Fact]
     public void GenerateOracleUpsert_ConvertsPayloadOnceBeforeBindingAsNClob()
     {
-        using var context = CreateContext("JSON");
+        using var context = CreateConvertedContext();
         const string json = "{ \"value\": \"漢字🚀\" }";
         var payload = new JsonPayload(json);
         var rows = new[]
@@ -81,6 +83,87 @@ public class OracleBulkUpsertNullPayloadTests
         Assert.Equal(1, payload.ConversionCount);
         AssertNClob(parameters[1], json);
         Assert.Null(parameters[3]);
+    }
+
+    [OracleFact]
+    public async Task Oracle_BulkUpsert_RoundTripsLargeJsonAndNClobValues()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("ELSA_EF_ORACLE_TEST_CONNECTION")!;
+        var tableName = $"BulkUpsert_{Guid.NewGuid():N}";
+        var options = new DbContextOptionsBuilder<OracleIntegrationContext>()
+            .UseOracle(connectionString)
+            .Options;
+
+        await using var context = new OracleIntegrationContext(options, tableName);
+        await context.Database.ExecuteSqlRawAsync(
+            $"""
+             CREATE TABLE "{tableName}" (
+                 "Id" NVARCHAR2(100) PRIMARY KEY,
+                 "JsonPayload" JSON NULL,
+                 "UnicodeJson" JSON NULL,
+                 "TextPayload" NCLOB NULL,
+                 "ConvertedJson" JSON NULL
+             )
+             """
+        );
+
+        try
+        {
+            var asciiJson = System.Text.Json.JsonSerializer.Serialize(new { value = new string('x', 89_190) });
+            var unicodeJson = System.Text.Json.JsonSerializer.Serialize(new { value = string.Concat(Enumerable.Repeat("漢字🚀हिन्दी", 10_000)) });
+            var unicodeText = string.Concat(Enumerable.Repeat("漢字🚀हिन्दी", 10_000));
+            var converted = new JsonPayload(asciiJson);
+            var rows = new[]
+            {
+                new IntegrationPayload { Id = "first" },
+                new IntegrationPayload { Id = "second", JsonPayload = asciiJson, UnicodeJson = unicodeJson, TextPayload = unicodeText, ConvertedJson = converted },
+                new IntegrationPayload { Id = "third", JsonPayload = asciiJson, UnicodeJson = unicodeJson, TextPayload = unicodeText + "end", ConvertedJson = new JsonPayload(asciiJson) }
+            };
+
+            await context.BulkUpsertAsync(rows, row => row.Id, 50);
+            await AssertPersistedAsync(context, rows);
+            Assert.Equal(1, converted.ConversionCount);
+
+            (rows[0].Id, rows[1].Id, rows[2].Id) = (rows[1].Id, rows[2].Id, rows[0].Id);
+            rows[0].JsonPayload = System.Text.Json.JsonSerializer.Serialize(new { value = new string('y', 89_190) });
+            await context.BulkUpsertAsync(rows, row => row.Id, 50);
+            await AssertPersistedAsync(context, rows);
+        }
+        finally
+        {
+            await context.Database.ExecuteSqlRawAsync($"""DROP TABLE "{tableName}" PURGE""");
+        }
+    }
+
+    private static async Task AssertPersistedAsync(OracleIntegrationContext context, IReadOnlyCollection<IntegrationPayload> expected)
+    {
+        var actual = await context.Payloads.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(expected.Count, actual.Count);
+
+        foreach (var row in expected)
+        {
+            AssertJsonEqual(row.JsonPayload, actual[row.Id].JsonPayload);
+            AssertJsonEqual(row.UnicodeJson, actual[row.Id].UnicodeJson);
+            Assert.Equal(row.TextPayload, actual[row.Id].TextPayload);
+            AssertJsonEqual(row.ConvertedJson?.ToJsonValue, actual[row.Id].ConvertedJson?.ToJsonValue);
+        }
+    }
+
+    private static void AssertJsonEqual(string? expected, string? actual)
+    {
+        if (expected is null || actual is null)
+        {
+            Assert.Equal(expected, actual);
+            return;
+        }
+
+        Assert.True(
+            System.Text.Json.Nodes.JsonNode.DeepEquals(
+                System.Text.Json.Nodes.JsonNode.Parse(expected),
+                System.Text.Json.Nodes.JsonNode.Parse(actual)
+            ),
+            $"Expected JSON {expected}, got {actual}."
+        );
     }
 
     private static OracleParameter AssertNClob(object value, string expected)
@@ -120,6 +203,22 @@ public class OracleBulkUpsertNullPayloadTests
         public string? Payload { get; set; }
     }
 
+    private static ConvertedPayloadContext CreateConvertedContext() => new(
+        new DbContextOptionsBuilder<ConvertedPayloadContext>()
+            .UseOracle("Data Source=unused")
+            .EnableServiceProviderCaching(false)
+            .Options);
+
+    private sealed class ConvertedPayloadContext(DbContextOptions<ConvertedPayloadContext> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder builder)
+        {
+            builder.Entity<ConvertedRow>().Property(row => row.Payload)
+                .HasConversion(payload => payload!.ToJson(), json => new JsonPayload(json))
+                .HasColumnType("JSON");
+        }
+    }
+
     private sealed class ConvertedRow
     {
         public string Id { get; set; } = null!;
@@ -129,6 +228,7 @@ public class OracleBulkUpsertNullPayloadTests
     private sealed class JsonPayload(string json)
     {
         public int ConversionCount { get; private set; }
+        public string ToJsonValue => json;
 
         public string ToJson()
         {
@@ -147,13 +247,6 @@ public class OracleBulkUpsertNullPayloadTests
     {
         protected override void OnModelCreating(ModelBuilder builder)
         {
-            if (columnType == "JSON")
-            {
-                builder.Entity<ConvertedRow>().Property(row => row.Payload)
-                    .HasConversion(payload => payload!.ToJson(), json => new JsonPayload(json))
-                    .HasColumnType(columnType);
-            }
-
             if (columnType == "BLOB")
             {
                 var entity = builder.Entity<BinaryPayload>();
@@ -167,5 +260,42 @@ public class OracleBulkUpsertNullPayloadTests
                 entity.Property(row => row.Payload).HasColumnType(columnType);
             }
         }
+    }
+
+    private sealed class OracleFactAttribute : FactAttribute
+    {
+        public OracleFactAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ELSA_EF_ORACLE_TEST_CONNECTION")))
+                Skip = "Set ELSA_EF_ORACLE_TEST_CONNECTION to a disposable Oracle 21c or later schema.";
+        }
+    }
+
+    private sealed class OracleIntegrationContext(DbContextOptions<OracleIntegrationContext> options, string tableName) : DbContext(options)
+    {
+        public DbSet<IntegrationPayload> Payloads => Set<IntegrationPayload>();
+
+        protected override void OnModelCreating(ModelBuilder builder)
+        {
+            var entity = builder.Entity<IntegrationPayload>();
+            entity.ToTable(tableName);
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasColumnType("NVARCHAR2(100)");
+            entity.Property(row => row.JsonPayload).HasColumnType("JSON");
+            entity.Property(row => row.UnicodeJson).HasColumnType("JSON");
+            entity.Property(row => row.TextPayload).HasColumnType("NCLOB");
+            entity.Property(row => row.ConvertedJson)
+                .HasConversion(value => value!.ToJson(), json => new JsonPayload(json))
+                .HasColumnType("JSON");
+        }
+    }
+
+    private sealed class IntegrationPayload
+    {
+        public string Id { get; set; } = null!;
+        public string? JsonPayload { get; set; }
+        public string? UnicodeJson { get; set; }
+        public string? TextPayload { get; set; }
+        public JsonPayload? ConvertedJson { get; set; }
     }
 }

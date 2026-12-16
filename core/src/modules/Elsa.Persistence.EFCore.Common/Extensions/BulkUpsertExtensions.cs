@@ -369,6 +369,7 @@ public static class BulkUpsertExtensions
             .ToList();
         var quotedKeyColumnName = sqlGenerationHelper.DelimitIdentifier(keyColumnName);
 
+        // Relational type mappings use the provider command to create configured parameters.
         using var command = dbContext.Database.GetDbConnection().CreateCommand();
         RelationalTypeMapping? nclobMapping = null;
         var sb = new StringBuilder();
@@ -385,7 +386,8 @@ public static class BulkUpsertExtensions
 
             foreach (var property in props)
             {
-                var paramName = $"{{{parameterCount++}}}";
+                var index = parameterCount++;
+                var paramName = $"{{{index}}}";
 
                 var value = property.IsShadowProperty()
                     ? dbContext.Entry(entity).Property(property.Name).CurrentValue
@@ -395,13 +397,13 @@ public static class BulkUpsertExtensions
                 if (converter != null)
                     value = converter.ConvertToProvider(value);
 
-                // Explicit NCLOB binding prevents ORA-01461 before Oracle evaluates TO_NCLOB.
+                // Explicit NCLOB binding prevents ORA-01461 before Oracle evaluates TO_NCLOB. CLOB remains unchanged.
                 var columnType = property.GetColumnType() ?? string.Empty;
                 var normalizedColumnType = columnType.ToUpperInvariant();
                 if (value is string && normalizedColumnType is "NCLOB" or "JSON")
                 {
                     nclobMapping ??= dbContext.GetService<IRelationalTypeMappingSource>().GetMapping("NCLOB");
-                    value = nclobMapping.CreateParameter(command, $"lob{parameterCount}", value);
+                    value = nclobMapping.CreateParameter(command, $"lob{index}", value);
                 }
 
                 parameters.Add(value!);
