@@ -2,6 +2,7 @@ using Elsa.Testing.Shared;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Activities.Flowchart.Activities;
+using Elsa.Workflows.Activities.Flowchart.Extensions;
 using Elsa.Workflows.Activities.Flowchart.Models;
 using Xunit.Abstractions;
 using static Elsa.Activities.IntegrationTests.Flow.FlowchartTestHelpers;
@@ -253,6 +254,67 @@ public class FlowJoinWaitAllActiveTests
         Assert.Equal(WorkflowStatus.Finished, result.WorkflowState.Status);
         Assert.Equal(2, lines.Count(l => l == "a"));
         Assert.Equal(2, lines.Count(l => l == "b"));
+        Assert.Single(lines, l => l == "end");
+    }
+
+    [Theory]
+    [InlineData(FlowchartExecutionMode.TokenBased, true, false)]
+    [InlineData(FlowchartExecutionMode.TokenBased, true, true)]
+    [InlineData(FlowchartExecutionMode.TokenBased, false, true)]
+    [InlineData(FlowchartExecutionMode.CounterBased, true, false)]
+    [InlineData(FlowchartExecutionMode.CounterBased, true, true)]
+    [InlineData(FlowchartExecutionMode.CounterBased, false, true)]
+    public async Task Sibling_Joins_Feeding_The_Loop_Decision_Do_Not_Wait_On_Each_Other(FlowchartExecutionMode executionMode, bool loopOnce, bool decisionWaitsForBothJoins)
+    {
+        // Arrange: two sibling joins in one loop body both feed the decision that closes the loop.
+        //   entry -> fork; fork -> a1, a2 -> join1; fork -> b1, b2 -> join2; join1, join2 -> decision
+        //   decision True -> fork (loop); decision False -> end
+        var iterations = 0;
+        var entry = new WriteLine("entry");
+        var fork = new WriteLine("fork");
+        var a1 = new WriteLine("a1");
+        var a2 = new WriteLine("a2");
+        var b1 = new WriteLine("b1");
+        var b2 = new WriteLine("b2");
+        var join1 = CreateJoin();
+        var join2 = CreateJoin();
+        var decision = new FlowDecision(_ => loopOnce && ++iterations < 2);
+        var end = new WriteLine("end");
+
+        if (decisionWaitsForBothJoins)
+            decision.SetMergeMode(MergeMode.Merge);
+
+        var flowchart = new Flowchart
+        {
+            Start = entry,
+            Activities = { entry, fork, a1, a2, b1, b2, join1, join2, decision, end },
+            Connections =
+            {
+                new Connection(entry, fork),
+                new Connection(fork, a1),
+                new Connection(fork, a2),
+                new Connection(fork, b1),
+                new Connection(fork, b2),
+                new Connection(a1, join1),
+                new Connection(a2, join1),
+                new Connection(b1, join2),
+                new Connection(b2, join2),
+                new Connection(join1, decision),
+                new Connection(join2, decision),
+                new Connection(new Endpoint(decision, "True"), new Endpoint(fork)),
+                new Connection(new Endpoint(decision, "False"), new Endpoint(end)),
+            }
+        };
+
+        // Act
+        var result = await RunFlowchartAsync(_services, flowchart, executionMode);
+
+        // Assert
+        var passes = loopOnce ? 2 : 1;
+        var lines = _output.Lines.ToList();
+        Assert.Equal(WorkflowStatus.Finished, result.WorkflowState.Status);
+        Assert.Equal(passes, lines.Count(l => l == "a1"));
+        Assert.Equal(passes, lines.Count(l => l == "b2"));
         Assert.Single(lines, l => l == "end");
     }
 

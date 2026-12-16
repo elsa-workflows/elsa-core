@@ -250,7 +250,7 @@ public partial class Flowchart
 
     private static bool IsWaitAllActiveJoinReady(ActivityExecutionContext flowContext, FlowGraph flowGraph, List<Token> tokens, IActivity join)
     {
-        return !IsScheduled(flowContext, join) && !HasActiveUpstreamWork(flowGraph, tokens, join);
+        return !IsScheduled(flowContext, join) && !HasActiveUpstreamWork(flowContext, flowGraph, tokens, join);
     }
 
     private async ValueTask ScheduleWaitAllActiveJoinAsync(ActivityCompletedContext ctx, IActivity join)
@@ -265,9 +265,10 @@ public partial class Flowchart
 
     /// <summary>
     /// A branch is still active while an unconsumed token targets an activity that can lead to the join: that activity was
-    /// reached but has not completed yet.
+    /// reached but has not completed yet. An activity that leads to the join only over a loop-back counts only while it is
+    /// scheduled or running; see the end of this method.
     /// </summary>
-    private static bool HasActiveUpstreamWork(FlowGraph flowGraph, List<Token> tokens, IActivity join)
+    private static bool HasActiveUpstreamWork(ActivityExecutionContext flowContext, FlowGraph flowGraph, List<Token> tokens, IActivity join)
     {
         // Activities the join reaches over forward connections run after the join, in this activation or a later loop iteration.
         var downstream = new HashSet<IActivity> { join };
@@ -307,8 +308,22 @@ public partial class Flowchart
 
         // Tokens waiting at the join itself are not upstream work.
         upstream.Remove(join);
-        var upstreamIds = upstream.Select(x => x.Id).ToHashSet();
-        return tokens.Any(t => t is { Consumed: false, Blocked: false } && upstreamIds.Contains(t.ToActivityId));
+
+        // Work on a forward path to the join always counts. Work that reaches the join only over a loop-back counts while it is
+        // scheduled or running (e.g. Rework suspended in a loop). An activity there that holds a token but is still waiting for
+        // its own inbound branches does not count: when two sibling joins feed the loop decision, each reaches the other over
+        // the loop-back (j2 -> decision -> fork -> a -> j1 and the reverse), so each would wait on the other and neither would run.
+        var forwardAncestors = flowGraph.GetAncestorActivities(join);
+        var targetedIds = tokens.Where(t => t is { Consumed: false, Blocked: false }).Select(t => t.ToActivityId).ToHashSet();
+
+        return upstream.Any(activity =>
+            targetedIds.Contains(activity.Id) &&
+            (forwardAncestors.Contains(activity) || IsScheduledOrRunning(flowContext, activity)));
+    }
+
+    private static bool IsScheduledOrRunning(ActivityExecutionContext flowContext, IActivity activity)
+    {
+        return IsScheduled(flowContext, activity) || flowContext.Children.Any(x => x.Activity == activity && x.Status == ActivityStatus.Running);
     }
 
     /// <summary>
