@@ -49,8 +49,10 @@ REQUIRED_REF_CONDITIONS = {
     ),
     "deploy_coverage": (" || ".join(f"github.ref == '{ref}'" for ref in COVERAGE_REFS),),
 }
-# nuget-org approval can wait for hours; pin-driven jobs reuse this SHA instead of a moving main tip.
-PIN_CHECKOUT_REF = "${{ needs.resolve_pin_checkout.outputs.sha }}"
+# nuget-org approval can wait for hours; github.sha is this run's commit and does not follow a
+# moving main tip. Checkouts must use github.sha directly: a job-output SHA is the same value but
+# CodeQL treats needs.*.outputs as an untrusted checkout (cache poisoning).
+PIN_CHECKOUT_REF = "${{ github.sha }}"
 CANDIDATE_VERSION = "${{ inputs.promote_candidate_version }}"
 SELECTION_COMMAND = "python3 scripts/validate_packages_publication_selection.py"
 SELECTION_ENV = {
@@ -1175,7 +1177,7 @@ def candidate_promotion_violations(source: str) -> list[str]:
         for step in checkouts:
             ref = (step.get("with") or {}).get("ref") if isinstance(step.get("with"), dict) else None
             if ref != PIN_CHECKOUT_REF:
-                violations.append(f"{prefix}: {name} checkout ref must be {PIN_CHECKOUT_REF} so nuget-org approval reuses one SHA")
+                violations.append(f"{prefix}: {name} checkout ref must be {PIN_CHECKOUT_REF} so nuget-org approval reuses this run's SHA")
         if _job_version(job) != CANDIDATE_VERSION:
             violations.append(f"{prefix}: {name} job VERSION must come from the selected candidate version")
     validate = section[CANDIDATE_VALIDATE_JOB]
@@ -1276,7 +1278,7 @@ def candidate_promotion_violations(source: str) -> list[str]:
             violations.append(f"{prefix}: {RESOLVE_PIN_CHECKOUT_JOB} must have no environment or id-token")
         outputs = resolve.get("outputs") if isinstance(resolve.get("outputs"), dict) else {}
         if outputs.get("sha") != "${{ github.sha }}":
-            violations.append(f"{prefix}: {RESOLVE_PIN_CHECKOUT_JOB} must output github.sha once for every pin-driven checkout")
+            violations.append(f"{prefix}: {RESOLVE_PIN_CHECKOUT_JOB} must record github.sha")
     return violations
 
 

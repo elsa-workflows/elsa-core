@@ -592,12 +592,13 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertEqual({"GITHUB_TOKEN": "", "GH_TOKEN": "", "ACTIONS_READ_TOKEN": ""}, {k: v for k, v in env.items() if k != "VERSION"}, name)
 
     def test_dispatch_is_main_only_and_reuses_one_resolved_sha(self):
-        pin_ref = "${{ needs.resolve_pin_checkout.outputs.sha }}"
+        pin_ref = "${{ github.sha }}"
         for name in CANDIDATE_JOBS:
             checkouts = [step for step in self.jobs[name]["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
             self.assertTrue(checkouts, name)
             for step in checkouts:
                 self.assertEqual(pin_ref, step["with"]["ref"], name)
+                self.assertNotIn("needs.", step["with"]["ref"], name)
         retrieve_run = run_text(self.jobs["retrieve_candidate"])
         self.assertIn("refs/heads/main", retrieve_run)
         self.assertNotIn("refs/tags/$VERSION", retrieve_run)
@@ -709,17 +710,17 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_release_evidence_reuses_the_resolved_sha_and_runs_from_main(self):
         select = self.jobs["select_release_evidence"]
         self.assertIn("resolve_pin_checkout", select["needs"])
-        self.assertEqual("${{ needs.resolve_pin_checkout.outputs.sha }}", select["outputs"]["sha"])
+        self.assertEqual("${{ github.sha }}", select["outputs"]["sha"])
         self.assertIn("github.ref == 'refs/heads/main'", select["if"])
         self.assertNotIn("github.event_name == 'release'", select["if"])
-        pin_ref = "${{ needs.select_release_evidence.outputs.sha }}"
+        pin_ref = "${{ github.sha }}"
         for name in ("select_release_evidence", "build_release_evidence", "consume_release_evidence"):
             checkouts = [step for step in self.jobs[name]["steps"]
                          if str(step.get("uses", "")).startswith("actions/checkout@")]
             self.assertTrue(checkouts, name)
             for step in checkouts:
-                expected = "${{ needs.resolve_pin_checkout.outputs.sha }}" if name == "select_release_evidence" else pin_ref
-                self.assertEqual(expected, step["with"]["ref"], name)
+                self.assertEqual(pin_ref, step["with"]["ref"], name)
+                self.assertNotIn("needs.", step["with"]["ref"], name)
 
     def test_the_per_version_workflows_are_gone(self):
         for name in DELETED_WORKFLOWS:

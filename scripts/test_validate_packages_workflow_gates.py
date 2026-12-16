@@ -604,6 +604,14 @@ class WorkflowGateTests(unittest.TestCase):
         mutated = self.source.replace("run: python3 scripts/verify_consolidated_candidate.py validate-pin", "run: true # validate-pin")
         self.assertTrue(any("first run step of validate_candidate_pin must validate the pin" in v for v in self.candidate_violations(mutated)))
 
+    def test_candidate_checkouts_must_use_github_sha_not_a_job_output(self):
+        trusted = "          ref: ${{ github.sha }}\n"
+        self.assertGreaterEqual(self.source.count(trusted), 5)
+        mutated = self.source.replace(trusted, "          ref: ${{ needs.resolve_pin_checkout.outputs.sha }}\n")
+        self.assertTrue(any("checkout ref must be ${{ github.sha }}" in v for v in self.candidate_violations(mutated)))
+        mutated = self.source.replace(trusted, "          ref: ${{ github.ref }}\n")
+        self.assertTrue(any("checkout ref must be ${{ github.sha }}" in v for v in self.candidate_violations(mutated)))
+
     def test_candidate_jobs_reject_unpinned_actions_and_version_literals(self):
         pinned = "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5"
         last = self.source.rindex(pinned)  # the candidate jobs are the last jobs in the workflow
