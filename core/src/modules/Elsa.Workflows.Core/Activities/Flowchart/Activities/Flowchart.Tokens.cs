@@ -264,9 +264,8 @@ public partial class Flowchart
     }
 
     /// <summary>
-    /// A branch is still active while an unconsumed token targets an activity that can lead to the join: that activity was
-    /// reached but has not completed yet. An activity that leads to the join only over a loop-back counts only while it is
-    /// scheduled or running; see the end of this method.
+    /// Rule: the join waits for reached-but-unfinished work on a forward path to it, and for scheduled or running work that
+    /// reaches it only over a loop-back while one of its forward inbound connections has not delivered a token yet.
     /// </summary>
     private static bool HasActiveUpstreamWork(ActivityExecutionContext flowContext, FlowGraph flowGraph, List<Token> tokens, IActivity join)
     {
@@ -309,16 +308,24 @@ public partial class Flowchart
         // Tokens waiting at the join itself are not upstream work.
         upstream.Remove(join);
 
-        // Work on a forward path to the join always counts. Work that reaches the join only over a loop-back counts while it is
-        // scheduled or running (e.g. Rework suspended in a loop). An activity there that holds a token but is still waiting for
-        // its own inbound branches does not count: when two sibling joins feed the loop decision, each reaches the other over
-        // the loop-back (j2 -> decision -> fork -> a -> j1 and the reverse), so each would wait on the other and neither would run.
+        // Work on a forward path to the join always counts.
+        // Work that reaches the join only over a loop-back counts only while it is scheduled or running and the join is still
+        // missing a forward input (e.g. Rework suspended in a loop before Review -> Join has delivered). Once every forward input
+        // has arrived, such work belongs to the join's next activation. When two sibling joins feed the loop decision, each
+        // reaches the other's branches over the loop-back (b1 -> j2 -> decision -> fork -> a1 -> j1), so without these limits
+        // each join would wait on the other (or on its suspended branch).
         var forwardAncestors = flowGraph.GetAncestorActivities(join);
-        var targetedIds = tokens.Where(t => t is { Consumed: false, Blocked: false }).Select(t => t.ToActivityId).ToHashSet();
+        var activeTokens = tokens.Where(t => t is { Consumed: false, Blocked: false }).ToList();
+        var targetedIds = activeTokens.Select(t => t.ToActivityId).ToHashSet();
+        var joinHasEveryForwardInput = flowGraph.GetForwardInboundConnections(join).All(inbound =>
+            activeTokens.Any(t =>
+                t.ToActivityId == join.Id &&
+                t.FromActivityId == inbound.Source.Activity.Id &&
+                t.Outcome == inbound.Source.Port));
 
         return upstream.Any(activity =>
             targetedIds.Contains(activity.Id) &&
-            (forwardAncestors.Contains(activity) || IsScheduledOrRunning(flowContext, activity)));
+            (forwardAncestors.Contains(activity) || (!joinHasEveryForwardInput && IsScheduledOrRunning(flowContext, activity))));
     }
 
     private static bool IsScheduledOrRunning(ActivityExecutionContext flowContext, IActivity activity)

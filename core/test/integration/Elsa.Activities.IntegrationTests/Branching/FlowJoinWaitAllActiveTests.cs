@@ -4,6 +4,8 @@ using Elsa.Workflows.Activities;
 using Elsa.Workflows.Activities.Flowchart.Activities;
 using Elsa.Workflows.Activities.Flowchart.Extensions;
 using Elsa.Workflows.Activities.Flowchart.Models;
+using Elsa.Workflows.Options;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 using static Elsa.Activities.IntegrationTests.Flow.FlowchartTestHelpers;
 
@@ -318,5 +320,98 @@ public class FlowJoinWaitAllActiveTests
         Assert.Single(lines, l => l == "end");
     }
 
+    [Theory]
+    [InlineData(FlowchartExecutionMode.TokenBased, true)]
+    [InlineData(FlowchartExecutionMode.TokenBased, false)]
+    [InlineData(FlowchartExecutionMode.CounterBased, true)]
+    [InlineData(FlowchartExecutionMode.CounterBased, false)]
+    public async Task Sibling_Join_Does_Not_Wait_For_A_Suspended_Branch_Of_The_Other_Join(FlowchartExecutionMode executionMode, bool decisionWaitsForBothJoins)
+    {
+        // Arrange: the sibling-join shape with b1 replaced by an activity that suspends; the decision loops back once.
+        //   entry -> fork; fork -> a1, a2 -> join1 -> "join1"; fork -> b1 (suspends), b2 -> join2 -> "join2"; both -> decision
+        //   decision True -> fork (loop); decision False -> end
+        var iterations = 0;
+        var entry = new WriteLine("entry");
+        var fork = new WriteLine("fork");
+        var a1 = new WriteLine("a1");
+        var a2 = new WriteLine("a2");
+        var b1 = new WaitForResume();
+        var b2 = new WriteLine("b2");
+        var join1 = CreateJoin();
+        var join2 = CreateJoin();
+        var afterJoin1 = new WriteLine("join1");
+        var afterJoin2 = new WriteLine("join2");
+        var decision = new FlowDecision(_ => ++iterations < 2);
+        var end = new WriteLine("end");
+
+        if (decisionWaitsForBothJoins)
+            decision.SetMergeMode(MergeMode.Merge);
+
+        var flowchart = new Flowchart
+        {
+            Start = entry,
+            Activities = { entry, fork, a1, a2, b1, b2, join1, join2, afterJoin1, afterJoin2, decision, end },
+            Connections =
+            {
+                new Connection(entry, fork),
+                new Connection(fork, a1),
+                new Connection(fork, a2),
+                new Connection(fork, b1),
+                new Connection(fork, b2),
+                new Connection(a1, join1),
+                new Connection(a2, join1),
+                new Connection(b1, join2),
+                new Connection(b2, join2),
+                new Connection(join1, afterJoin1),
+                new Connection(join2, afterJoin2),
+                new Connection(afterJoin1, decision),
+                new Connection(afterJoin2, decision),
+                new Connection(new Endpoint(decision, "True"), new Endpoint(fork)),
+                new Connection(new Endpoint(decision, "False"), new Endpoint(end)),
+            }
+        };
+
+        await _services.PopulateRegistriesAsync();
+        var runner = _services.GetRequiredService<IWorkflowRunner>();
+        var serializer = _services.GetRequiredService<IWorkflowStateSerializer>();
+        var workflow = Workflow.FromActivity(flowchart);
+        var options = new RunWorkflowOptions().WithFlowchartExecutionMode(executionMode);
+
+        // Act: run until b1 suspends.
+        var state = (await runner.RunAsync(workflow, options)).WorkflowState;
+
+        // Assert: join1 ran on a1 and a2 alone; it did not wait for the suspended b1 of the other join.
+        Assert.Contains(state.Bookmarks, x => x.ActivityId == b1.Id);
+        Assert.Contains("join1", _output.Lines);
+
+        // Act: persist, restore and resume b1 until it no longer suspends.
+        for (var resumes = 0; state.Bookmarks.FirstOrDefault(x => x.ActivityId == b1.Id) is { } bookmark; resumes++)
+        {
+            Assert.True(resumes < 10, "The workflow kept suspending at b1.");
+            var restored = serializer.Deserialize(serializer.Serialize(state));
+            var resumeOptions = new RunWorkflowOptions { BookmarkId = bookmark.Id }.WithFlowchartExecutionMode(executionMode);
+            state = (await runner.RunAsync(workflow, restored, resumeOptions)).WorkflowState;
+        }
+
+        // Assert: join1 ran once per loop pass; no activation was lost.
+        var lines = _output.Lines.ToList();
+        Assert.Equal(WorkflowStatus.Finished, state.Status);
+        Assert.Equal(2, lines.Count(l => l == "join1"));
+
+        if (decisionWaitsForBothJoins)
+        {
+            Assert.Equal(2, lines.Count(l => l == "join2"));
+            Assert.Single(lines, l => l == "end");
+        }
+    }
+
     private static FlowJoin CreateJoin() => new() { Mode = new(FlowJoinMode.WaitAllActive) };
+
+    /// <summary>
+    /// Suspends until resumed.
+    /// </summary>
+    private sealed class WaitForResume : Activity
+    {
+        protected override void Execute(ActivityExecutionContext context) => context.CreateBookmark();
+    }
 }
