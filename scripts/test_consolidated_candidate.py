@@ -482,6 +482,32 @@ class PinEntryTests(unittest.TestCase):
         with unittest.mock.patch.object(verify.urllib.request, "urlopen", side_effect=missing):
             self.assertFalse(verify.feedz_has_version("3.11.3"))
 
+    def test_feedz_has_version_reports_outages_separately_from_a_missing_package(self):
+        url = verify.FEEDZ_ELSA_NUPKG.format(version="3.11.3")
+        pin = verify.load_pin("3.11.3")
+        release = {"tag_name": "3.11.3", "draft": False, "prerelease": False}
+        commit = {"sha": pin.source_sha}
+
+        def github(path):
+            if path.endswith("/releases/tags/3.11.3"):
+                return dict(release)
+            if path.endswith("/commits/refs/tags/3.11.3"):
+                return dict(commit)
+            raise AssertionError(path)
+
+        outage = verify.urllib.error.HTTPError(url, 503, "Service Unavailable", {}, io.BytesIO())
+        with unittest.mock.patch.object(verify.urllib.request, "urlopen", side_effect=outage):
+            with self.assertRaisesRegex(SystemExit, r"Feedz is unreachable for 3.11.3: HTTP 503"):
+                verify.feedz_has_version("3.11.3")
+        with unittest.mock.patch.object(verify, "github_json", side_effect=github), \
+                unittest.mock.patch.object(verify.urllib.request, "urlopen", side_effect=outage):
+            with self.assertRaisesRegex(SystemExit, r"Feedz is unreachable for 3.11.3: HTTP 503"):
+                verify.require_published_release("3.11.3")
+        with unittest.mock.patch.object(verify.urllib.request, "urlopen",
+                                        side_effect=verify.urllib.error.URLError("timed out")):
+            with self.assertRaisesRegex(SystemExit, r"Feedz is unreachable for 3.11.3: .*timed out"):
+                verify.feedz_has_version("3.11.3")
+
     def test_github_json_uses_the_run_token_when_set(self):
         payload = json.dumps({"ok": True}).encode()
 

@@ -605,6 +605,16 @@ class WorkflowGateTests(unittest.TestCase):
         mutated = self.mutated(self.FEEDZ_GUARD_RUN_BLOCK, self.FEEDZ_GUARD_RUN_BLOCK + "          git tag 3.10.1\n")
         self.assertTrue(any("must not create or push a tag" in v for v in self.candidate_violations(mutated)))
 
+    def test_candidate_steps_reject_an_empty_version_override(self):
+        job = {"env": {"VERSION": gates.CANDIDATE_VERSION}}
+        self.assertEqual(gates.CANDIDATE_VERSION, gates._job_version(job))
+        self.assertEqual(gates.CANDIDATE_VERSION, gates._job_version(job, {"env": {"PACKAGES_DIR": "x"}}))
+        self.assertEqual("", gates._job_version(job, {"env": {"VERSION": ""}}))
+        blank = "          GITHUB_TOKEN: ''\n          GH_TOKEN: ''\n          ACTIONS_READ_TOKEN: ''\n"
+        mutated = self.source.replace(blank, "          VERSION: ''\n" + blank)
+        self.assertTrue(any("verify VERSION must come from the selected candidate version" in v
+                            for v in self.candidate_violations(mutated)))
+
     def test_candidate_publishers_must_verify_tokenless_before_the_key_or_login(self):
         blank = "          GITHUB_TOKEN: ''\n          GH_TOKEN: ''\n          ACTIONS_READ_TOKEN: ''\n"
         self.assertEqual(2, self.source.count(blank))

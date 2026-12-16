@@ -250,7 +250,11 @@ def github_json(path: str) -> dict:
 
 
 def feedz_has_version(version: str) -> bool:
-    """True when the Elsa nupkg for this version is on Feedz. HEAD first; GET with Range if HEAD is refused."""
+    """True when the Elsa nupkg for this version is on Feedz. HEAD first; GET with Range if HEAD is refused.
+
+    A missing package returns False. A network or Feedz service failure raises SystemExit so
+    require_published_release stays closed without reporting the version as unpublished.
+    """
     url = FEEDZ_ELSA_NUPKG.format(version=version)
     for method, extra in (("HEAD", {}), ("GET", {"Range": "bytes=0-0"})):
         headers = {"User-Agent": HTTP_USER_AGENT, **extra}
@@ -261,9 +265,11 @@ def feedz_has_version(version: str) -> bool:
         except urllib.error.HTTPError as error:
             if error.code == 405 and method == "HEAD":
                 continue
-            return False
-        except urllib.error.URLError:
-            return False
+            if error.code == 404:
+                return False
+            raise SystemExit(f"Feedz is unreachable for {version}: HTTP {error.code}. Retry the nuget.org dispatch.") from None
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise SystemExit(f"Feedz is unreachable for {version}: {error}. Retry the nuget.org dispatch.") from None
     return False
 
 

@@ -1101,9 +1101,11 @@ CANDIDATE_SECRET = "secrets.ELSA_CONSOLIDATED_FEEDZ_PUBLISH_KEY"
 
 
 def _job_version(job: dict, step: dict | None = None) -> str | None:
-    step_env = (step or {}).get("env") if isinstance((step or {}).get("env"), dict) else {}
     job_env = job.get("env") if isinstance(job.get("env"), dict) else {}
-    return step_env.get("VERSION") or job_env.get("VERSION")
+    step_env = step.get("env") if isinstance(step, dict) and isinstance(step.get("env"), dict) else None
+    if step_env is not None and "VERSION" in step_env:
+        return step_env.get("VERSION")
+    return job_env.get("VERSION")
 
 
 def candidate_promotion_violations(source: str) -> list[str]:
