@@ -337,13 +337,14 @@ else:
         import yaml
         jobs = yaml.safe_load((root / ".github/workflows/packages.yml").read_text())["jobs"]
         self.assertEqual(
-            ["validate_publication_selection", "publish_candidate_feedz", "publish_candidate_nuget"],
+            ["validate_publication_selection", "publish_candidate_nuget"],
             jobs["select_release_evidence"]["needs"],
         )
         select_if = jobs["select_release_evidence"]["if"]
         self.assertIn("always()", select_if)
-        self.assertIn("needs.publish_candidate_feedz.result == 'success'", select_if)
+        self.assertIn("github.event_name == 'release'", select_if)
         self.assertIn("needs.publish_candidate_nuget.result == 'success'", select_if)
+        self.assertNotIn("needs.publish_candidate_feedz.result == 'success'", select_if)
         self.assertIn("inputs.verify_release_evidence_version != ''", select_if)
         self.assertEqual({"contents": "read"}, jobs["select_release_evidence"]["permissions"])
         self.assertEqual({"actions": "read", "contents": "read", "attestations": "read"},

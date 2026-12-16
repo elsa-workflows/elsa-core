@@ -17,6 +17,11 @@ Every command takes --version and fails closed on an unknown version or a missin
                               fail unless DIR holds exactly the pinned number of .nupkg files.
     evidence-eligible --version V
                               print true if the pin has an index attestation, otherwise false.
+    resolve-release --version V
+                              print GitHub step outputs for a published GitHub Release tag. Pins are
+                              read from this checkout (the workflow checks out main for that). pinned=true
+                              when the tag has a reviewed pin; pinned=false when nuget.org may rebuild.
+                              Stable 3.10.1+ and 3.11+ fail closed without a pin (no rebuild).
 
 Every check raises SystemExit with a reason; a failed check means nothing may be pushed.
 """
@@ -57,6 +62,8 @@ PRODUCER_WORKFLOWS = {
 PIN_FIELDS = ("run_id", "artifact_id", "source_sha", "archive_sha256", "manifest_sha256",
               "feedz_count", "nuget_count", "exclude_ids", "ancestry_branch")
 VERSION_KEY = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# Release tags carry no "v" prefix: 3.8.4, 3.8.0-rc2, 3.8.0-preview1.
+RELEASE_TAG = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 PACKAGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -191,16 +198,49 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
                predates_index_attestation=entry.get("predates_index_attestation") is True)
 
 
-def load_pin(version: str, pin_file: Path = PIN_FILE) -> Pin:
-    require(isinstance(version, str) and VERSION_KEY.fullmatch(version), f"{version!r} is not a version such as 3.10.1.")
+def load_pin_document(pin_file: Path = PIN_FILE) -> dict:
     try:
         document = json.loads(pin_file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise SystemExit(f"Pin file {pin_file} is unreadable: {error}") from None
     require(isinstance(document, dict) and all(isinstance(key, str) and VERSION_KEY.fullmatch(key) for key in document),
             "Pin file must be an object keyed only by version.")
+    return document
+
+
+def load_pin(version: str, pin_file: Path = PIN_FILE) -> Pin:
+    require(isinstance(version, str) and VERSION_KEY.fullmatch(version), f"{version!r} is not a version such as 3.10.1.")
+    document = load_pin_document(pin_file)
     require(version in document, f"No candidate pin for version {version}; add a reviewed entry to {pin_file.name}.")
     return validate_pin_entry(version, document[version])
+
+
+def nuget_org_requires_pin(version: str) -> bool:
+    """Stable 3.10.1+ and 3.11+ publish nuget.org from the reviewed pin; they must not rebuild."""
+    if not VERSION_KEY.fullmatch(version):
+        return False
+    major, minor, patch = (int(part) for part in version.split("."))
+    return (major, minor) > (3, 10) or ((major, minor) == (3, 10) and patch >= 1)
+
+
+def resolve_release(version: str, pin_file: Path = PIN_FILE) -> str:
+    """GitHub step outputs for a published GitHub Release tag against the pin file on this checkout.
+
+    The workflow checks out main before calling this, because a release event's github.sha is the
+    tagged commit and may not contain the reviewed pin.
+    """
+    require(isinstance(version, str) and RELEASE_TAG.fullmatch(version),
+            f"Tag {version!r} is not a release version such as 3.8.4 or 3.8.0-rc2.")
+    document = load_pin_document(pin_file)
+    if version in document:
+        validate_pin_entry(version, document[version])
+        return f"pinned=true\nversion={version}\n"
+    if nuget_org_requires_pin(version):
+        raise SystemExit(
+            f"nuget.org publication for {version} requires a reviewed pin on main; "
+            f"this tag has none. Add an entry to {pin_file.name} before publishing the GitHub Release."
+        )
+    return f"pinned=false\nversion={version}\n"
 
 
 def check_run_id(pin: Pin, run_id: int) -> None:
@@ -477,7 +517,7 @@ def pin_output(pin: Pin, feed: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("validate-pin", "retrieve", "verify", "pin-output", "count", "evidence-eligible"):
+    for name in ("validate-pin", "retrieve", "verify", "pin-output", "count", "evidence-eligible", "resolve-release"):
         command = sub.add_parser(name)
         command.add_argument("--version", required=True)
         if name == "retrieve":
@@ -490,6 +530,9 @@ def main(argv: list[str] | None = None) -> int:
             if name == "count":
                 command.add_argument("--dir", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "resolve-release":
+        sys.stdout.write(resolve_release(args.version))
+        return 0
     pin = load_pin(args.version)
     if args.command == "validate-pin":
         print(f"Pin entry for {pin.version} is valid.")

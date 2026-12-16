@@ -16,16 +16,9 @@ ACCEPTED = (
     ("refs/heads/main", {"feedz"}),
     ("refs/heads/feat/new-activity", {"feedz"}),
     ("refs/tags/3.8.4", set()),
-    ("refs/tags/3.8.5", {"nuget"}),
-    # 3.6.4 tag nuget is blocked below in REJECTED.
-    ("refs/tags/3.8.0-rc2", {"nuget"}),
-    ("refs/tags/2.17.0", {"nuget"}),
-    ("refs/tags/3.10.0", {"nuget"}),
-    ("refs/tags/3.10.0-rc1", {"nuget"}),
     ("refs/tags/3.10.0-rc1", {"npm"}),
     ("refs/tags/3.10.0-rc1", {"feedz"}),
     ("refs/tags/3.10.1-preview.2", {"feedz"}),
-    ("refs/tags/3.10.1-preview.2", {"nuget"}),
     ("refs/heads/main", {"coverage"}),
     ("refs/heads/release/3.6.1", {"coverage"}),
     ("refs/heads/main", {"feedz", "coverage"}),
@@ -33,26 +26,29 @@ ACCEPTED = (
 
 # Each rejection names the reason it must be rejected for, so a case cannot pass on an unrelated error.
 REJECTED = (
-    ("refs/heads/main", {"nuget"}, "requires a release tag"),
+    ("refs/heads/main", {"nuget"}, "published GitHub Release"),
     ("refs/heads/main", {"npm"}, "requires a release tag"),
-    ("refs/heads/3.8.5", {"nuget"}, "requires a release tag"),
+    ("refs/heads/3.8.5", {"nuget"}, "published GitHub Release"),
     ("refs/tags/3.8.5", {"feedz"}, "limited to 3.10.x prerelease"),
-    ("refs/tags/3.6.4", {"nuget"}, "requires a pinned candidate"),
-    ("refs/tags/03.6.4", {"nuget"}, "requires a pinned candidate"),
+    ("refs/tags/3.8.5", {"nuget"}, "published GitHub Release"),
+    ("refs/tags/3.6.4", {"nuget"}, "published GitHub Release"),
+    ("refs/tags/03.6.4", {"nuget"}, "published GitHub Release"),
     ("refs/tags/3.6.4", {"npm"}, "does not publish Studio npm"),
-    ("refs/tags/3.11.0", {"nuget"}, "requires a sealed candidate"),
-    ("refs/tags/03.11.0", {"nuget"}, "requires a sealed candidate"),
-    ("refs/tags/3.11.0-preview.1", {"nuget"}, "requires a sealed candidate"),
+    ("refs/tags/3.11.0", {"nuget"}, "published GitHub Release"),
+    ("refs/tags/03.11.0", {"nuget"}, "published GitHub Release"),
+    ("refs/tags/3.11.0-preview.1", {"nuget"}, "published GitHub Release"),
+    ("refs/tags/3.10.0", {"nuget"}, "published GitHub Release"),
+    ("refs/tags/3.10.0-rc1", {"nuget"}, "published GitHub Release"),
     ("refs/tags/3.8.0-rc2", {"feedz"}, "limited to 3.10.x prerelease"),
     ("refs/tags/3.10.0", {"feedz"}, "owned by the candidate promotion mode"),
     ("refs/tags/3.10.0", {"npm"}, "fail-closed"),
     ("refs/tags/3.10.1", {"feedz"}, "owned by the candidate promotion mode"),
-    ("refs/tags/3.10.0", {"feedz", "nuget"}, "owned by the candidate promotion mode"),
-    ("refs/tags/03.10.0", {"nuget"}, "canonical 3.10."),
+    ("refs/tags/3.10.0", {"feedz", "nuget"}, "published GitHub Release"),
+    ("refs/tags/03.10.0", {"nuget"}, "published GitHub Release"),
     ("refs/tags/3.010.0", {"feedz"}, "canonical 3.10."),
-    ("refs/tags/3.10.01", {"nuget"}, "canonical patch number"),
+    ("refs/tags/3.10.01", {"nuget"}, "published GitHub Release"),
     ("refs/tags/3.10.01", {"feedz"}, "canonical patch number"),
-    ("refs/tags/3.10.01-rc1", {"nuget"}, "canonical patch number"),
+    ("refs/tags/3.10.01-rc1", {"nuget"}, "published GitHub Release"),
     ("refs/tags/v3.10.0", set(), "not a release version"),
     ("refs/tags/v3.10.0", {"feedz"}, "not a release version"),
     ("refs/tags/v3.8.5", {"nuget"}, "not a release version"),
@@ -111,8 +107,8 @@ class SelectionErrorsTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "must be an object"):
                 legacy_release_pin_versions(pin_file)
 
-    def test_tag_run_for_legacy_pinned_364_is_blocked(self):
-        self.assertIn("requires a pinned candidate", " ".join(errors("refs/tags/3.6.4", {"nuget"})))
+    def test_tag_run_for_legacy_pinned_364_cannot_dispatch_nuget(self):
+        self.assertIn("published GitHub Release", " ".join(errors("refs/tags/3.6.4", {"nuget"})))
 
     def test_accepts_matching_selections(self):
         for ref, selected in ACCEPTED:
@@ -131,22 +127,17 @@ class SelectionErrorsTests(unittest.TestCase):
             with self.subTest(selector=selector), self.assertRaises(TypeError):
                 selection_errors("refs/tags/3.10.0", **{selector: True})
         self.assertIn("owned by the candidate promotion mode", " ".join(errors("refs/tags/3.10.0", {"feedz"})))
-        self.assertEqual([], errors("refs/tags/3.10.0", {"nuget"}))
+        self.assertIn("published GitHub Release", " ".join(errors("refs/tags/3.10.0", {"nuget"})))
         self.assertEqual([], errors("refs/tags/3.10.0-rc1", {"feedz"}))
-        self.assertEqual([], errors("refs/tags/3.8.5", {"nuget"}))
-        self.assertEqual([], errors("refs/tags/3.9.1", {"nuget"}))
-        self.assertEqual([], errors("refs/tags/3.10.0", {"nuget"}, exclude_ids="Elsa"))
+        self.assertIn("published GitHub Release", " ".join(errors("refs/tags/3.8.5", {"nuget"})))
+        self.assertIn("published GitHub Release", " ".join(errors("refs/tags/3.9.1", {"nuget"})))
         self.assertIn(
-            "exclude_ids is only accepted",
-            " ".join(errors("refs/tags/3.10.0-rc1", {"nuget"}, exclude_ids="Elsa")),
-        )
-        self.assertIn(
-            "exclude_ids is only accepted",
-            " ".join(errors("refs/tags/3.8.5", {"nuget"}, exclude_ids="Elsa")),
-        )
-        self.assertIn(
-            "exclude_ids is only accepted",
+            "exclude_ids is not accepted on workflow_dispatch",
             " ".join(errors("refs/tags/3.10.0", set(), exclude_ids="Elsa")),
+        )
+        self.assertIn(
+            "exclude_ids is not accepted on workflow_dispatch",
+            " ".join(errors("refs/tags/3.10.0-rc1", {"feedz"}, exclude_ids="Elsa")),
         )
 
     def test_candidate_promotion_is_main_only_and_exclusive(self):
@@ -154,7 +145,7 @@ class SelectionErrorsTests(unittest.TestCase):
         self.assertEqual([], errors("refs/heads/main", set(), promote="3.10.2"))
         self.assertEqual([], errors("refs/heads/main", set(), promote="3.11.0"))
         self.assertEqual([], errors("refs/heads/main", set(), promote="3.6.4"))
-        self.assertEqual([], errors("refs/heads/main", set(), promote="3.6.4", target="nuget"))
+        self.assertIn("published GitHub Release", " ".join(errors("refs/heads/main", set(), promote="3.6.4", target="nuget")))
         self.assertIn("requires refs/heads/main", " ".join(errors("refs/heads/release/3.11.0", set(), promote="3.11.0")))
         for ref in ("refs/heads/release/3.10.0", "refs/heads/feature/x", "refs/tags/3.10.1", "refs/tags/3.10.0"):
             with self.subTest(ref=ref):
@@ -168,10 +159,11 @@ class SelectionErrorsTests(unittest.TestCase):
             with self.subTest(version=version):
                 self.assertIn("is not a version", " ".join(errors("refs/heads/main", set(), promote=version)))
 
-    def test_promote_target_accepts_all_feedz_nuget_with_a_version(self):
-        for target in ("all", "feedz", "nuget"):
+    def test_promote_target_accepts_all_and_feedz_and_rejects_nuget(self):
+        for target in ("all", "feedz"):
             with self.subTest(target=target):
                 self.assertEqual([], errors("refs/heads/main", set(), promote="3.10.1", target=target))
+        self.assertIn("published GitHub Release", " ".join(errors("refs/heads/main", set(), promote="3.10.1", target="nuget")))
         self.assertEqual([], errors("refs/heads/main", set()))
 
     def test_promote_target_fails_closed_on_an_unknown_value(self):
@@ -215,7 +207,7 @@ class SelectionScriptTests(unittest.TestCase):
 
     def test_accepted_selection_exits_zero(self):
         cases = (
-            ("refs/tags/3.10.0", {"nuget": "true"}),
+            ("refs/heads/main", {"promote": "3.10.1"}),
             ("refs/tags/3.10.0-rc1", {"feedz": "true"}),
         )
         for ref, kwargs in cases:
@@ -236,14 +228,22 @@ class SelectionScriptTests(unittest.TestCase):
                 self.assertIn("PUBLISH_NUGET must be 'true' or 'false'", result.stderr)
 
     def test_promote_target_in_the_environment(self):
-        for target in ("all", "feedz", "nuget"):
+        for target in ("all", "feedz"):
             result = self.run_script("refs/heads/main", promote="3.10.1", target=target)
             self.assertEqual(0, result.returncode, result.stderr)
+        nuget_target = self.run_script("refs/heads/main", promote="3.10.1", target="nuget")
+        self.assertEqual(1, nuget_target.returncode)
+        self.assertIn("published GitHub Release", nuget_target.stderr)
         for target in ("", "both"):
             result = self.run_script("refs/heads/main", promote="3.10.1", target=target)
             self.assertEqual(1, result.returncode)
             self.assertIn("promote_target", result.stderr)
         self.assertEqual(1, self.run_script("refs/heads/main", target="nuget").returncode)
+
+    def test_publish_nuget_dispatch_is_rejected(self):
+        result = self.run_script("refs/tags/3.10.0", nuget="true")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("published GitHub Release", result.stderr)
 
     def test_candidate_promotion_runs_from_main_only(self):
         accepted = self.run_script("refs/heads/main", promote="3.10.1")
@@ -252,18 +252,13 @@ class SelectionScriptTests(unittest.TestCase):
         self.assertEqual(1, rejected.returncode)
         self.assertIn("requires refs/heads/main", rejected.stderr)
 
-    def test_exclude_ids_is_rejected_except_on_stable_310_nuget(self):
-        accepted = self.run_script("refs/tags/3.10.0", nuget="true", exclude_ids="Elsa")
-        self.assertEqual(0, accepted.returncode, accepted.stderr)
+    def test_exclude_ids_is_rejected_on_dispatch(self):
+        rejected = self.run_script("refs/tags/3.10.0", exclude_ids="Elsa")
+        self.assertEqual(1, rejected.returncode)
+        self.assertIn("exclude_ids is not accepted on workflow_dispatch", rejected.stderr)
         rejected = self.run_script("refs/tags/3.10.0-rc1", nuget="true", exclude_ids="Elsa")
         self.assertEqual(1, rejected.returncode)
-        self.assertIn("exclude_ids is only accepted", rejected.stderr)
-        rejected = self.run_script("refs/tags/3.8.5", nuget="true", exclude_ids="Elsa")
-        self.assertEqual(1, rejected.returncode)
-        self.assertIn("exclude_ids is only accepted", rejected.stderr)
-        rejected = self.run_script("refs/tags/3.10.0", nuget="false", exclude_ids="Elsa")
-        self.assertEqual(1, rejected.returncode)
-        self.assertIn("exclude_ids is only accepted", rejected.stderr)
+        self.assertIn("exclude_ids is not accepted on workflow_dispatch", rejected.stderr)
 
     def test_release_evidence_reverify_is_main_only_and_exclusive(self):
         self.assertEqual([], errors("refs/heads/main", set(), verify="3.10.3"))

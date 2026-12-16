@@ -1,5 +1,13 @@
 name: Packages
 
+# Publication order for a pin-driven Elsa 3 release:
+#   1. Feedz and QA via workflow_dispatch (promote_candidate_version on main).
+#   2. Tag and GitHub Release (human; this workflow does not create them).
+#   3. nuget.org from that GitHub Release publication, using the reviewed pin on main.
+# workflow_dispatch cannot publish to nuget.org (publish_nuget, promote_target nuget, and
+# promote_target all are all Feedz-only or rejected). Pins live on main; a release event's
+# github.sha is the tagged commit, so pin-driven jobs check out refs/heads/main for the pin.
+
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +17,7 @@ on:
         type: boolean
         default: false
       publish_nuget:
-        description: Publish a release-tag package to NuGet.org for this run (requires publisher approval). 3.11 NuGet publication is only enabled through promote_candidate_version.
+        description: Rejected. nuget.org publishes only when the matching GitHub Release is published, not from workflow_dispatch.
         required: true
         type: boolean
         default: false
@@ -24,17 +32,17 @@ on:
         type: boolean
         default: false
       exclude_ids:
-        description: Optional comma-separated package IDs skipped by a publish_nuget dispatch on a stable 3.10 tag. Empty means none. Rejected on any other path.
+        description: Rejected on workflow_dispatch. nuget.org exclusions come from the reviewed pin on main.
         required: false
         type: string
         default: ''
       promote_candidate_version:
-        description: Promote the already-built candidate pinned for this version in .github/release-pins/consolidated.json (for example 3.11.0) to Feedz and nuget.org, each behind its environment approval. Main only; no rebuild, no tag. Leave empty for every other run.
+        description: Promote the already-built candidate pinned for this version in .github/release-pins/consolidated.json (for example 3.11.0) to Feedz for QA. nuget.org is not a dispatch target; it publishes when the matching GitHub Release is published. Main only; no rebuild, no tag. Leave empty for every other run.
         required: false
         type: string
         default: ''
       promote_target:
-        description: Which publisher a candidate promotion runs, only with promote_candidate_version. all runs Feedz and nuget.org; feedz or nuget runs just that one. Every verification step runs either way. Leave as all for every other run.
+        description: Which Feedz publisher a candidate promotion runs, only with promote_candidate_version. all and feedz publish Feedz only. nuget is rejected; nuget.org publishes from the GitHub Release. Leave as all for every other run.
         required: true
         type: choice
         options:
@@ -95,10 +103,38 @@ jobs:
           VERIFY_RELEASE_EVIDENCE_VERSION: ${{ inputs.verify_release_evidence_version }}
         run: python3 scripts/validate_packages_publication_selection.py
 
+  resolve_release_pin:
+    name: Resolve the release pin from main
+    # A release event runs against the tag. Pins live on main, so this job checks out
+    # refs/heads/main rather than the tagged commit.
+    if: ${{ github.event_name == 'release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      pinned: ${{ steps.resolve.outputs.pinned }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/heads/main
+          sparse-checkout: |
+            scripts
+            .github/release-pins
+          persist-credentials: false
+          fetch-depth: 1
+      - id: resolve
+        env:
+          VERSION: ${{ github.event.release.tag_name }}
+        run: python3 scripts/verify_consolidated_candidate.py resolve-release --version "$VERSION" >> "$GITHUB_OUTPUT"
+
   test_unit_integration:
     name: Test unit/integration with coverage
-    # A candidate promotion or a release-evidence re-verify uses already-built bytes: nothing is built or tested.
-    if: ${{ inputs.promote_candidate_version == '' && inputs.verify_release_evidence_version == '' }}
+    # A candidate promotion, a pin-driven GitHub Release, or a release-evidence re-verify uses
+    # already-built bytes: nothing is built or tested.
+    needs: resolve_release_pin
+    if: ${{ !cancelled() && inputs.promote_candidate_version == '' && inputs.verify_release_evidence_version == '' && (needs.resolve_release_pin.result == 'skipped' || needs.resolve_release_pin.outputs.pinned != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -199,8 +235,10 @@ jobs:
 
   test_component:
     name: Test component with coverage
-    # A candidate promotion or a release-evidence re-verify uses already-built bytes: nothing is built or tested.
-    if: ${{ inputs.promote_candidate_version == '' && inputs.verify_release_evidence_version == '' }}
+    # A candidate promotion, a pin-driven GitHub Release, or a release-evidence re-verify uses
+    # already-built bytes: nothing is built or tested.
+    needs: resolve_release_pin
+    if: ${{ !cancelled() && inputs.promote_candidate_version == '' && inputs.verify_release_evidence_version == '' && (needs.resolve_release_pin.result == 'skipped' || needs.resolve_release_pin.outputs.pinned != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -490,15 +528,17 @@ jobs:
 
   publish_nuget:
     name: Publish release to nuget.org
-    needs: [build, validate_publication_selection]
+    needs: [build, resolve_release_pin]
     runs-on: ubuntu-latest
     # 30 minutes against the push action's 20-minute deadline: the action stops
     # starting pushes once its own deadline passes, so the runner never has to
     # cancel a publish half-done. Move the two together.
     timeout-minutes: 30
-    # NuGet publication requires an explicit dispatch on a release tag. Stable
-    # 3.10.0 stages the pinned candidate; other tags push this run's pack.
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_nuget && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') }}
+    # Unpinned GitHub Release tags rebuild-and-publish. Pin-driven versions use
+    # publish_candidate_nuget instead (already-built bytes, pin from main). 3.11
+    # never rebuilds. workflow_dispatch cannot reach this job.
+    if: ${{ github.event_name == 'release' && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') && needs.resolve_release_pin.outputs.pinned != 'true' }}
+    environment: nuget-org
     permissions:
       contents: read
       actions: read # Stable 3.10.x reads the pinned candidate artifact; unused on other tags.
@@ -718,15 +758,17 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
-  # --- Candidate promotion (promote_candidate_version) ---------------------------------------------------
-  # Installs an already-built, unpublished candidate pinned in .github/release-pins/consolidated.json to Feedz
-  # and nuget.org. The same steps run for every version: adding a version is one reviewed pin entry. Nothing is
-  # rebuilt and no tag is created (Release pushes the tag manually after the uploads succeed). Guards live in
-  # scripts/verify_consolidated_candidate.py and are tested in scripts/test_consolidated_candidate.py.
+  # --- Candidate promotion -------------------------------------------------------------------------------
+  # Installs an already-built, unpublished candidate pinned in .github/release-pins/consolidated.json.
+  # Feedz is a dispatch-only QA feed (promote_candidate_version on main). nuget.org publishes only when
+  # the matching GitHub Release is published, using the pin from main (the tagged commit may not have it).
+  # The same steps run for every version: adding a version is one reviewed pin entry. Nothing is rebuilt
+  # and this workflow does not create a tag. Guards live in scripts/verify_consolidated_candidate.py and
+  # are tested in scripts/test_consolidated_candidate.py.
   validate_candidate_pin:
     name: Validate the candidate pin
-    needs: validate_publication_selection
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_candidate_version != '' }}
+    needs: [validate_publication_selection, resolve_release_pin]
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.promote_candidate_version != '' && needs.validate_publication_selection.result == 'success') || (github.event_name == 'release' && needs.resolve_release_pin.result == 'success' && needs.resolve_release_pin.outputs.pinned == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -734,6 +776,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
           sparse-checkout: |
             scripts
             .github/release-pins
@@ -743,7 +786,7 @@ jobs:
           python-version: '3.12'
       - name: Fail before any download on an unknown version or a missing or malformed pin field
         env:
-          VERSION: ${{ inputs.promote_candidate_version }}
+          VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.promote_candidate_version }}
         run: python3 scripts/verify_consolidated_candidate.py validate-pin --version "$VERSION"
 
   retrieve_candidate:
@@ -758,14 +801,23 @@ jobs:
       contents: read
     steps:
       - name: Require the reviewed repository and ref
+        env:
+          VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.promote_candidate_version }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'elsa-workflows/elsa-core'
-          test "$GITHUB_REF" = 'refs/heads/main'
-          test "$GITHUB_REF_TYPE" = 'branch'
           test "$GITHUB_RUN_ATTEMPT" = '1'
+          if [ "$GITHUB_EVENT_NAME" = 'release' ]; then
+            test "$GITHUB_REF" = "refs/tags/$VERSION"
+            test "$GITHUB_REF_TYPE" = 'tag'
+            test "$GITHUB_REF_NAME" = "$VERSION"
+          else
+            test "$GITHUB_REF" = 'refs/heads/main'
+            test "$GITHUB_REF_TYPE" = 'branch'
+          fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
           sparse-checkout: |
             scripts
             .github/release-pins
@@ -782,7 +834,7 @@ jobs:
       - name: Fetch run, artifact and ancestry metadata and the artifact; verify run, artifact, source, ancestry and hashes
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.promote_candidate_version }}
+          VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.promote_candidate_version }}
         run: python3 scripts/verify_consolidated_candidate.py retrieve --version "$VERSION" --output "$RUNNER_TEMP/transport"
       - name: Transfer the verified bytes to the publish jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -796,8 +848,8 @@ jobs:
   publish_candidate_feedz:
     name: Publish the pinned candidate to Feedz
     needs: retrieve_candidate
-    # Keys on the target only, never on a version. Retrieval and every verification above it always run.
-    if: ${{ inputs.promote_target == 'all' || inputs.promote_target == 'feedz' }}
+    # Dispatch only. Retrieval and every verification above it always run. nuget.org is not a dispatch target.
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.promote_target == 'all' || inputs.promote_target == 'feedz') }}
     environment: feedz-publish
     # One feedz promotion per version at a time; a second dispatch waits instead of racing.
     concurrency:
@@ -818,6 +870,7 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = '1'
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
           sparse-checkout: |
             .github/actions
             .github/release-pins
@@ -836,12 +889,12 @@ jobs:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
           ACTIONS_READ_TOKEN: ''
-          VERSION: ${{ inputs.promote_candidate_version }}
+          VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.promote_candidate_version }}
         run: python3 scripts/verify_consolidated_candidate.py verify --version "$VERSION" --transport "$RUNNER_TEMP/transport" --stage "$GITHUB_WORKSPACE"
       - name: Guard the full ID set before Feedz
         env:
           PACKAGES_DIR: ${{ github.workspace }}
-          VERSION: ${{ inputs.promote_candidate_version }}
+          VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.promote_candidate_version }}
         run: |
           set -euo pipefail
           python3 scripts/validate_packages_id_set.py
@@ -854,14 +907,14 @@ jobs:
 
   publish_candidate_nuget:
     name: Publish the pinned candidate to nuget.org
-    # On 'all', nuget.org waits for Feedz and runs only if Feedz succeeded. On 'nuget', Feedz is skipped
-    # and !cancelled() stops that skip from also skipping this job; the pin and retrieval must still succeed.
-    needs: [validate_candidate_pin, retrieve_candidate, publish_candidate_feedz]
-    if: ${{ !cancelled() && needs.validate_candidate_pin.result == 'success' && needs.retrieve_candidate.result == 'success' && (inputs.promote_target == 'all' || inputs.promote_target == 'nuget') && (needs.publish_candidate_feedz.result == 'success' || (inputs.promote_target == 'nuget' && needs.publish_candidate_feedz.result == 'skipped')) }}
+    # GitHub Release only. workflow_dispatch cannot reach this job. Retrieval must succeed; Feedz is a
+    # prior QA dispatch, not a need of this run.
+    needs: retrieve_candidate
+    if: ${{ github.event_name == 'release' }}
     environment: nuget-org
-    # One nuget promotion per version at a time; a second dispatch waits instead of racing.
+    # One nuget.org publication per version at a time; a second run waits instead of racing.
     concurrency:
-      group: promote-candidate-nuget-${{ inputs.promote_candidate_version }}
+      group: promote-candidate-nuget-${{ github.event.release.tag_name }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -870,14 +923,19 @@ jobs:
       id-token: write # Lets this job request the OIDC token that nuget.org exchanges for a temporary API key.
     steps:
       - name: Require the reviewed repository and ref
+        env:
+          VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.promote_candidate_version }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'elsa-workflows/elsa-core'
-          test "$GITHUB_REF" = 'refs/heads/main'
-          test "$GITHUB_REF_TYPE" = 'branch'
+          test "$GITHUB_EVENT_NAME" = 'release'
+          test "$GITHUB_REF" = "refs/tags/$VERSION"
+          test "$GITHUB_REF_TYPE" = 'tag'
+          test "$GITHUB_REF_NAME" = "$VERSION"
           test "$GITHUB_RUN_ATTEMPT" = '1'
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
           sparse-checkout: |
             .github/actions
             .github/release-pins
@@ -895,18 +953,18 @@ jobs:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
           ACTIONS_READ_TOKEN: ''
-          VERSION: ${{ inputs.promote_candidate_version }}
+          VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.promote_candidate_version }}
         run: python3 scripts/verify_consolidated_candidate.py verify --version "$VERSION" --transport "$RUNNER_TEMP/transport" --stage "$GITHUB_WORKSPACE"
       - name: Read the pinned exclusions
         id: pin
         env:
-          VERSION: ${{ inputs.promote_candidate_version }}
+          VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.promote_candidate_version }}
         run: python3 scripts/verify_consolidated_candidate.py pin-output --version "$VERSION" --feed nuget >> "$GITHUB_OUTPUT"
       - name: Guard the ID set (pinned exclusions applied) before nuget.org
         env:
           PACKAGES_DIR: ${{ github.workspace }}
           EXCLUDE_IDS: ${{ steps.pin.outputs.exclude_ids }}
-          VERSION: ${{ inputs.promote_candidate_version }}
+          VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.promote_candidate_version }}
         run: |
           set -euo pipefail
           python3 scripts/validate_packages_id_set.py
@@ -929,14 +987,14 @@ jobs:
   # Existing publish job names, environments and permissions are unchanged.
   select_release_evidence:
     name: Admit release evidence
-    needs: [validate_publication_selection, publish_candidate_feedz, publish_candidate_nuget]
-    if: ${{ always() && !cancelled() && github.repository == 'elsa-workflows/elsa-core' && github.ref == 'refs/heads/main' && ((needs.publish_candidate_feedz.result == 'success' && needs.publish_candidate_nuget.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.verify_release_evidence_version != '' && needs.validate_publication_selection.result == 'success')) }}
+    needs: [validate_publication_selection, publish_candidate_nuget]
+    if: ${{ always() && !cancelled() && github.repository == 'elsa-workflows/elsa-core' && ((github.event_name == 'release' && needs.publish_candidate_nuget.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.verify_release_evidence_version != '' && github.ref == 'refs/heads/main' && needs.validate_publication_selection.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     env:
-      VERSION: ${{ inputs.verify_release_evidence_version || inputs.promote_candidate_version }}
+      VERSION: ${{ inputs.verify_release_evidence_version || github.event.release.tag_name }}
     outputs:
       version: ${{ steps.admit.outputs.version }}
       source: ${{ steps.admit.outputs.source }}
@@ -944,6 +1002,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
           persist-credentials: false
           sparse-checkout: |
             scripts
@@ -1003,6 +1062,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
@@ -1118,6 +1178,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
           persist-credentials: false
       - name: Verify anonymously downloaded release assets and both public feeds on a clean runner
         env:

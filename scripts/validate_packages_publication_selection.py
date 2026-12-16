@@ -13,7 +13,9 @@ build and every publisher. The ref and inputs arrive as environment variables, n
     PROMOTE_CANDIDATE_VERSION
                            inputs.promote_candidate_version (optional; empty means not a candidate promotion)
     PROMOTE_TARGET         inputs.promote_target (all, feedz or nuget; anything else fails closed; only
-                           all is accepted without a promote_candidate_version)
+                           all is accepted without a promote_candidate_version). nuget is always rejected:
+                           nuget.org publishes from a GitHub Release, not from dispatch. all and feedz
+                           publish Feedz only.
     VERIFY_RELEASE_EVIDENCE_VERSION
                            inputs.verify_release_evidence_version (optional; empty means not a
                            release-evidence re-verify)
@@ -88,6 +90,8 @@ def selection_errors(
         return [f"promote_target {target!r} must be one of {', '.join(PROMOTE_TARGETS)}."]
     if target != "all" and not promote and not verify:
         return [f"promote_target {target!r} is only accepted together with promote_candidate_version."]
+    if nuget:
+        errors.append("nuget.org publication requires a published GitHub Release, not a publish_nuget dispatch.")
     if verify:
         if ref != PROMOTE_REF:
             errors.append(f"Release evidence re-verify requires {PROMOTE_REF}.")
@@ -103,43 +107,40 @@ def selection_errors(
                 errors.append(f"verify_release_evidence_version cannot be combined with {name}.")
         return errors
     if promote:
-        # Candidate promotion is its own mode: main only, a version, and none of the other publication switches.
+        # Candidate promotion is Feedz-only from dispatch: main only, a version, and none of the other
+        # publication switches. nuget.org publishes when the matching GitHub Release is published.
         if ref != PROMOTE_REF:
             errors.append(f"Candidate promotion requires {PROMOTE_REF}.")
         if not is_allowed_promote_version(promote):
             errors.append(f"promote_candidate_version {promote!r} is not a version such as 3.10.1.")
+        if target == "nuget":
+            errors.append("nuget.org publication requires a published GitHub Release, not promote_target nuget.")
         for selected, name in ((feedz, "publish_preview_feedz"), (nuget, "publish_nuget"), (npm, "publish_npm"),
                                (coverage, "deploy_coverage"), (parse_exclude_ids(exclude_ids), "exclude_ids")):
             if selected:
                 errors.append(f"promote_candidate_version cannot be combined with {name}.")
         return errors
     if ref.startswith("refs/heads/"):
-        if nuget:
-            errors.append("NuGet.org publication requires a release tag ref, not a branch.")
         if npm:
             errors.append("Studio npm publication requires a release tag ref, not a branch.")
     elif ref.startswith("refs/tags/"):
         tag = ref[len("refs/tags/"):]
         if not RELEASE_TAG.fullmatch(tag):
-            return [f"Tag {tag!r} is not a release version such as 3.8.4 or 3.8.0-rc2."]
+            return [*errors, f"Tag {tag!r} is not a release version such as 3.8.4 or 3.8.0-rc2."]
         # 3.10.x prerelease tags may still publish to Feedz at the tag version.
         # Stable 3.10.x Feedz is owned only by the candidate promotion mode of packages.yml.
-        # nuget.org still accepts any release-version tag, including stable 3.10.x.
+        # nuget.org is not a dispatch target; it publishes from the GitHub Release.
         major, minor = (int(part) for part in tag.split(".")[:2])
         published = release_version(tag)
         legacy_pins = legacy_release_pin_versions()
-        if nuget and published in legacy_pins:
-            errors.append("NuGet publication for this version requires a pinned candidate on the protected promotion path.")
         if npm and published in legacy_pins:
             errors.append("This version does not publish Studio npm packages.")
-        if (major, minor) == (3, 11) and nuget:
-            errors.append("3.11 NuGet publication requires a sealed candidate on the protected promotion path.")
         feedz_from_tag = (major, minor) == (3, 10)
         if feedz_from_tag and not tag.startswith("3.10."):
             # NuGet would normalize 03.10.0 to 3.10.0, and the Feedz job matches the literal 3.10. prefix.
-            return [f"Tag {tag!r} names a 3.10 release without the canonical 3.10. prefix."]
+            return [*errors, f"Tag {tag!r} names a 3.10 release without the canonical 3.10. prefix."]
         if feedz_from_tag and not CANONICAL_310.fullmatch(tag):
-            return [f"Tag {tag!r} names a 3.10 release without a canonical patch number."]
+            return [*errors, f"Tag {tag!r} names a 3.10 release without a canonical patch number."]
         if feedz and is_stable_310(tag):
             errors.append("Feedz publication for stable 3.10.x is owned by the candidate promotion mode of packages.yml (promote_candidate_version).")
         elif feedz and not feedz_from_tag:
@@ -147,13 +148,11 @@ def selection_errors(
         if npm and is_stable_310(tag):
             errors.append("Studio npm publication for stable 3.10.x stays fail-closed until the 231-ID nuget.org promote guard can pass.")
     else:
-        return [f"Ref {ref!r} is neither a branch nor a tag."]
+        return [*errors, f"Ref {ref!r} is neither a branch nor a tag."]
     if coverage and ref not in COVERAGE_REFS:
         errors.append(f"Coverage deployment requires {' or '.join(COVERAGE_REFS)}.")
     if parse_exclude_ids(exclude_ids):
-        tag = ref[len("refs/tags/"):] if ref.startswith("refs/tags/") else ""
-        if not (nuget and tag and is_stable_310(tag)):
-            errors.append("exclude_ids is only accepted on a publish_nuget dispatch for a stable 3.10 tag.")
+        errors.append("exclude_ids is not accepted on workflow_dispatch; nuget.org exclusions come from the reviewed pin.")
     return errors
 
 
