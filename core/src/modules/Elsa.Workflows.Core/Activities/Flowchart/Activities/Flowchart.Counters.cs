@@ -486,12 +486,22 @@ public partial class Flowchart
     private async ValueTask OnCounterFlowActivityCanceledAsync(CancelSignal signal, SignalContext context)
     {
         var flowchartContext = context.ReceiverActivityExecutionContext;
+        var cancelledActivityContext = context.SenderActivityExecutionContext;
+
+        // A cancellation below this flowchart — inside a structured composite such as a
+        // Fork or While node — bubbles up here as well, but the sender is the composite's
+        // own child, not a node of this flowchart: scheduling its outbound connections
+        // would trip the dangling-activity guard. The composite manages its own flow
+        // (#8466); only a direct child of this flowchart contributes to it here.
+        if (cancelledActivityContext.ParentActivityExecutionContext != flowchartContext)
+            return;
+
         await CompleteIfNoPendingWorkAsync(flowchartContext);
         var flowchart = (Flowchart)flowchartContext.Activity;
         var flowGraph = flowchartContext.GetFlowGraph();
         var flowScope = flowchart.GetFlowScope(flowchartContext);
 
         // Propagate canceled connections visited count by scheduling with Outcomes.Empty
-        await MaybeScheduleOutboundActivitiesAsync(flowGraph, flowScope, flowchartContext, context.SenderActivityExecutionContext.Activity, context.SenderActivityExecutionContext, Outcomes.Empty, OnChildCompletedAsync);
+        await MaybeScheduleOutboundActivitiesAsync(flowGraph, flowScope, flowchartContext, cancelledActivityContext.Activity, cancelledActivityContext, Outcomes.Empty, OnChildCompletedAsync);
     }
 }
