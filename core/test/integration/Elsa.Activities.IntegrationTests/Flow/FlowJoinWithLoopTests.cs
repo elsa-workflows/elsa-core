@@ -63,6 +63,46 @@ public class FlowJoinWithLoopTests(ITestOutputHelper testOutputHelper)
     }
 
     [Theory]
+    [InlineData(FlowchartExecutionMode.TokenBased)]
+    [InlineData(FlowchartExecutionMode.CounterBased)]
+    public async Task Join_WaitsForTheLoopBranch_WhenTheJoinAlsoConnectsIntoTheLoop(FlowchartExecutionMode executionMode)
+    {
+        // Arrange: the same loop as above, plus a forward connection from the join into the loop body.
+        //   Start -> Review; Review False -> Rework (waits) -> Review (loop); Review True -> Join
+        //   Start -> Other -> Join; Join -> Rework; Join -> Active
+        var reviews = 0;
+        var start = new Start();
+        var review = new FlowDecision(_ => Log(++reviews > 1 ? "approved" : "rejected") == "approved");
+        var rework = new WaitForResume();
+        var other = Logger("other");
+        var join = new FlowJoin { Mode = new(FlowJoinMode.WaitAllActive) };
+        var active = Logger("ACTIVE");
+        var flowchart = new Flowchart
+        {
+            Start = start,
+            Activities = { start, review, rework, other, join, active },
+            Connections =
+            {
+                new(start, review),
+                new(new Endpoint(review, "False"), new Endpoint(rework)),
+                new(rework, review),
+                new(new Endpoint(review, "True"), new Endpoint(join)),
+                new(start, other),
+                new(other, join),
+                new(join, rework),
+                new(join, active)
+            }
+        };
+
+        // Act
+        var state = await RunAndResumeAsync(flowchart, executionMode, rework);
+
+        // Assert
+        AssertActiveRanOnceAfter("approved");
+        AssertFinished(state);
+    }
+
+    [Theory]
     [InlineData(FlowJoinMode.WaitAll)]
     [InlineData(FlowJoinMode.WaitAllActive)]
     public async Task Join_RunsOnceAfterTheLoopExitsFromADecisionInsideTheLoop(FlowJoinMode joinMode)

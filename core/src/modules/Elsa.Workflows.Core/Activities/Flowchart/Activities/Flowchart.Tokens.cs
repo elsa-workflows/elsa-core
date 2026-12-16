@@ -269,41 +269,30 @@ public partial class Flowchart
     /// </summary>
     private static bool HasActiveUpstreamWork(FlowGraph flowGraph, List<Token> tokens, IActivity join)
     {
-        // The join and everything it reaches over forward connections run after the join (in this activation or a later loop
-        // iteration), so they are never upstream work, even when a loop-back connection leads from them to the join's inbound path.
-        var downstream = Reach(join, activity => flowGraph.GetOutboundConnections(activity)
-            .Where(c => !flowGraph.IsBackwardConnection(c, out _))
-            .Select(c => c.Target.Activity));
+        // Forward ancestors, plus the activities of loops that feed them without containing the join: work inside such a loop
+        // (e.g. Review -> Rework -> Review -> Join) can still lead to the join. A loop that contains the join runs after it
+        // (in this or a later iteration), so its activities are not upstream; counting them would make chained joins inside one
+        // loop wait on each other.
+        var upstream = new HashSet<IActivity>(flowGraph.GetAncestorActivities(join));
+        var upstreamLoops = flowGraph.GetLoopBackConnections()
+            .Select(flowGraph.GetLoopActivities)
+            .Where(loop => !loop.Contains(join))
+            .ToList();
 
-        // Walk inbound connections, including loop-backs, so work inside a loop that returns to an inbound path of the join
-        // (e.g. Review -> Rework -> Review -> Join) counts as upstream.
-        var upstream = Reach(join, activity => flowGraph.GetInboundConnections(activity)
-            .Select(c => c.Source.Activity)
-            .Where(source => !downstream.Contains(source)));
-
-        var upstreamIds = upstream.Where(x => x != join).Select(x => x.Id).ToHashSet();
-        return tokens.Any(t => t is { Consumed: false, Blocked: false } && upstreamIds.Contains(t.ToActivityId));
-    }
-
-    /// <summary>
-    /// Returns <paramref name="start"/> and every activity reachable from it by repeatedly following <paramref name="next"/>.
-    /// </summary>
-    private static HashSet<IActivity> Reach(IActivity start, Func<IActivity, IEnumerable<IActivity>> next)
-    {
-        var reached = new HashSet<IActivity> { start };
-        var queue = new Queue<IActivity>();
-        queue.Enqueue(start);
-
-        while (queue.Count > 0)
+        // Add every loop that touches the upstream set, repeating so loops nested inside an upstream loop count as well.
+        bool added;
+        do
         {
-            foreach (var activity in next(queue.Dequeue()))
-            {
-                if (reached.Add(activity))
-                    queue.Enqueue(activity);
-            }
-        }
+            var countBefore = upstream.Count;
 
-        return reached;
+            foreach (var loop in upstreamLoops.Where(loop => loop.Overlaps(upstream)))
+                upstream.UnionWith(loop);
+
+            added = upstream.Count > countBefore;
+        } while (added);
+
+        var upstreamIds = upstream.Select(x => x.Id).ToHashSet();
+        return tokens.Any(t => t is { Consumed: false, Blocked: false } && upstreamIds.Contains(t.ToActivityId));
     }
 
     private static bool IsScheduled(ActivityExecutionContext flowContext, IActivity activity)
