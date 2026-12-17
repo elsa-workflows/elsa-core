@@ -36,7 +36,8 @@ public sealed class DapperRoleNameUniquenessMigrationTests : IDisposable
         InsertRole("role-b-admin", "admin", "tenant-b", "perm-b");
         InsertRole("power-user", "power-user", "tenant-b", "perm-pu");
 
-        MigrateUp();
+        // V3_11 replaces this migration's index with a case-insensitive one, so stop at V3_10 to observe its result.
+        MigrateUp(IdentityV3_10);
 
         Assert.True(IndexExists());
         Assert.True(VersionApplied(IdentityV3_10));
@@ -132,7 +133,7 @@ public sealed class DapperRoleNameUniquenessMigrationTests : IDisposable
         using (var connection = new SqliteConnection(_connectionString))
             connection.Execute("update Roles set Name = 'admin-2' where Id = 'admin-dup'");
 
-        MigrateUp();
+        MigrateUp(IdentityV3_10);
 
         Assert.True(IndexExists());
         Assert.True(VersionApplied(IdentityV3_10));
@@ -144,7 +145,7 @@ public sealed class DapperRoleNameUniquenessMigrationTests : IDisposable
         MigrateUp(IdentityV3_3);
         InsertRole("admin", "admin", "tenant-a", "perm-a");
         InsertRole("role-b-admin", "admin", "tenant-b", "perm-b");
-        MigrateUp();
+        MigrateUp(IdentityV3_10);
 
         var tenantAccessor = new RoleTestTenantAccessor();
         var store = CreateStore(tenantAccessor);
@@ -164,7 +165,7 @@ public sealed class DapperRoleNameUniquenessMigrationTests : IDisposable
     [Fact]
     public void RollingBackV3_10DropsTheIndex()
     {
-        MigrateUp();
+        MigrateUp(IdentityV3_10);
         Assert.True(IndexExists());
 
         MigrateDown(IdentityV3_3);
