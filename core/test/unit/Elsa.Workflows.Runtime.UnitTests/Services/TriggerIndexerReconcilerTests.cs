@@ -130,6 +130,21 @@ public class TriggerIndexerReconcilerTests
         Assert.Null(TriggerIndexer.AsSharedTriggerReconciler(Substitute.For<ITriggerIndexer>(), null));
     }
 
+    [Fact(DisplayName = "A skip for a non-reconciling indexer warns once, with the indexer's type")]
+    public void AsSharedTriggerReconciler_WarnsOnceForANonReconcilingIndexer()
+    {
+        // The warning is once per process, so clear the flag first to be independent of the test order.
+        TriggerIndexer.ResetSharedReconcilerWarningForTests();
+        var logger = new CapturingLogger();
+        var customIndexer = Substitute.For<ITriggerIndexer>();
+
+        Assert.Null(TriggerIndexer.AsSharedTriggerReconciler(customIndexer, logger));
+        Assert.Null(TriggerIndexer.AsSharedTriggerReconciler(Substitute.For<ITriggerIndexer>(), logger));
+
+        var warning = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Contains(customIndexer.GetType().FullName!, warning.Message);
+    }
+
     private TriggerIndexer _indexer => CreateIndexer(_rootServices);
 
     private void AddTenant(string tenantId, ITriggerIndexer? customIndexer = null)

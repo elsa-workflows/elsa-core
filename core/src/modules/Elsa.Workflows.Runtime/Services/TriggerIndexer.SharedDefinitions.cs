@@ -803,6 +803,12 @@ public partial class TriggerIndexer
 
     private static int _missingReconcilerLogged;
 
+    /// <summary>
+    /// Clears the once-only warning flag of <see cref="AsSharedTriggerReconciler"/>, so a test can assert the warning regardless of
+    /// which test runs first.
+    /// </summary>
+    internal static void ResetSharedReconcilerWarningForTests() => Interlocked.Exchange(ref _missingReconcilerLogged, 0);
+
     /// <inheritdoc cref="ISharedTriggerReconciler.IndexTriggersAsync" />
     Task<IndexedWorkflowTriggers> ISharedTriggerReconciler.IndexTriggersAsync(WorkflowDefinition definition, bool allTenants, CancellationToken cancellationToken) =>
         IndexTriggersAsync(definition, allTenants, cancellationToken);

@@ -11,10 +11,11 @@ namespace Elsa.Workflows.Runtime;
 /// definitions (docs/adr/2026-11-20-tenant-agnostic-workflows-share-one-row-per-unscheduled-trigger.md), which are not part of the
 /// public <see cref="ITriggerIndexer"/> contract: the shared rows are reconciled on tenant activation, after deletions and in the
 /// per-tenant fan-out. Callers resolve this interface instead of downcasting the indexer to Elsa's concrete class, so that a host
-/// that registers its own <see cref="ITriggerIndexer"/> decides visibly: one that implements this interface keeps the reconciliation,
-/// and one that does not skips it with a warning rather than silently.
+/// that registers its own <see cref="ITriggerIndexer"/> decides visibly: one that implements this interface keeps the reconciliation
+/// (a forwarding decorator forwards its public methods here and delegates the members of this interface to the wrapped indexer), and
+/// one that does not skips it with a warning rather than silently.
 /// </summary>
-internal interface ISharedTriggerReconciler
+public interface ISharedTriggerReconciler
 {
     /// <summary>
     /// Indexes the triggers of the specified workflow definition. For a tenant-agnostic definition, <paramref name="allTenants"/> selects
@@ -80,8 +81,9 @@ internal interface ISharedTriggerReconciler
     /// </summary>
     /// <param name="copyFilter">The filter of the copies to remove, narrowed to the shared versions by the caller.</param>
     /// <param name="requireCompleteCleanup">
-    /// Whether a failure to remove a copy must fail the deletion. When it must not, the failure is logged and the remaining copies are
-    /// still tried.
+    /// Whether a failure to remove a copy must fail the deletion. Either way, the version groups of this tenant after a failing one are
+    /// not tried; the fan-out that calls this per tenant logs the failure and continues with the next tenant, and rethrows the failures
+    /// once every tenant has been tried when the deletion requires the complete cleanup.
     /// </param>
     /// <param name="cancellationToken">The cancellation token.</param>
     Task DeleteTenantCopiesAsync(TriggerFilter copyFilter, bool requireCompleteCleanup, CancellationToken cancellationToken);
