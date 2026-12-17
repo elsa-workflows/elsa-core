@@ -72,8 +72,9 @@ public sealed class DapperPostgreSqlRoleCaseInsensitiveIndexMigrationTests : IAs
 
         using (var connection = new NpgsqlConnection(_connectionString))
         {
+            // A fresh id keeps the primary key out of the way, so the rejection is attributable to the index alone.
             var caseVariant = Record.Exception(() => connection.Execute(
-                """insert into "Roles" ("Id", "Name", "Permissions", "TenantId") values ('admin-cased', 'Admin', 'x', 'tenant-a')"""));
+                """insert into "Roles" ("Id", "Name", "Permissions", "TenantId") values ('admin-cased-2', 'Admin', 'x', 'tenant-a')"""));
             Assert.NotNull(caseVariant);
             Assert.Contains(V3_11.TenantIdLowerNameUniqueIndex, caseVariant.Message, StringComparison.Ordinal);
 
