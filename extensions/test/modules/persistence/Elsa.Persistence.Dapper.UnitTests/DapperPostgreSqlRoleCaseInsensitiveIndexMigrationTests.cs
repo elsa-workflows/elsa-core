@@ -84,7 +84,7 @@ public sealed class DapperPostgreSqlRoleCaseInsensitiveIndexMigrationTests : IAs
         }
 
         Assert.Equal(
-            [("admin", "admin", "tenant-a"), ("admin-2", "admin-2", "tenant-a"), ("tenant-b-admin", "Admin", "tenant-b")],
+            [("admin", "admin", "tenant-a"), ("admin-cased", "admin-2", "tenant-a"), ("tenant-b-admin", "Admin", "tenant-b")],
             LoadRoles());
     }
 
