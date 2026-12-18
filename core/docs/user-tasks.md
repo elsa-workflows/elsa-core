@@ -27,7 +27,7 @@ Claims and terminal actions use optimistic concurrency. Completion and cancellat
 
 ## Forms and actions
 
-Action keys are stable literals; their labels may be expressions. `Timeout` and `Cancelled` are reserved. A completed `UserTask` reports the default outcomes and the action key it was completed with, so a flowchart keeps following its Done connection and any connection that names no port, and a BPMN sequence flow can route on the action. An optional `IUserTaskFormProvider` resolves and pins a provider-neutral form reference when the task activates, then validates and normalizes the completion payload. An unresolved form creates a blocking manager health issue. Tasks without a form accept an action only.
+Action keys are stable literals. In workflow JSON, and therefore in Studio, a label is plain text, and an action without a label shows its key; a label that is an expression exists only in code-first workflows. `Timeout` and `Cancelled` are reserved. The Studio editor for the action list refuses to create or change a key into one that is empty, repeated (ignoring case) or reserved, and flags such keys that are already stored without refusing to save the other changes (a stored problem can still be written back by editing a label, moving or removing an action); it also warns about a key of `Done`, which cannot be told apart from completing the task without an action. A task with no actions offers the default `Complete` action. A completed `UserTask` reports the default outcomes and the action key it was completed with, so a flowchart keeps following its Done connection and any connection that names no port, and a BPMN sequence flow can route on the action. An optional `IUserTaskFormProvider` resolves and pins a provider-neutral form reference when the task activates, then validates and normalizes the completion payload. An unresolved form creates a blocking manager health issue. Tasks without a form accept an action only.
 
 Protected task, form, and completion payloads are limited to 256 KiB by default. Put files in an external object/document provider and submit references rather than file bytes.
 
@@ -58,5 +58,7 @@ A guest presents its session as `Authorization: UserTaskSession <credential>` ag
 ## Studio and custom applications
 
 Elsa Studio provides Workflows → User Tasks with Assigned to me, Available, History, and manager-only All and Needs Attention views. Studio is a reference workbench, not a required runtime dependency. Custom applications use the same REST APIs and server-computed capability projections. Realtime messages are invalidations only; clients always requery authorized data.
+
+The `ActionDefinitions` input of the `UserTask` activity uses the UI hint `user-task-actions`, and `AddUserTasksModule` registers the Studio editor for it. A Studio host that does not register the module shows an "Unsupported UI hint" alert for that input instead of an editor.
 
 See [the feature specification](specs/013-user-tasks/spec.md), [REST contract](specs/013-user-tasks/contracts/rest-api.md), and [quickstart](specs/013-user-tasks/quickstart.md) for the complete design and examples.

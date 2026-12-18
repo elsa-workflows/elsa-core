@@ -22,6 +22,7 @@ namespace Elsa.UserTasks.Activities;
 public sealed class UserTask : Activity<UserTaskResult>
 {
     public const string InputKey = "UserTaskInput";
+    private const string ActionsUIHint = "user-task-actions";
 
     [Input(Description = "The task title.")]
     public Input<string> Title { get; set; } = null!;
@@ -41,7 +42,7 @@ public sealed class UserTask : Activity<UserTaskResult>
     [Input] public Input<string?> Instructions { get; set; } = null!;
     [Input] public Input<JsonElement?> TaskData { get; set; } = null!;
     [Input] public Input<UserTaskFormReference?> Form { get; set; } = null!;
-    [Input(Description = "Completion actions. Keys and labels are literal strings. Expression labels are code-first only and are not serialized; the key is used instead.", DefaultSyntax = "Literal", SupportedSyntaxes = ["Literal"])]
+    [Input(UIHint = ActionsUIHint, Description = "Completion actions. Keys and labels are literal strings. Expression labels are code-first only and are not serialized; the key is used instead.", DefaultSyntax = "Literal", SupportedSyntaxes = ["Literal"])]
     public Input<IReadOnlyCollection<UserTaskActionDefinition>?> ActionDefinitions { get; set; } = null!;
     [Input] public Input<IReadOnlyCollection<UserTaskInvitationDefinition>?> Invitations { get; set; } = null!;
     [Input] public Input<bool> EnableTimeoutOutcome { get; set; } = null!;
