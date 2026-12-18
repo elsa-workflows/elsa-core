@@ -10,6 +10,7 @@
     <ItemGroup>
         <PackageReference Include="AspNetCore.Authentication.ApiKey" />
         <PackageReference Include="CShells.FastEndpoints.Abstractions" />
+        <PackageReference Include="System.Text.Json" />
     </ItemGroup>
 
     <ItemGroup>
