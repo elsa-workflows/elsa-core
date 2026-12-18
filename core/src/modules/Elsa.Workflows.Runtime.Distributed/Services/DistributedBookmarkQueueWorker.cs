@@ -1,7 +1,9 @@
 using Elsa.Common.Multitenancy;
+using Elsa.Workflows.Runtime.Options;
 using Medallion.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Elsa.Workflows.Runtime.Distributed;
 
@@ -18,6 +20,18 @@ public class DistributedBookmarkQueueWorker : BookmarkQueueWorker
         ITenantScopeFactory? tenantScopeFactory = null,
         ITenantAccessor? tenantAccessor = null)
         : this(distributedLockProvider, signaler, scopeFactory, logger, tenantScopeFactory, tenantAccessor, TimeSpan.FromMilliseconds(500))
+    {
+    }
+
+    public DistributedBookmarkQueueWorker(
+        IDistributedLockProvider distributedLockProvider,
+        IBookmarkQueueSignaler signaler,
+        IServiceScopeFactory scopeFactory,
+        ILogger<DistributedBookmarkQueueWorker> logger,
+        IOptions<BookmarkQueueWorkerOptions> options,
+        ITenantScopeFactory? tenantScopeFactory = null,
+        ITenantAccessor? tenantAccessor = null)
+        : this(distributedLockProvider, signaler, scopeFactory, logger, tenantScopeFactory, tenantAccessor, options.Value.ProcessThrottle)
     {
     }
 
