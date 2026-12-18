@@ -249,7 +249,7 @@
         <PackageVersion Include="System.Data.SqlClient" Version="4.9.0"/>
         <PackageVersion Include="System.Linq.Async" Version="7.0.1"/>
         <PackageVersion Include="System.Memory.Data" Version="10.0.3"/>
-        <PackageVersion Include="System.Text.Json" Version="10.0.9"/>
+        <PackageVersion Include="System.Text.Json" Version="10.0.16"/>
         <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3"/>
         <!-- GHSA-2m69-gcr7-jv3q: last affected 2.1.11 (native sqlite 3.49.1). 2.1.14 ships sqlite 3.54.0. -->
         <PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.14"/>
