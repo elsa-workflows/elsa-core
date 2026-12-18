@@ -20,6 +20,7 @@ using NSubstitute.ExceptionExtensions;
 
 namespace Elsa.Workflows.Runtime.UnitTests.Services;
 
+[Collection(SharedTriggerReconcilerWarningCollection.Name)]
 public class DefaultWorkflowDefinitionStorePopulatorTests
 {
     private readonly IWorkflowDefinitionStore _storeMock;
