@@ -1,8 +1,6 @@
-using Elsa.Api.Client.Extensions;
 using Elsa.Api.Client.Resources.Scripting.Models;
 using Elsa.Api.Client.Shared.Models;
 using Elsa.Studio.Models;
-using Humanizer;
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 
@@ -19,7 +17,6 @@ public partial class UserTaskActionsEditor
     private IReadOnlyList<UserTaskActionProblem> _loadedProblems = [];
     private bool _isUnreadable;
     private bool _loaded;
-    private bool _saving;
     private Expression? _lastSeen;
     private UserTaskActionRow? _editing;
     private UserTaskActionRow? _snapshot;
@@ -87,47 +84,18 @@ public partial class UserTaskActionsEditor
         await EditorContext.UpdateExpressionAsync(expression);
     }
 
-    // Saves after an in-memory change; when the save fails, undo puts the rows back, and the context, the expression and the
-    // activity JSON get what they had (InputsTab writes the activity before it notifies, and the notification can fail).
-    // Nothing may escape an event handler: it would end the circuit.
-    private async Task TrySaveAsync(Action undo)
+    // Nothing may escape an event handler: it would end the circuit. InputsTab has already written the value to the
+    // activity when the designer call fails, so the screen, the context and the activity agree; only the message is left.
+    private async Task TrySaveAsync()
     {
-        var previousValue = EditorContext.Value;
-        var previous = (previousValue as WrappedInput)?.Expression;
-        var activity = EditorContext.Activity;
-        var propName = EditorContext.InputDescriptor.Name.Camelize();
-        var previousProperty = activity?.GetProperty(propName)?.DeepClone();
-
-        _saving = true;
-
         try
         {
             await SaveAsync();
         }
         catch (Exception)
         {
-            undo();
-
-            EditorContext.Value = previousValue;
-
-            if (previousValue is WrappedInput wrapped && previous != null)
-                wrapped.Expression = previous;
-
-            // Removes the property when there was none.
-            if (previousProperty != null)
-                activity![propName] = previousProperty;
-            else
-                activity?.Remove(propName);
-
-            _lastSeen = previous;
-            _loadedProblems = UserTaskActionsJson.Problems(_rows);
-
             // No technical detail on screen.
             Snackbar.Add(Localizer["The action could not be saved. Try again."], Severity.Error);
-        }
-        finally
-        {
-            _saving = false;
         }
     }
 
@@ -151,59 +119,27 @@ public partial class UserTaskActionsEditor
         StateHasChanged();
     }
 
-    // MudTable takes an Action here, as in Dictionary. Nothing may escape an async void: it would end the circuit.
+    // MudTable's RowEditCommit is an Action, so this is async void and TrySaveAsync must not let an exception escape.
     private async void OnRowEditCommit(object data)
     {
-        try
+        var row = (UserTaskActionRow)data;
+        row.Key = row.Key.Trim();
+        row.Label = row.Label.Trim();
+
+        // A label-only edit is always allowed; a new or changed key must be free.
+        var keyChanged = _editingNewRow || _snapshot == null || row.Key != _snapshot.Key.Trim();
+
+        if (keyChanged && !UserTaskActionsJson.IsKeyAllowed(_rows.Where(x => !ReferenceEquals(x, row)), row.Key))
         {
-            if (_saving)
-                return;
-
-            var row = (UserTaskActionRow)data;
-            row.Key = row.Key.Trim();
-            row.Label = row.Label.Trim();
-
-            var index = _rows.IndexOf(row);
-
-            // The list as it was before the edit: the row as snapshotted, or without the new row.
-            var before = _editingNewRow
-                ? _rows.Where(x => !ReferenceEquals(x, row)).ToList()
-                : _rows.Select(x => ReferenceEquals(x, row) ? _snapshot! : x).ToList();
-
-            if (!UserTaskActionsJson.CanCommit(before, _rows, index))
-            {
-                Snackbar.Add(Localizer["The action was not saved: its key must not be empty, repeated or reserved (Timeout, Cancelled)."], Severity.Error);
-                Revert(row);
-                StateHasChanged();
-                return;
-            }
-
-            var snapshot = _snapshot;
-            var isNewRow = _editingNewRow;
-            EndEdit();
-
-            // A failed save puts the row back as it was, or drops it when it was new.
-            await TrySaveAsync(() =>
-            {
-                if (isNewRow)
-                {
-                    _rows.Remove(row);
-                }
-                else if (snapshot != null)
-                {
-                    row.Key = snapshot.Key;
-                    row.Label = snapshot.Label;
-                }
-            });
-
+            Snackbar.Add(Localizer["The action was not saved: its key must not be empty, repeated or reserved (Timeout, Cancelled)."], Severity.Error);
+            Revert(row);
             StateHasChanged();
+            return;
         }
-        catch (Exception)
-        {
-            // No technical detail on screen.
-            Snackbar.Add(Localizer["The action could not be saved. Try again."], Severity.Error);
-            StateHasChanged();
-        }
+
+        EndEdit();
+        await TrySaveAsync();
+        StateHasChanged();
     }
 
     // Puts the edited row back as it was, or drops a row that was never saved.
@@ -253,13 +189,10 @@ public partial class UserTaskActionsEditor
 
     private async Task OnRemoveAsync(UserTaskActionRow row)
     {
-        var index = _rows.IndexOf(row);
-
-        if (_saving || index < 0)
+        if (!_rows.Remove(row))
             return;
 
-        _rows.RemoveAt(index);
-        await TrySaveAsync(() => _rows.Insert(index, row));
+        await TrySaveAsync();
     }
 
     private async Task OnMoveAsync(UserTaskActionRow row, int offset)
@@ -267,26 +200,18 @@ public partial class UserTaskActionsEditor
         var index = _rows.IndexOf(row);
         var target = index + offset;
 
-        if (_saving || index < 0 || target < 0 || target >= _rows.Count)
+        if (index < 0 || target < 0 || target >= _rows.Count)
             return;
 
         (_rows[index], _rows[target]) = (_rows[target], _rows[index]);
-        await TrySaveAsync(() => (_rows[index], _rows[target]) = (_rows[target], _rows[index]));
+        await TrySaveAsync();
     }
 
     private async Task OnReplaceClickedAsync()
     {
-        if (_saving)
-            return;
-
-        var rows = _rows;
         _rows = [];
         _isUnreadable = false;
-        await TrySaveAsync(() =>
-        {
-            _rows = rows;
-            _isUnreadable = true;
-        });
+        await TrySaveAsync();
     }
 
     private string DescribeProblem(UserTaskActionProblem problem) => problem.Kind switch

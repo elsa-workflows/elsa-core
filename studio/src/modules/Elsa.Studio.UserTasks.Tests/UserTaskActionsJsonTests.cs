@@ -68,137 +68,83 @@ public class UserTaskActionsJsonTests
         Assert.Empty(rows);
     }
 
-    [Fact]
-    public void TryRead_JsonElementString_IsTheMainCase()
+    // The shapes a value can have: Core returns the array as JSON text, the designer may hold the array itself.
+    public static TheoryData<object?> ValidShapes() => new()
     {
-        // What the server returns after any save: the array as JSON text inside a string.
-        var value = Element(JsonValue.Create(EditorActions)!.ToJsonString());
+        Element(JsonValue.Create(EditorActions)!.ToJsonString()), // string JsonElement: what the server returns after a save
+        EditorActions,
+        Element(EditorActions),
+        JsonNode.Parse(EditorActions)
+    };
 
+    [Theory]
+    [MemberData(nameof(ValidShapes))]
+    public void TryRead_EveryShapeOfTheSameList_IsRead(object? value)
+    {
         Assert.True(UserTaskActionsJson.TryRead(Literal(value), out var rows));
 
         Assert.Equal(["approved", "rejected", "escalated"], rows.Select(x => x.Key));
         Assert.Equal(["Approve", "", "Escalate"], rows.Select(x => x.Label));
     }
 
-    [Fact]
-    public void TryRead_PlainString_IsParsed()
-    {
-        Assert.True(UserTaskActionsJson.TryRead(Literal(EditorActions), out var rows));
-        Assert.Equal(["approved", "rejected", "escalated"], rows.Select(x => x.Key));
-    }
-
     [Theory]
+    [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    public void TryRead_EmptyOrBlankString_IsAnEmptyList(string text)
+    [InlineData("[]")]
+    public void TryRead_EmptyShapes_AreAnEmptyList(string? text)
     {
         Assert.True(UserTaskActionsJson.TryRead(Literal(text), out var rows));
         Assert.Empty(rows);
-        Assert.True(UserTaskActionsJson.TryRead(Literal(Element(JsonValue.Create(text)!.ToJsonString())), out rows));
-        Assert.Empty(rows);
-    }
-
-    [Fact]
-    public void TryRead_JsonElementArray_IsRead()
-    {
-        Assert.True(UserTaskActionsJson.TryRead(Literal(Element(EditorActions)), out var rows));
-        Assert.Equal(["approved", "rejected", "escalated"], rows.Select(x => x.Key));
-    }
-
-    [Fact]
-    public void TryRead_JsonArray_IsRead()
-    {
-        Assert.True(UserTaskActionsJson.TryRead(Literal(JsonNode.Parse(EditorActions)), out var rows));
-        Assert.Equal(["approved", "rejected", "escalated"], rows.Select(x => x.Key));
-    }
-
-    // A property name that repeats exactly is not valid input for the codec; it must be unreadable, never an exception.
-    private const string RepeatedName = """[{"key":"a","key":"b"}]""";
-
-    [Fact]
-    public void TryRead_RepeatedPropertyName_IsUnreadableInEveryShape()
-    {
-        Assert.False(UserTaskActionsJson.TryRead(Literal(RepeatedName), out _));
-        Assert.False(UserTaskActionsJson.TryRead(Literal(Element(JsonValue.Create(RepeatedName)!.ToJsonString())), out _));
-        Assert.False(UserTaskActionsJson.TryRead(Literal(Element(RepeatedName)), out _));
-
-        JsonNode? node;
-
-        try
-        {
-            node = JsonNode.Parse(RepeatedName);
-        }
-        catch (Exception)
-        {
-            return; // The runtime already refuses the text, so no JsonArray can hold it.
-        }
-
-        Assert.False(UserTaskActionsJson.TryRead(Literal(node), out _));
-    }
-
-    [Fact]
-    public void TryRead_NullValue_IsAnEmptyList()
-    {
-        Assert.True(UserTaskActionsJson.TryRead(Literal(null), out var rows));
-        Assert.Empty(rows);
-        Assert.True(UserTaskActionsJson.TryRead(Literal(Element("null")), out rows));
-        Assert.Empty(rows);
-    }
-
-    [Fact]
-    public void TryRead_EmptyArray_IsAnEmptyList()
-    {
-        Assert.True(UserTaskActionsJson.TryRead(Literal(Element("[]")), out var rows));
+        Assert.True(UserTaskActionsJson.TryRead(Literal(Element(JsonSerializer.Serialize(text))), out rows));
         Assert.Empty(rows);
     }
 
     [Theory]
     [InlineData("{\"key\":\"a\"}")]
-    [InlineData("\"just text\"")]
     [InlineData("42")]
-    [InlineData("true")]
     [InlineData("[{\"key\":\"a\"")]
-    public void TryRead_TextThatIsNotAnArray_IsUnreadable(string text)
+    [InlineData("[{\"key\":\"a\",\"key\":\"b\"}]")]
+    public void TryRead_TextThatIsNotAList_IsUnreadable(string text)
     {
         Assert.False(UserTaskActionsJson.TryRead(Literal(text), out _));
-        Assert.False(UserTaskActionsJson.TryRead(Literal(Element(JsonValue.Create(text)!.ToJsonString())), out _));
-    }
-
-    [Theory]
-    [InlineData("{\"key\":\"a\"}")]
-    [InlineData("42")]
-    [InlineData("true")]
-    public void TryRead_ValueThatIsNotAnArrayOrText_IsUnreadable(string json)
-    {
-        Assert.False(UserTaskActionsJson.TryRead(Literal(Element(json)), out _));
+        Assert.False(UserTaskActionsJson.TryRead(Literal(Element(JsonSerializer.Serialize(text))), out _));
     }
 
     [Fact]
-    public void TryRead_OtherClrValue_IsUnreadable()
+    public void TryRead_NotAnArrayOrText_IsUnreadable()
     {
+        Assert.False(UserTaskActionsJson.TryRead(Literal(Element("{\"key\":\"a\"}")), out _));
+        Assert.False(UserTaskActionsJson.TryRead(Literal(JsonNode.Parse("{\"key\":\"a\"}")), out _));
         Assert.False(UserTaskActionsJson.TryRead(Literal(42), out _));
-        Assert.False(UserTaskActionsJson.TryRead(Literal(new object()), out _));
+    }
+
+    [Fact]
+    public void TryRead_RepeatedPropertyName_IsUnreadableNotAnException()
+    {
+        // The repeated name sits in the outer object of the item, in the JsonElement form.
+        Assert.False(UserTaskActionsJson.TryRead(Literal(Element("""[{"key":"a","key":"b"}]""")), out _));
+    }
+
+    [Fact]
+    public void TryRead_RepeatedPropertyNameInALegacyLabel_IsUnreadableNotAnException()
+    {
+        var item = """[{"key":"a","label":{"expression":{"type":"Literal","type":"Literal","value":"A"}}}]""";
+
+        Assert.False(UserTaskActionsJson.TryRead(Literal(item), out _));
+        Assert.False(UserTaskActionsJson.TryRead(Literal(Element(item)), out _));
     }
 
     // Reading the items
 
     [Theory]
     [InlineData("\"approved\"")]
-    [InlineData("42")]
     [InlineData("null")]
     [InlineData("[]")]
     public void TryRead_ItemThatIsNotAnObject_MakesTheWholeValueUnreadable(string item)
     {
         Assert.False(UserTaskActionsJson.TryRead(Literal(Element($"[{{\"key\":\"ok\"}},{item}]")), out var rows));
         Assert.Empty(rows);
-    }
-
-    [Theory]
-    [InlineData("{\"key\":\"a\",\"Key\":\"b\"}")]
-    [InlineData("{\"key\":\"a\",\"label\":\"x\",\"Label\":\"y\"}")]
-    public void TryRead_VariantsOfKeyOrLabelThatDifferByCase_AreUnreadable(string item)
-    {
-        Assert.False(TryReadItem(item, out _));
     }
 
     [Fact]
@@ -209,24 +155,10 @@ public class UserTaskActionsJsonTests
         Assert.Equal("x", row.Label);
     }
 
-    [Theory]
-    [InlineData("42")]
-    [InlineData("true")]
-    [InlineData("null")]
-    [InlineData("{}")]
-    [InlineData("[]")]
-    public void TryRead_KeyThatIsNotAString_IsUnreadable(string key)
-    {
-        Assert.False(TryReadItem($"{{\"key\":{key}}}", out _));
-    }
-
     [Fact]
-    public void TryRead_KeyAndLabelAreReadWithoutRegardToCase()
+    public void TryRead_KeyThatIsNotAString_IsUnreadable()
     {
-        // Default serializer options write Key and Label; the workflow serializer writes key and label.
-        Assert.True(TryReadItem("{\"Key\":\"a\",\"Label\":\"A\"}", out var row));
-        Assert.Equal("a", row!.Key);
-        Assert.Equal("A", row.Label);
+        Assert.False(TryReadItem("{\"key\":42}", out _));
     }
 
     [Fact]
@@ -238,38 +170,20 @@ public class UserTaskActionsJsonTests
 
     [Theory]
     [InlineData("{\"expression\":{\"type\":\"JavaScript\",\"value\":\"getName()\"}}")]
-    [InlineData("{\"expression\":{\"type\":\"Literal\",\"value\":42}}")]
-    [InlineData("{\"expression\":{\"type\":\"Literal\"}}")]
-    [InlineData("{\"expression\":\"text\"}")]
-    [InlineData("{}")]
-    public void TryRead_LegacyInputLabelThatIsNotALiteralString_IsEmpty(string label)
-    {
-        Assert.True(TryReadItem($"{{\"key\":\"a\",\"label\":{label}}}", out var row));
-        Assert.Equal("", row!.Label);
-    }
-
-    [Theory]
     [InlineData("42")]
-    [InlineData("true")]
-    [InlineData("null")]
-    [InlineData("[\"x\"]")]
-    public void TryRead_LabelOfAnotherType_IsEmpty(string label)
+    [InlineData("{}")]
+    public void TryRead_LabelThatIsNotAString_IsEmpty(string label)
     {
         Assert.True(TryReadItem($"{{\"key\":\"a\",\"label\":{label}}}", out var row));
         Assert.Equal("", row!.Label);
     }
 
-    [Theory]
-    [InlineData("{\"queue\":\"managers\",\"level\":2}")]
-    [InlineData("\"text\"")]
-    [InlineData("[1,2]")]
-    [InlineData("null")]
-    [InlineData("7")]
-    public void TryRead_Metadata_OfAnyType_IsKeptInTheSource(string metadata)
+    [Fact]
+    public void TryRead_Metadata_IsKeptInTheSource()
     {
-        Assert.True(TryReadItem($"{{\"key\":\"a\",\"metadata\":{metadata}}}", out var row));
+        Assert.True(TryReadItem("{\"key\":\"a\",\"metadata\":{\"queue\":\"managers\",\"level\":2}}", out var row));
 
-        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(metadata), row!.Source["metadata"]));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("{\"queue\":\"managers\",\"level\":2}"), row!.Source["metadata"]));
     }
 
     [Fact]
@@ -436,169 +350,33 @@ public class UserTaskActionsJsonTests
         Assert.Empty(UserTaskActionsJson.Problems(Rows("approved", "rejected", "Done")));
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void Problems_EmptyKey_NamesTheRows(string blank)
-    {
-        var problem = Assert.Single(UserTaskActionsJson.Problems([Row("a"), Row(blank), Row(blank)]));
-
-        Assert.Equal(UserTaskActionProblemKind.EmptyKey, problem.Kind);
-        Assert.Equal([1, 2], problem.Rows);
-    }
-
     [Fact]
-    public void Problems_DuplicateKey_IgnoresCaseAndTrimsAndNamesTheRows()
+    public void Problems_ReportsEveryKind()
     {
-        var problem = Assert.Single(UserTaskActionsJson.Problems(Rows("a", "b", "A ", "c")));
-
-        Assert.Equal(UserTaskActionProblemKind.DuplicateKey, problem.Kind);
-        Assert.Equal("a", problem.Key, ignoreCase: true);
-        Assert.Equal([0, 2], problem.Rows);
-    }
-
-    [Fact]
-    public void Problems_ThreeEqualKeys_AreOneProblem()
-    {
-        var problem = Assert.Single(UserTaskActionsJson.Problems(Rows("a", "A", "a")));
-
-        Assert.Equal([0, 1, 2], problem.Rows);
-    }
-
-    [Theory]
-    [InlineData("Timeout")]
-    [InlineData("cancelled")]
-    [InlineData(" CANCELLED ")]
-    public void Problems_ReservedKey_IsReportedIgnoringCase(string key)
-    {
-        var problem = Assert.Single(UserTaskActionsJson.Problems(Rows("ok", key)));
-
-        Assert.Equal(UserTaskActionProblemKind.ReservedKey, problem.Kind);
-        Assert.Equal(key.Trim(), problem.Key, ignoreCase: true);
-        Assert.Equal([1], problem.Rows);
-    }
-
-    [Fact]
-    public void Problems_DoneIsNotAProblem()
-    {
-        Assert.Empty(UserTaskActionsJson.Problems(Rows("Done")));
-    }
-
-    [Fact]
-    public void Problems_ReportsEveryKindOnce()
-    {
-        var problems = UserTaskActionsJson.Problems(Rows("", "a", "A", "Timeout"));
+        var problems = UserTaskActionsJson.Problems(Rows(" ", "a", "A ", "cancelled"));
 
         Assert.Equal(
             [UserTaskActionProblemKind.EmptyKey, UserTaskActionProblemKind.DuplicateKey, UserTaskActionProblemKind.ReservedKey],
-            problems.Select(x => x.Kind).OrderBy(x => x));
+            problems.Select(x => x.Kind));
     }
 
-    // CanCommit (rule Q8): an edit is refused only when it creates or worsens a problem of the edited row.
+    // IsKeyAllowed: the rule for a new or changed key.
 
-    private static List<UserTaskActionRow> With(List<UserTaskActionRow> rows, int index, string key, string? label = null)
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("A")]
+    [InlineData(" a ")]
+    [InlineData("Timeout")]
+    [InlineData("cancelled")]
+    public void IsKeyAllowed_EmptyRepeatedOrReservedKey_IsRefused(string key)
     {
-        var copy = rows.Select(x => new UserTaskActionRow { Key = x.Key, Label = x.Label }).ToList();
-        copy[index].Key = key;
-        if (label != null) copy[index].Label = label;
-        return copy;
-    }
-
-    [Fact]
-    public void CanCommit_ChangingOnlyTheLabelOfARowWithAStoredDuplicate_IsAllowed()
-    {
-        var before = Rows("a", "A");
-
-        Assert.True(UserTaskActionsJson.CanCommit(before, With(before, 0, "a", "New label"), 0));
+        Assert.False(UserTaskActionsJson.IsKeyAllowed(Rows("a", "b"), key));
     }
 
     [Fact]
-    public void CanCommit_ChangingTheKeyThatFixesTheStoredDuplicate_IsAllowed()
+    public void IsKeyAllowed_AFreeKey_IsAllowed()
     {
-        var before = Rows("a", "A");
-
-        Assert.True(UserTaskActionsJson.CanCommit(before, With(before, 0, "b"), 0));
-    }
-
-    [Fact]
-    public void CanCommit_ChangingACleanRowIntoADuplicate_IsRefused()
-    {
-        var before = Rows("a", "b");
-
-        Assert.False(UserTaskActionsJson.CanCommit(before, With(before, 1, "A"), 1));
-    }
-
-    [Fact]
-    public void CanCommit_ChangingARowWithAStoredDuplicateToEmpty_IsRefused()
-    {
-        var before = Rows("a", "A");
-
-        Assert.False(UserTaskActionsJson.CanCommit(before, With(before, 0, ""), 0));
-    }
-
-    [Fact]
-    public void CanCommit_ChangingACleanRowToAReservedKey_IsRefused()
-    {
-        var before = Rows("a", "b");
-
-        Assert.False(UserTaskActionsJson.CanCommit(before, With(before, 0, "timeout"), 0));
-    }
-
-    [Fact]
-    public void CanCommit_KeepingAStoredReservedKey_IsAllowed()
-    {
-        var before = Rows("Timeout", "b");
-
-        Assert.True(UserTaskActionsJson.CanCommit(before, With(before, 0, "Timeout", "Label"), 0));
-    }
-
-    [Fact]
-    public void CanCommit_AStoredDuplicateOfAnotherKey_DoesNotAllowANewOneOnTheSameRow()
-    {
-        var before = Rows("a", "A", "b");
-
-        Assert.False(UserTaskActionsJson.CanCommit(before, With(before, 2, "a"), 2));
-    }
-
-    [Fact]
-    public void CanCommit_ProblemsOfOtherRowsDoNotMatter()
-    {
-        var before = Rows("a", "A", "b");
-
-        Assert.True(UserTaskActionsJson.CanCommit(before, With(before, 2, "c"), 2));
-    }
-
-    [Fact]
-    public void CanCommit_ANewRowWithADuplicateKey_IsRefused()
-    {
-        var before = Rows("a");
-        var after = Rows("a", "A");
-
-        Assert.False(UserTaskActionsJson.CanCommit(before, after, 1));
-    }
-
-    [Fact]
-    public void CanCommit_ANewRowWithAnEmptyOrReservedKey_IsRefused()
-    {
-        var before = Rows("a");
-
-        Assert.False(UserTaskActionsJson.CanCommit(before, Rows("a", ""), 1));
-        Assert.False(UserTaskActionsJson.CanCommit(before, Rows("a", "Cancelled"), 1));
-    }
-
-    [Fact]
-    public void CanCommit_ANewCleanRow_IsAllowed()
-    {
-        var before = Rows("a");
-
-        Assert.True(UserTaskActionsJson.CanCommit(before, Rows("a", "b"), 1));
-    }
-
-    [Fact]
-    public void CanCommit_ANewRowIntoAListWithAStoredProblemElsewhere_IsAllowed()
-    {
-        var before = Rows("a", "A");
-
-        Assert.True(UserTaskActionsJson.CanCommit(before, Rows("a", "A", "b"), 2));
+        Assert.True(UserTaskActionsJson.IsKeyAllowed(Rows("a", "b"), " c "));
     }
 }

@@ -289,148 +289,35 @@ public sealed class UserTaskActionsEditorTests : BunitContext, IAsyncLifetime
         Assert.DoesNotContain("secret", snackbars.Single().Message.ToString());
     }
 
-    [Theory(DisplayName = "A failing move or remove shows a generic message and leaves the rows as stored")]
-    [InlineData("Move down", 0)]
-    [InlineData("Move up", 1)]
-    [InlineData("Remove", 0)]
-    public void FailingMoveOrRemove_KeepsTheRowsAndShowsAGenericMessage(string button, int row)
-    {
-        var stored = Literal(Stored);
-        var context = NewContext(stored);
-        context.OnValueChanged = _ => throw new InvalidOperationException("secret technical detail");
-        var cut = Render<UserTaskActionsEditor>(parameters => parameters.Add(x => x.EditorContext, context));
-
-        cut.FindAll("tbody tr")[row].QuerySelector($"button[title='{button}']")!.Click();
-
-        var snackbars = Services.GetRequiredService<ISnackbar>().ShownSnackbars;
-        cut.WaitForAssertion(() => Assert.Single(snackbars));
-        Assert.DoesNotContain("secret", snackbars.Single().Message.ToString());
-        var rows = cut.FindAll("tbody tr");
-        Assert.Equal(2, rows.Count);
-        Assert.Contains("approved", rows[0].TextContent);
-        Assert.Contains("rejected", rows[1].TextContent);
-        Assert.Same(stored, ((WrappedInput)context.Value!).Expression);
-    }
-
-    [Theory(DisplayName = "A failing save after a valid commit restores the rows and the expression, and ends the edit")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void FailingCommit_RestoresTheRowsAndTheExpression(bool newRow)
-    {
-        var stored = Literal(Stored);
-        var context = NewContext(stored);
-        context.OnValueChanged = _ => throw new InvalidOperationException("secret technical detail");
-        var cut = Render<UserTaskActionsEditor>(parameters => parameters.Add(x => x.EditorContext, context));
-
-        if (newRow)
-        {
-            StartNewRow(cut, " fresh ");
-        }
-        else
-        {
-            StartEditing(cut, 1);
-            cut.FindAll("tbody input")[0].Change(" declined ");
-            cut.FindAll("tbody input")[1].Change(" Decline ");
-        }
-
-        Commit(cut);
-
-        var snackbars = Services.GetRequiredService<ISnackbar>().ShownSnackbars;
-        cut.WaitForAssertion(() => Assert.Single(snackbars));
-        Assert.DoesNotContain("secret", snackbars.Single().Message.ToString());
-        cut.WaitForAssertion(() => Assert.Equal(0, RowsInEditMode(cut)));
-        var rows = cut.FindAll("tbody tr");
-        Assert.Equal(2, rows.Count);
-        Assert.Contains("approved", rows[0].TextContent);
-        Assert.Contains("rejected", rows[1].TextContent);
-        Assert.DoesNotContain("declined", cut.Markup);
-        Assert.DoesNotContain("fresh", cut.Markup);
-        Assert.Same(stored, ((WrappedInput)context.Value!).Expression);
-        Assert.False(cut.Find("[data-testid='user-task-actions-add']").HasAttribute("disabled"));
-    }
-
-    [Theory(DisplayName = "A failing save rolls the activity JSON back to the value it had before")]
-    [InlineData("Move down", 0)]
-    [InlineData("Remove", 0)]
-    public void FailingSave_RestoresTheActivityProperty(string button, int row)
+    [Fact(DisplayName = "A failing move shows a generic message and the circuit stays alive")]
+    public void FailingMove_ShowsAGenericMessage()
     {
         var context = NewContext(Literal(Stored));
-        var before = JsonNode.Parse("""{"typeName":"Literal","expression":{"type":"Literal","value":"before"}}""")!;
-        context.Activity = new JsonObject { ["actionDefinitions"] = before.DeepClone(), ["other"] = 1 };
-        FailAfterWritingTheActivity(context);
-        var cut = Render<UserTaskActionsEditor>(parameters => parameters.Add(x => x.EditorContext, context));
-
-        cut.FindAll("tbody tr")[row].QuerySelector($"button[title='{button}']")!.Click();
-
-        cut.WaitForAssertion(() => Assert.Single(Services.GetRequiredService<ISnackbar>().ShownSnackbars));
-        Assert.True(JsonNode.DeepEquals(before, context.Activity["actionDefinitions"]));
-        Assert.Equal(1, (int)context.Activity["other"]!);
-    }
-
-    [Fact(DisplayName = "A failing first save leaves no property on the activity and no value on the context")]
-    public void FailingFirstSave_RemovesThePropertyAndTheValue()
-    {
-        var context = NewContext(Literal("[]"));
-        context.Value = null;
-        context.Activity = new JsonObject();
-        FailAfterWritingTheActivity(context);
-        var cut = Render<UserTaskActionsEditor>(parameters => parameters.Add(x => x.EditorContext, context));
-
-        cut.Find("[data-testid='user-task-actions-add']").Click();
-        cut.WaitForAssertion(() => Assert.Equal(1, RowsInEditMode(cut)));
-        cut.FindAll("tbody input")[0].Change("fresh");
-        Commit(cut);
-
-        cut.WaitForAssertion(() => Assert.Single(Services.GetRequiredService<ISnackbar>().ShownSnackbars));
-        Assert.False(context.Activity.ContainsKey("actionDefinitions"));
-        Assert.Null(context.Value);
-        cut.WaitForAssertion(() => Assert.NotNull(cut.Find("[data-testid='user-task-actions-empty']")));
-    }
-
-    [Fact(DisplayName = "A failing Replace restores the stored value and the alert")]
-    public void FailingReplace_RestoresTheRowsAndTheExpression()
-    {
-        var stored = new Expression { Type = "Literal", Value = "not json" };
-        var context = NewContext(stored);
-        context.Activity = new JsonObject();
-        FailAfterWritingTheActivity(context);
-        var cut = Render<UserTaskActionsEditor>(parameters => parameters.Add(x => x.EditorContext, context));
-
-        cut.Find("[data-testid='user-task-actions-replace']").Click();
-
-        cut.WaitForAssertion(() => Assert.Single(Services.GetRequiredService<ISnackbar>().ShownSnackbars));
-        Assert.Same(stored, ((WrappedInput)context.Value!).Expression);
-        Assert.False(context.Activity.ContainsKey("actionDefinitions"));
-        Assert.NotNull(cut.Find("[data-testid='user-task-actions-unreadable']"));
-    }
-
-    [Fact(DisplayName = "While a save is in flight, move and remove are disabled")]
-    public void WhileSaving_MoveAndRemoveAreDisabled()
-    {
-        var gate = new TaskCompletionSource();
-        var context = NewContext(Literal(Stored));
-        context.OnValueChanged = _ => gate.Task;
+        context.OnValueChanged = _ => throw new InvalidOperationException("secret technical detail");
         var cut = Render<UserTaskActionsEditor>(parameters => parameters.Add(x => x.EditorContext, context));
 
         cut.FindAll("tbody tr")[0].QuerySelector("button[title='Move down']")!.Click();
 
-        cut.WaitForAssertion(() =>
-        {
-            Assert.All(cut.FindAll("tbody button[title='Remove'], tbody button[title='Move up'], tbody button[title='Move down']"), x => Assert.True(x.HasAttribute("disabled")));
-            Assert.True(cut.Find("[data-testid='user-task-actions-add']").HasAttribute("disabled"));
-        });
-
-        gate.SetResult();
-        cut.WaitForAssertion(() => Assert.False(cut.Find("[data-testid='user-task-actions-add']").HasAttribute("disabled")));
+        var snackbars = Services.GetRequiredService<ISnackbar>().ShownSnackbars;
+        cut.WaitForAssertion(() => Assert.Single(snackbars));
+        Assert.DoesNotContain("secret", snackbars.Single().Message.ToString());
+        Assert.Equal(2, cut.FindAll("tbody tr").Count);
     }
 
-    private static void FailAfterWritingTheActivity(DisplayInputEditorContext context) =>
-        context.OnValueChanged = value =>
-        {
-            // As InputsTab does: the activity is written before the notification that can fail.
-            context.Activity["actionDefinitions"] = JsonSerializer.SerializeToNode(value, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-            throw new InvalidOperationException("secret technical detail");
-        };
+    [Theory(DisplayName = "Confirming a new row with an empty or reserved key is refused and the row is dropped")]
+    [InlineData("  ")]
+    [InlineData("Timeout")]
+    public void NewRow_WithAnEmptyOrReservedKey_IsRefusedAndDropped(string key)
+    {
+        var cut = RenderEditor(Stored);
+
+        StartNewRow(cut, key);
+        Commit(cut);
+
+        cut.WaitForAssertion(() => Assert.Single(Services.GetRequiredService<ISnackbar>().ShownSnackbars));
+        cut.WaitForAssertion(() => Assert.Equal(2, cut.FindAll("tbody tr").Count));
+        Assert.Empty(_writes);
+    }
 
     [Fact(DisplayName = "Confirming a new row with a free key writes the list with it")]
     public void NewRow_IsWrittenWhenConfirmed()

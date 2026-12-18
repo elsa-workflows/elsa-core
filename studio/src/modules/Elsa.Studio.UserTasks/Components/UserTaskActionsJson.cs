@@ -27,10 +27,9 @@ internal enum UserTaskActionProblemKind
 }
 
 /// <summary>
-/// One blocking problem and the indexes of the rows it involves. Two problems are the same when <see cref="Kind"/>
-/// matches and <see cref="Key"/> (trimmed) matches without regard to case.
+/// One blocking problem of the stored list and the (trimmed) key it is about.
 /// </summary>
-internal sealed record UserTaskActionProblem(UserTaskActionProblemKind Kind, string Key, IReadOnlyList<int> Rows);
+internal sealed record UserTaskActionProblem(UserTaskActionProblemKind Kind, string Key);
 
 /// <summary>
 /// Reads, writes and validates the stored action list of a user task: a Literal expression whose content is a JSON
@@ -40,7 +39,7 @@ internal static class UserTaskActionsJson
 {
     private const string LiteralSyntax = "Literal";
 
-    // The keys the server reserves for the Timeout and Cancelled outcomes (UserTaskModels.cs, case-insensitive).
+    // The keys the server reserves for the Timeout and Cancelled outcomes (UserTaskDefinitionSnapshot.Normalize, case-insensitive).
     private static readonly string[] ReservedKeys = ["Timeout", "Cancelled"];
 
     /// <summary>
@@ -57,34 +56,29 @@ internal static class UserTaskActionsJson
         if (expression.Type != LiteralSyntax)
             return false;
 
-        var items = expression.Value switch
+        try
         {
-            null => null,
-            // What the server returns after a save is the array as JSON text.
-            string text => ParseText(text, out var ok) is { } parsed ? parsed : ok ? null : Unreadable,
-            JsonElement element => FromElement(element),
-            JsonNode node => FromNode(node),
-            _ => Unreadable
-        };
-
-        if (ReferenceEquals(items, Unreadable))
-            return false;
-
-        if (items == null)
-            return true;
-
-        var result = new List<UserTaskActionRow>();
-
-        foreach (var item in items)
-        {
-            if (!TryReadItem(item, out var row))
+            if (ToNode(expression.Value) is not JsonArray array)
                 return false;
 
-            result.Add(row);
-        }
+            var result = new List<UserTaskActionRow>();
 
-        rows = result;
-        return true;
+            foreach (var item in array)
+            {
+                if (!TryReadItem(item, out var row))
+                    return false;
+
+                result.Add(row);
+            }
+
+            rows = result;
+            return true;
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException)
+        {
+            // Malformed content, such as a property name that repeats in an item or in a legacy label: reading it throws.
+            return false;
+        }
     }
 
     /// <summary>
@@ -133,73 +127,49 @@ internal static class UserTaskActionsJson
         var problems = new List<UserTaskActionProblem>();
         var keys = rows.Select(x => x.Key.Trim()).ToList();
 
-        var empty = Indexes(keys, x => x.Length == 0);
-        if (empty.Count > 0)
-            problems.Add(new(UserTaskActionProblemKind.EmptyKey, "", empty));
+        if (keys.Any(x => x.Length == 0))
+            problems.Add(new(UserTaskActionProblemKind.EmptyKey, ""));
 
-        foreach (var group in keys.Select((key, index) => (key, index)).Where(x => x.key.Length > 0).GroupBy(x => x.key, StringComparer.OrdinalIgnoreCase).Where(x => x.Count() > 1))
-            problems.Add(new(UserTaskActionProblemKind.DuplicateKey, group.First().key, group.Select(x => x.index).ToList()));
+        foreach (var group in keys.Where(x => x.Length > 0).GroupBy(x => x, StringComparer.OrdinalIgnoreCase).Where(x => x.Count() > 1))
+            problems.Add(new(UserTaskActionProblemKind.DuplicateKey, group.First()));
 
         foreach (var reserved in ReservedKeys)
         {
-            var indexes = Indexes(keys, x => string.Equals(x, reserved, StringComparison.OrdinalIgnoreCase));
-            if (indexes.Count > 0)
-                problems.Add(new(UserTaskActionProblemKind.ReservedKey, keys[indexes[0]], indexes));
+            if (keys.FirstOrDefault(x => string.Equals(x, reserved, StringComparison.OrdinalIgnoreCase)) is { } key)
+                problems.Add(new(UserTaskActionProblemKind.ReservedKey, key));
         }
 
         return problems;
     }
 
     /// <summary>
-    /// The commit rule for an edit: true when every problem involving <c>after[index]</c> already involved
-    /// <c>before[index]</c>. A new row has index == before.Count, so it has no problems before and must enter clean.
+    /// The commit rule for a key that is new or changed: it must not be empty, reserved, or the key (without regard to case)
+    /// of one of the <paramref name="otherRows"/>. An edit that leaves the key alone is not checked.
     /// </summary>
-    public static bool CanCommit(IReadOnlyList<UserTaskActionRow> before, IReadOnlyList<UserTaskActionRow> after, int index)
+    public static bool IsKeyAllowed(IEnumerable<UserTaskActionRow> otherRows, string key)
     {
-        var previous = index < before.Count ? Problems(before).Where(x => x.Rows.Contains(index)).ToList() : [];
+        key = key.Trim();
 
-        return Problems(after)
-            .Where(x => x.Rows.Contains(index))
-            .All(now => previous.Any(old => old.Kind == now.Kind && string.Equals(old.Key, now.Key, StringComparison.OrdinalIgnoreCase)));
+        return key.Length > 0
+               && !ReservedKeys.Contains(key, StringComparer.OrdinalIgnoreCase)
+               && !otherRows.Any(x => string.Equals(x.Key.Trim(), key, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static readonly IReadOnlyList<JsonNode?> Unreadable = new List<JsonNode?>();
-
-    private static List<int> Indexes(List<string> keys, Func<string, bool> match) =>
-        keys.Select((key, index) => (key, index)).Where(x => match(x.key)).Select(x => x.index).ToList();
-
-    // Null = the empty list. ok is false when the text is not valid JSON.
-    private static IReadOnlyList<JsonNode?>? ParseText(string text, out bool ok)
+    // Null and blank text are the empty list. Anything else becomes the node it holds, which the caller requires to be
+    // an array; a value of any other type is not a node at all.
+    private static JsonNode? ToNode(object? value) => value switch
     {
-        ok = true;
-
-        if (string.IsNullOrWhiteSpace(text))
-            return null;
-
-        try
-        {
-            return FromNode(JsonNode.Parse(text));
-        }
-        catch (JsonException)
-        {
-            ok = false;
-            return null;
-        }
-    }
-
-    private static IReadOnlyList<JsonNode?>? FromElement(JsonElement element) => element.ValueKind switch
-    {
-        JsonValueKind.Null => null,
-        JsonValueKind.String => ParseText(element.GetString()!, out var ok) is { } parsed ? parsed : ok ? null : Unreadable,
-        JsonValueKind.Array => FromNode(JsonNode.Parse(element.GetRawText())),
-        _ => Unreadable
+        null => new JsonArray(),
+        JsonNode node => node,
+        JsonElement { ValueKind: JsonValueKind.Null } => new JsonArray(),
+        // What the server returns after a save is the array as JSON text.
+        JsonElement { ValueKind: JsonValueKind.String } element => ParseText(element.GetString()),
+        JsonElement element => JsonNode.Parse(element.GetRawText()),
+        string text => ParseText(text),
+        _ => null
     };
 
-    private static IReadOnlyList<JsonNode?> FromNode(JsonNode? node) => node switch
-    {
-        JsonArray array => array.ToList(),
-        _ => Unreadable
-    };
+    private static JsonNode? ParseText(string? text) => string.IsNullOrWhiteSpace(text) ? new JsonArray() : JsonNode.Parse(text);
 
     private static bool TryReadItem(JsonNode? item, out UserTaskActionRow row)
     {
@@ -211,26 +181,18 @@ internal static class UserTaskActionsJson
         JsonNode? keyNode = null, labelNode = null;
         int keys = 0, labels = 0;
 
-        try
+        foreach (var property in obj)
         {
-            foreach (var property in obj)
+            if (IsKey(property.Key, "key"))
             {
-                if (IsKey(property.Key, "key"))
-                {
-                    keys++;
-                    keyNode = property.Value;
-                }
-                else if (IsKey(property.Key, "label"))
-                {
-                    labels++;
-                    labelNode = property.Value;
-                }
+                keys++;
+                keyNode = property.Value;
             }
-        }
-        catch (ArgumentException)
-        {
-            // The object repeats a property name exactly; reading it for the first time throws.
-            return false;
+            else if (IsKey(property.Key, "label"))
+            {
+                labels++;
+                labelNode = property.Value;
+            }
         }
 
         // The write would merge the variants and lose one of them.
