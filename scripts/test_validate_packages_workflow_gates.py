@@ -153,8 +153,8 @@ OTHER_BYPASSES = (
     ),
     (
         "nuget publisher sets EXCLUDE_IDS at job level",
-        "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_nuget && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') }}\n    permissions:\n",
-        "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_nuget && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') }}\n    env:\n      EXCLUDE_IDS: Elsa.Studio.Workflows.Designer\n    permissions:\n",
+        "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_nuget && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') }}\n    environment: nuget-org\n    permissions:\n",
+        "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_nuget && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/3.11.') }}\n    environment: nuget-org\n    env:\n      EXCLUDE_IDS: Elsa.Studio.Workflows.Designer\n    permissions:\n",
         "publish_nuget must not set EXCLUDE_IDS at job level",
     ),
     (
@@ -487,55 +487,85 @@ class WorkflowGateTests(unittest.TestCase):
         self.assertIn("candidate promotion: must not set defaults.run.shell", self.candidate_violations(mutated))
 
     FEEDZ_IF = "    if: ${{ inputs.promote_target == 'all' || inputs.promote_target == 'feedz' }}\n"
-    NUGET_IF = ("    if: ${{ !cancelled() && needs.validate_candidate_pin.result == 'success'"
-                " && needs.retrieve_candidate.result == 'success'"
-                " && (inputs.promote_target == 'all' || inputs.promote_target == 'nuget')"
-                " && (needs.publish_candidate_feedz.result == 'success'"
-                " || (inputs.promote_target == 'nuget' && needs.publish_candidate_feedz.result == 'skipped')) }}\n")
-    NUGET_NEEDS = "    needs: [validate_candidate_pin, retrieve_candidate, publish_candidate_feedz]\n"
+    NUGET_CANDIDATE_IF = "    if: ${{ inputs.promote_target == 'nuget' }}\n"
+    NUGET_CANDIDATE_NEEDS = (
+        "    needs: [validate_candidate_pin, retrieve_candidate, require_published_release, require_main_dispatch]\n"
+    )
+
+    def nuget_if_block(self, if_line=None):
+        return self.NUGET_CANDIDATE_NEEDS + (if_line if if_line is not None else self.NUGET_CANDIDATE_IF)
 
     def test_candidate_publishers_must_key_on_the_promote_target_only(self):
-        for line, job in ((self.FEEDZ_IF, "publish_candidate_feedz"), (self.NUGET_IF, "publish_candidate_nuget")):
-            self.assertEqual(1, self.source.count(line))
+        nuget_block = self.nuget_if_block()
+        self.assertEqual(1, self.source.count(self.FEEDZ_IF))
+        self.assertEqual(1, self.source.count(nuget_block))
+        for line, job, mutate in (
+                (self.FEEDZ_IF, "publish_candidate_feedz", lambda replacement: self.source.replace(line, replacement)),
+                (self.NUGET_CANDIDATE_IF, "publish_candidate_nuget",
+                 lambda replacement: self.source.replace(nuget_block, self.nuget_if_block(replacement)))):
             expected = f"candidate promotion: {job} if: must be exactly"
-            # Dropping the condition (the mutation the shape tests exist to catch).
-            self.assertTrue(any(expected in v for v in self.candidate_violations(self.source.replace(line, ""))), job)
-            for replacement in ("    if: ${{ always() }}\n", "    if: ${{ inputs.promote_target != '' }}\n",
-                                "    if: ${{ inputs.promote_candidate_version == '3.10.1' }}\n",
-                                line.replace("'all' || ", "", 1), line.replace("promote_target ==", "promote_target !=", 1)):
+            self.assertTrue(any(expected in v for v in self.candidate_violations(mutate(""))), job)
+            replacements = ["    if: ${{ always() }}\n", "    if: ${{ inputs.promote_target != '' }}\n",
+                            "    if: ${{ inputs.promote_candidate_version == '3.10.1' }}\n",
+                            line.replace("promote_target ==", "promote_target !=", 1)]
+            if "'all' || " in line:
+                replacements.append(line.replace("'all' || ", "", 1))
+            for replacement in replacements:
                 with self.subTest(job=job, replacement=replacement):
-                    self.assertTrue(any(expected in v for v in self.candidate_violations(self.source.replace(line, replacement))))
-        # The feedz condition must not be swapped onto the nuget job (or the reverse).
-        swapped = self.source.replace(self.FEEDZ_IF, "@@").replace(self.NUGET_IF, self.FEEDZ_IF).replace("@@", self.NUGET_IF)
+                    self.assertTrue(any(expected in v for v in self.candidate_violations(mutate(replacement))))
+        swapped = self.source.replace(self.FEEDZ_IF, "@@").replace(nuget_block, self.nuget_if_block(self.FEEDZ_IF)).replace("@@", self.NUGET_CANDIDATE_IF)
         self.assertTrue(any("must be exactly" in v for v in self.candidate_violations(swapped)))
 
-    def test_nuget_condition_must_follow_feedz_on_all(self):
+    def test_nuget_condition_is_nuget_only(self):
         expected = "candidate promotion: publish_candidate_nuget if: must be exactly"
-        for mutation in (
-                ("!cancelled() && ", ""),  # a skipped feedz would then skip nuget on a nuget-only run
-                ("!cancelled()", "always()"),  # would run after a cancelled run
-                ("inputs.promote_target == 'nuget' && needs.publish_candidate_feedz", "needs.publish_candidate_feedz"),  # skipped feedz on 'all'
-                ("needs.publish_candidate_feedz.result == 'success' || ", "needs.publish_candidate_feedz.result != 'success' || "),
-                ("needs.retrieve_candidate.result == 'success' && ", ""),
-                ("needs.validate_candidate_pin.result == 'success' && ", "")):
-            with self.subTest(mutation=mutation):
-                mutated = self.source.replace(self.NUGET_IF, self.NUGET_IF.replace(*mutation))
+        for replacement in (
+                "    if: ${{ inputs.promote_target == 'all' || inputs.promote_target == 'nuget' }}\n",
+                "    if: ${{ !cancelled() && inputs.promote_target == 'nuget' }}\n",
+                "    if: ${{ inputs.promote_target == 'nuget' && needs.publish_candidate_feedz.result == 'success' }}\n"):
+            with self.subTest(replacement=replacement):
+                mutated = self.source.replace(self.nuget_if_block(), self.nuget_if_block(replacement))
                 self.assertNotEqual(self.source, mutated)
                 self.assertTrue(any(expected in v for v in self.candidate_violations(mutated)))
 
-    def test_cancelled_is_only_allowed_in_the_pinned_nuget_condition(self):
+    def test_cancelled_is_rejected_on_candidate_publishers(self):
         self.assertEqual([], self.candidate_violations(self.source))
         mutated = self.source.replace(self.FEEDZ_IF, "    if: ${{ !cancelled() && (inputs.promote_target == 'all' || inputs.promote_target == 'feedz') }}\n")
         self.assertIn("candidate promotion: publish_candidate_feedz must not call always(), failure() or cancelled()",
                       self.candidate_violations(mutated))
+        mutated = self.source.replace(self.nuget_if_block(), self.nuget_if_block("    if: ${{ !cancelled() && inputs.promote_target == 'nuget' }}\n"))
+        self.assertTrue(any("publish_candidate_nuget must not call always(), failure() or cancelled()" in v
+                            or "publish_candidate_nuget if: must be exactly" in v
+                            for v in self.candidate_violations(mutated)))
+
+    def test_require_published_release_must_pass_github_token(self):
+        mutated = self.source.replace("GH_TOKEN: ${{ github.token }}", "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}")
+        self.assertTrue(any("must pass github.token as GH_TOKEN" in v for v in self.candidate_violations(mutated)))
+
+    def test_select_release_evidence_keys_on_nuget_success_not_feedz(self):
+        original = "needs.publish_candidate_nuget.result == 'success'"
+        mutated = self.source.replace(original, "needs.publish_candidate_feedz.result == 'success' && " + original)
+        self.assertTrue(any("must not require Feedz success" in v for v in self.candidate_violations(mutated)))
+        mutated = self.source.replace(original, "needs.publish_candidate_feedz.result == 'success'")
+        self.assertTrue(any("must start when publish_candidate_nuget succeeds" in v for v in self.candidate_violations(mutated)))
+        mutated = self.source.replace("      version: ${{ steps.admit.outputs.version }}",
+                                      "      sha: ${{ github.sha }}\n      version: ${{ steps.admit.outputs.version }}")
+        self.assertTrue(any("select_release_evidence must not output a SHA" in v for v in self.candidate_violations(mutated)))
+
+    def test_require_main_dispatch_must_not_output_a_sha(self):
+        mutated = self.source.replace(
+            "    name: Require a main dispatch\n",
+            "    name: Require a main dispatch\n    outputs:\n      sha: ${{ github.sha }}\n")
+        self.assertTrue(any("must not output a SHA" in v for v in self.candidate_violations(mutated)))
 
     def test_publisher_needs_are_pinned(self):
-        self.assertEqual(1, self.source.count(self.NUGET_NEEDS))
-        for replacement in ("    needs: retrieve_candidate\n", "    needs: [retrieve_candidate, publish_candidate_feedz]\n"):
+        self.assertEqual(1, self.source.count(self.NUGET_CANDIDATE_NEEDS))
+        for replacement in ("    needs: retrieve_candidate\n",
+                            "    needs: [retrieve_candidate, publish_candidate_feedz]\n"):
             with self.subTest(replacement=replacement):
                 self.assertIn("candidate promotion: publish_candidate_nuget must need exactly "
-                              "['publish_candidate_feedz', 'retrieve_candidate', 'validate_candidate_pin']",
-                              self.candidate_violations(self.source.replace(self.NUGET_NEEDS, replacement)))
+                              "['require_main_dispatch', 'require_published_release',"
+                              " 'retrieve_candidate', 'validate_candidate_pin']",
+                              self.candidate_violations(self.source.replace(self.NUGET_CANDIDATE_NEEDS, replacement)))
 
     def test_promote_target_input_and_selection_env_are_enforced(self):
         options = "        options:\n          - all\n          - feedz\n          - nuget\n"
@@ -549,12 +579,9 @@ class WorkflowGateTests(unittest.TestCase):
         self.assertNotEqual([], gates.source_violations(self.source.replace(env, "")))
 
     def test_candidate_publishers_reject_a_changed_ref_requirement(self):
-        # Replaces the old fixed REF env: every candidate job must require refs/heads/main.
-        for ref in ("refs/tags/3.10.1", "refs/heads/release/3.10.0"):
-            with self.subTest(ref=ref):
-                mutated = self.source.replace("test \"$GITHUB_REF\" = 'refs/heads/main'", f"test \"$GITHUB_REF\" = '{ref}'")
-                self.assertTrue(any("must require the repository, refs/heads/main and run attempt 1" in v
-                                    for v in self.candidate_violations(mutated)))
+        mutated = self.source.replace("test \"$GITHUB_REF\" = 'refs/heads/main'", "test \"$GITHUB_REF\" = 'refs/heads/release/3.10.0'")
+        self.assertTrue(any("must require the repository, refs/heads/main and run attempt 1" in v
+                            for v in self.candidate_violations(mutated)))
 
     def test_candidate_publisher_rejects_exclude_ids_for_feedz_and_unpinned_ones_for_nuget(self):
         mutated = self.mutated(
@@ -578,6 +605,16 @@ class WorkflowGateTests(unittest.TestCase):
         mutated = self.mutated(self.FEEDZ_GUARD_RUN_BLOCK, self.FEEDZ_GUARD_RUN_BLOCK + "          git tag 3.10.1\n")
         self.assertTrue(any("must not create or push a tag" in v for v in self.candidate_violations(mutated)))
 
+    def test_candidate_steps_reject_an_empty_version_override(self):
+        job = {"env": {"VERSION": gates.CANDIDATE_VERSION}}
+        self.assertEqual(gates.CANDIDATE_VERSION, gates._job_version(job))
+        self.assertEqual(gates.CANDIDATE_VERSION, gates._job_version(job, {"env": {"PACKAGES_DIR": "x"}}))
+        self.assertEqual("", gates._job_version(job, {"env": {"VERSION": ""}}))
+        blank = "          GITHUB_TOKEN: ''\n          GH_TOKEN: ''\n          ACTIONS_READ_TOKEN: ''\n"
+        mutated = self.source.replace(blank, "          VERSION: ''\n" + blank)
+        self.assertTrue(any("verify VERSION must come from the selected candidate version" in v
+                            for v in self.candidate_violations(mutated)))
+
     def test_candidate_publishers_must_verify_tokenless_before_the_key_or_login(self):
         blank = "          GITHUB_TOKEN: ''\n          GH_TOKEN: ''\n          ACTIONS_READ_TOKEN: ''\n"
         self.assertEqual(2, self.source.count(blank))
@@ -593,11 +630,22 @@ class WorkflowGateTests(unittest.TestCase):
         self.assertIn("candidate promotion: publish_candidate_feedz must use environment feedz-publish", self.candidate_violations(mutated))
         mutated = self.source.replace("    name: Retrieve and verify the pinned candidate\n", "    name: Retrieve and verify the pinned candidate\n    environment: feedz-publish\n")
         self.assertTrue(any("retrieve_candidate must have no environment" in v for v in self.candidate_violations(mutated)))
-        mutated = self.source.replace("    needs: validate_publication_selection\n    if: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_candidate_version != '' }}",
-                                       "    needs: validate_publication_selection\n    if: ${{ inputs.promote_candidate_version != '' }}")
+        mutated = self.source.replace(
+            "    needs: [validate_publication_selection, require_main_dispatch]\n"
+            "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_candidate_version != '' }}",
+            "    needs: [validate_publication_selection, require_main_dispatch]\n"
+            "    if: ${{ inputs.promote_candidate_version != '' }}")
         self.assertTrue(any("validate_candidate_pin if: must be exactly" in v for v in self.candidate_violations(mutated)))
         mutated = self.source.replace("run: python3 scripts/verify_consolidated_candidate.py validate-pin", "run: true # validate-pin")
         self.assertTrue(any("first run step of validate_candidate_pin must validate the pin" in v for v in self.candidate_violations(mutated)))
+
+    def test_candidate_checkouts_must_use_github_sha_not_a_job_output(self):
+        trusted = "          ref: ${{ github.sha }}\n"
+        self.assertGreaterEqual(self.source.count(trusted), 5)
+        mutated = self.source.replace(trusted, "          ref: ${{ needs.require_main_dispatch.outputs.sha }}\n")
+        self.assertTrue(any("checkout ref must be ${{ github.sha }}" in v for v in self.candidate_violations(mutated)))
+        mutated = self.source.replace(trusted, "          ref: ${{ github.ref }}\n")
+        self.assertTrue(any("checkout ref must be ${{ github.sha }}" in v for v in self.candidate_violations(mutated)))
 
     def test_candidate_jobs_reject_unpinned_actions_and_version_literals(self):
         pinned = "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5"

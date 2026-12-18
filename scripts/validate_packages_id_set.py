@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare packed NuGet IDs with the expected versioned consolidated set.
 
-Every publisher runs this same script before any push, all in packages.yml: the 3.10.0 nuget.org promote and
-the candidate-promotion Feedz and nuget.org jobs (promote_candidate_version).
+Every publisher runs this same script before any push, all in packages.yml: the unpinned GitHub Release
+rebuild publisher and the candidate-promotion Feedz (dispatch) and nuget.org (GitHub Release) jobs.
 The package directory arrives as:
 
     PACKAGES_DIR   directory containing the produced .nupkg files

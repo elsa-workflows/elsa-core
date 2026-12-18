@@ -222,8 +222,10 @@ container, or across a port-forward — and it granted *unauthenticated* access,
 identity to audit. It was also already unable to do the thing it existed for: it granted
 `identity/users:create`, but `POST /identity/users` did not carry the policy that injected it.
 
-If neither is configured and no users exist, startup now logs an error naming both options, rather than
-leaving permission-protected management endpoints to refuse every caller without explanation: anonymous
+If neither is configured and no users exist — in the store, or served by the active provider from
+configuration (`Identity:Users` with a name, password hash and salt) or an admin user provider
+(`Identity:AdminUser`) — startup logs an error naming both options, rather than leaving
+permission-protected management endpoints to refuse every caller without explanation: anonymous
 requests get 401, and authenticated callers without the required permission get 403.
 
 ## Installed features are readable by any signed-in user
@@ -397,6 +399,16 @@ sharing one store could not each hold a same-named role, and only the first tena
     index does not stop a duplicate name among rows without a tenant. On case-sensitive collations (SQLite,
     PostgreSQL, Oracle) the index only rejects exact duplicates, and names that differ only in case are rejected by
     `RoleManager` before saving.
+  - From 3.11 (`Elsa:Identity:V3.11`, version 30006), on PostgreSQL and SQLite that index is replaced by one on
+    `(TenantId, lower(Name))`, so the database itself rejects a second role whose name differs only in case.
+    Previously only the application's check-then-insert did, and two simultaneous creates — or two nodes seeding at
+    the same time — could both pass it. Before creating the index, the same pre-check as `V3.10` runs: if a tenant
+    already holds two role names that match ignoring case, the upgrade fails with the role IDs listed and nothing
+    changes; rename or remove the extra roles, update what references them, and run it again. SQL Server and MySQL
+    compare text case-insensitively by default, so their index already covers this and is left in place; on Oracle
+    the index stays exact-match. SQLite's `lower()` folds only ASCII letters, so names differing outside ASCII (for
+    example `Ä` and `ä`) are still rejected only by `RoleManager`. Rolling the migration back restores the
+    exact-match index.
   - MongoDB replaces the store-wide unique role name index `Name_1` with a per-tenant `TenantId_1_Name_1` when the
     host starts. It creates the new index first and then drops the old one, so the collection is never without name
     uniqueness and several nodes can start at once. Only `Name_1` is dropped automatically: a store-wide unique `Name`

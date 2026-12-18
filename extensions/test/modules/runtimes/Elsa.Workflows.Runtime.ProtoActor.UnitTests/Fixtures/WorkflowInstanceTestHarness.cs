@@ -111,7 +111,14 @@ internal sealed class WorkflowInstanceTestHarness : IAsyncDisposable
     public void SetupNewInstance(WorkflowState state, string? tenantId = null) => WorkflowInstanceManager
         .Setup(x => x.CreateAndCommitWorkflowInstanceAsync(WorkflowGraph.Workflow,
             It.Is<WorkflowInstanceOptions>(options => options.WorkflowInstanceId == state.Id), It.IsAny<CancellationToken>()))
-        .ReturnsAsync(CreateWorkflowInstance(state, tenantId));
+        .ReturnsAsync(() =>
+        {
+            // Mirror the real manager + factory: the state is stamped with the owning tenant at creation,
+            // so the first run already restores from a tenant-carrying state.
+            if (!string.IsNullOrEmpty(tenantId))
+                state.TenantId ??= tenantId;
+            return CreateWorkflowInstance(state, tenantId);
+        });
 
     public Task<object> CreateAsync(CancellationToken cancellationToken) => RequestAsync(
         CreateMethodIndex,

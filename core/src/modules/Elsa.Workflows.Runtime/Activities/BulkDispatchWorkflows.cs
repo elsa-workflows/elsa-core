@@ -302,10 +302,12 @@ public class BulkDispatchWorkflows : Activity
     /// dispatching activity of the same parent are left alone. Children that already finished are left alone too,
     /// together with anything they dispatched. Children dispatched before the parent commits are not in the store yet
     /// and are not covered. The parent's children are read one page at a time, and each page's matches are cancelled
-    /// before the next page is read. Only a successfully read short page ends the loop. A failed read is retried once
-    /// before that page is skipped and the next page is still attempted. After
-    /// <see cref="MaxConsecutiveReadFailures"/> consecutive skipped pages, paging gives up. A failed cancel of a page
-    /// that was read is logged and paging continues. This best-effort cleanup does not fault the parent's cancel path.
+    /// before the next page is read. Only a successfully read short page ends the loop. An unreadable page is retried
+    /// in place up to <see cref="MaxConsecutiveReadFailures"/> attempts before it is skipped and the next page is
+    /// attempted, so a transient outage costs time, not children; a skipped page's waited-for children stay
+    /// uncancelled, and the skip is logged. After <see cref="MaxConsecutiveReadFailures"/> consecutive skipped pages,
+    /// paging gives up. A failed cancel of a page that was read is logged and paging continues. This best-effort
+    /// cleanup does not fault the parent's cancel path.
     /// </summary>
     private async ValueTask OnCancelledAsync(CancelSignal signal, SignalContext signalContext)
     {
@@ -340,7 +342,31 @@ public class BulkDispatchWorkflows : Activity
         {
             while (true)
             {
-                var (page, failure) = await TryReadChildPageAsync(store, filter, pageArgs, order, cancellationToken, logger, pageNumber);
+                // An unreadable page is retried in place up to the failure cap before it is skipped, so one or two
+                // transient read failures still cancel the page's children instead of leaving up to a full page of
+                // them running with nothing waiting for them.
+                Page<WorkflowInstance>? page = null;
+                Exception? failure = null;
+
+                for (var attempt = 1; attempt <= MaxConsecutiveReadFailures && page is null; attempt++)
+                {
+                    try
+                    {
+                        page = await store.FindManyAsync(filter, pageArgs, order, cancellationToken);
+                    }
+                    catch (Exception ex) when (!IsCallerCancellation(ex, cancellationToken))
+                    {
+                        failure = ex;
+
+                        if (attempt < MaxConsecutiveReadFailures)
+                            logger.LogDebug(
+                                ex,
+                                "Retrying waited-for child page {PageNumber} of parent {ParentWorkflowInstanceId} for activity {ActivityInstanceId} after a failed read.",
+                                pageNumber,
+                                parentInstanceId,
+                                context.Id);
+                    }
+                }
 
                 if (page is null)
                 {
@@ -360,10 +386,11 @@ public class BulkDispatchWorkflows : Activity
 
                     logger.LogWarning(
                         failure,
-                        "Failed to read waited-for child workflows of parent {ParentWorkflowInstanceId} for activity {ActivityInstanceId} on page {PageNumber}; skipping this page.",
+                        "Failed to read waited-for child workflows of parent {ParentWorkflowInstanceId} for activity {ActivityInstanceId} on page {PageNumber} after {MaxConsecutiveReadFailures} attempts; the waited-for children on that page remain uncancelled. Continuing with the next page.",
                         parentInstanceId,
                         context.Id,
-                        pageNumber);
+                        pageNumber,
+                        MaxConsecutiveReadFailures);
 
                     pageArgs = pageArgs.Next();
                     pageNumber++;
@@ -409,40 +436,6 @@ public class BulkDispatchWorkflows : Activity
                 cancelledCount,
                 parentInstanceId,
                 context.Id);
-        }
-    }
-
-    /// <summary>
-    /// Reads one page of the parent's children, retrying once after a non-caller failure.
-    /// </summary>
-    private static async ValueTask<(Page<WorkflowInstance>? Page, Exception? Failure)> TryReadChildPageAsync(
-        IWorkflowInstanceStore store,
-        WorkflowInstanceFilter filter,
-        PageArgs pageArgs,
-        WorkflowInstanceOrder<string> order,
-        CancellationToken cancellationToken,
-        ILogger logger,
-        int pageNumber)
-    {
-        try
-        {
-            return (await store.FindManyAsync(filter, pageArgs, order, cancellationToken), null);
-        }
-        catch (Exception ex) when (!IsCallerCancellation(ex, cancellationToken))
-        {
-            logger.LogDebug(
-                ex,
-                "Retrying waited-for child page {PageNumber} after a failed read.",
-                pageNumber);
-
-            try
-            {
-                return (await store.FindManyAsync(filter, pageArgs, order, cancellationToken), null);
-            }
-            catch (Exception retryEx) when (!IsCallerCancellation(retryEx, cancellationToken))
-            {
-                return (null, retryEx);
-            }
         }
     }
 

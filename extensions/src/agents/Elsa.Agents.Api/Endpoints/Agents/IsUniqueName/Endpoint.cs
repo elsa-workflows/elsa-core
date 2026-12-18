@@ -1,4 +1,5 @@
 using Elsa.Abstractions;
+using Elsa.Agents.Api.Permissions;
 using Elsa.Agents.Persistence.Contracts;
 using JetBrains.Annotations;
 
@@ -14,7 +15,7 @@ public class Endpoint(IAgentManager agentManager) : ElsaEndpoint<IsUniqueNameReq
     public override void Configure()
     {
         Post("/ai/queries/agents/is-unique-name");
-        ConfigurePermissions("ai/agents:read");
+        RequirePermission(AgentResourcePermissions.Agents, AgentResourcePermissions.Read);
     }
 
     /// <inheritdoc />

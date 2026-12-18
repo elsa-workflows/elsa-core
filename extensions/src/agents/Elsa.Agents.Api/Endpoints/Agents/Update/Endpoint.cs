@@ -1,4 +1,5 @@
 using Elsa.Abstractions;
+using Elsa.Agents.Api.Permissions;
 using Elsa.Extensions;
 using Elsa.Agents.Persistence.Contracts;
 using JetBrains.Annotations;
@@ -15,7 +16,7 @@ public class Endpoint(IAgentManager agentManager) : ElsaEndpoint<AgentInputModel
     public override void Configure()
     {
         Post("/ai/agents/{id}");
-        ConfigurePermissions("ai/agents:write");
+        RequirePermission(AgentResourcePermissions.Agents, AgentResourcePermissions.Write);
     }
 
     /// <inheritdoc />

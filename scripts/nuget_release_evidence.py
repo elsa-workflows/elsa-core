@@ -317,10 +317,11 @@ def assemble(version, transport, output):
         evidence.rename(output)
 
 
-def verify_attestation(path, workflow, source=None):
-    # Trust the named OSS workflow running from main on GitHub-hosted runners.
+def verify_attestation(path, workflow, source=None, source_ref="refs/heads/main"):
+    # Evidence runs only on a main dispatch, so producer and release-index attestations
+    # are signed on refs/heads/main.
     args = ["gh", "attestation", "verify", str(path), "--repo", REPO, "--signer-workflow", workflow,
-            "--source-ref", "refs/heads/main", "--deny-self-hosted-runners"]
+            "--source-ref", source_ref, "--deny-self-hosted-runners"]
     if source:
         args.extend(["--source-digest", source])
     subprocess.run(args, check=True, stdout=sys.stderr)

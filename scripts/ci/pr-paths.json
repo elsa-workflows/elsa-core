@@ -193,6 +193,8 @@
       "**/global.json",
       "docs/integration-program/consolidation/dependabot-recursive-discovery.md",
       "scripts/integration-program/**",
+      "studio/samples/ReactStudio.Modularity/**",
+      ".gitignore",
       "Elsa.Apps.slnf",
       "Elsa.Templates.slnf",
       "scripts/solution/solution-groups.json",

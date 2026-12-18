@@ -17,6 +17,11 @@ Every command takes --version and fails closed on an unknown version or a missin
                               fail unless DIR holds exactly the pinned number of .nupkg files.
     evidence-eligible --version V
                               print true if the pin has an index attestation, otherwise false.
+    require-published-release --version V
+                              fail closed unless a published, non-draft, non-prerelease GitHub Release
+                              exists for V, the tag commit equals the pin source_sha, and Elsa V is on
+                              Feedz. Uses GH_TOKEN (the run token) for GitHub API reads and public HTTP
+                              for Feedz. Run this before the nuget-org environment.
 
 Every check raises SystemExit with a reason; a failed check means nothing may be pushed.
 """
@@ -31,6 +36,8 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -42,6 +49,9 @@ PACKAGE_FILE = re.compile(r"(?P<id>.+)\.(?P<version>[0-9]+\.[0-9]+\.[0-9]+(-[0-9
 TRANSPORT_FILES = ("candidate.zip", "run.json", "artifact.json", "compare.json")
 REPOSITORY = "elsa-workflows/elsa-core"
 PIN_FILE = Path(__file__).resolve().parents[1] / ".github/release-pins/consolidated.json"
+GITHUB_API = "https://api.github.com"
+FEEDZ_ELSA_NUPKG = "https://f.feedz.io/elsa-workflows/elsa-3/nuget/v3/packages/elsa/{version}/elsa.{version}.nupkg"
+HTTP_USER_AGENT = "elsa-core-packages-gate"
 
 # The staged 3.10.0 candidate must never be promoted. These stay hard-coded here, not in the pin file.
 FORBIDDEN_RUNS = {40347931480}
@@ -57,6 +67,8 @@ PRODUCER_WORKFLOWS = {
 PIN_FIELDS = ("run_id", "artifact_id", "source_sha", "archive_sha256", "manifest_sha256",
               "feedz_count", "nuget_count", "exclude_ids", "ancestry_branch")
 VERSION_KEY = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# Release tags carry no "v" prefix: 3.8.4, 3.8.0-rc2, 3.8.0-preview1.
+RELEASE_TAG = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 PACKAGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -191,16 +203,110 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
                predates_index_attestation=entry.get("predates_index_attestation") is True)
 
 
-def load_pin(version: str, pin_file: Path = PIN_FILE) -> Pin:
-    require(isinstance(version, str) and VERSION_KEY.fullmatch(version), f"{version!r} is not a version such as 3.10.1.")
+def load_pin_document(pin_file: Path = PIN_FILE) -> dict:
     try:
         document = json.loads(pin_file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise SystemExit(f"Pin file {pin_file} is unreadable: {error}") from None
     require(isinstance(document, dict) and all(isinstance(key, str) and VERSION_KEY.fullmatch(key) for key in document),
             "Pin file must be an object keyed only by version.")
+    return document
+
+
+def load_pin(version: str, pin_file: Path = PIN_FILE) -> Pin:
+    require(isinstance(version, str) and VERSION_KEY.fullmatch(version), f"{version!r} is not a version such as 3.10.1.")
+    document = load_pin_document(pin_file)
     require(version in document, f"No candidate pin for version {version}; add a reviewed entry to {pin_file.name}.")
     return validate_pin_entry(version, document[version])
+
+
+def github_json(path: str) -> dict:
+    """GET a GitHub API path. Uses GH_TOKEN or GITHUB_TOKEN when set.
+
+    require_published_release passes github.token. That job has contents: read and no
+    nuget-org environment, so the token does not wait on nuget-org approval.
+    """
+    url = f"{GITHUB_API}/{path.lstrip('/')}"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": HTTP_USER_AGENT,
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise SystemExit(f"GitHub API {path} was not found.") from None
+        raise SystemExit(f"GitHub API {path} failed: HTTP {error.code}.") from None
+    except urllib.error.URLError as error:
+        raise SystemExit(f"GitHub API {path} failed: {error}.") from None
+    require(isinstance(payload, dict), f"GitHub API {path} did not return an object.")
+    return payload
+
+
+def feedz_has_version(version: str) -> bool:
+    """True when the Elsa nupkg for this version is on Feedz. HEAD first; GET with Range if HEAD is refused.
+
+    A missing package returns False. A network or Feedz service failure raises SystemExit so
+    require_published_release stays closed without reporting the version as unpublished.
+    """
+    url = FEEDZ_ELSA_NUPKG.format(version=version)
+    for method, extra in (("HEAD", {}), ("GET", {"Range": "bytes=0-0"})):
+        headers = {"User-Agent": HTTP_USER_AGENT, **extra}
+        request = urllib.request.Request(url, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return 200 <= getattr(response, "status", 200) < 300
+        except urllib.error.HTTPError as error:
+            if error.code == 405 and method == "HEAD":
+                continue
+            if error.code == 404:
+                return False
+            raise SystemExit(f"Feedz is unreachable for {version}: HTTP {error.code}. Retry the nuget.org dispatch.") from None
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise SystemExit(f"Feedz is unreachable for {version}: {error}. Retry the nuget.org dispatch.") from None
+    return False
+
+
+def require_published_release(version: str, pin_file: Path = PIN_FILE) -> str:
+    """Fail closed unless nuget.org may publish this pinned version from a main dispatch.
+
+    A published, non-draft, non-prerelease GitHub Release must already exist for VERSION, its tag
+    commit must equal the pin source_sha, and Elsa VERSION must already be on Feedz.
+    """
+    pin = load_pin(version, pin_file)
+    try:
+        release = github_json(f"repos/{REPOSITORY}/releases/tags/{version}")
+    except SystemExit as error:
+        message = str(error)
+        if "was not found" in message:
+            raise SystemExit(
+                f"nuget.org publication for {version} requires a published, non-draft GitHub Release "
+                f"for that tag. Drafts are not visible at this API. Create the GitHub Release first."
+            ) from None
+        raise
+    require(release.get("tag_name") == version, f"GitHub Release tag_name {release.get('tag_name')!r} is not {version}.")
+    require(release.get("draft") is not True, f"GitHub Release {version} is a draft; publish it first.")
+    require(release.get("prerelease") is not True,
+            f"nuget.org publication for {version} requires a stable GitHub Release, not a prerelease.")
+    try:
+        commit = github_json(f"repos/{REPOSITORY}/commits/refs/tags/{version}")
+    except SystemExit as error:
+        if "was not found" in str(error):
+            raise SystemExit(f"Tag {version} has no commit.") from None
+        raise
+    tag_sha = commit.get("sha")
+    require(isinstance(tag_sha, str) and HEX40.fullmatch(tag_sha), f"Tag {version} did not resolve to a commit SHA.")
+    require(tag_sha == pin.source_sha,
+            f"Tag {version} commit {tag_sha} is not the pin source_sha {pin.source_sha}.")
+    require(feedz_has_version(version),
+            f"{version} is not on Feedz; publish Feedz QA first, then dispatch nuget.org.")
+    return f"version={version}\ntag_sha={tag_sha}\n"
 
 
 def check_run_id(pin: Pin, run_id: int) -> None:
@@ -477,7 +583,8 @@ def pin_output(pin: Pin, feed: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("validate-pin", "retrieve", "verify", "pin-output", "count", "evidence-eligible"):
+    for name in ("validate-pin", "retrieve", "verify", "pin-output", "count", "evidence-eligible",
+                 "require-published-release"):
         command = sub.add_parser(name)
         command.add_argument("--version", required=True)
         if name == "retrieve":
@@ -490,6 +597,9 @@ def main(argv: list[str] | None = None) -> int:
             if name == "count":
                 command.add_argument("--dir", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "require-published-release":
+        sys.stdout.write(require_published_release(args.version))
+        return 0
     pin = load_pin(args.version)
     if args.command == "validate-pin":
         print(f"Pin entry for {pin.version} is valid.")

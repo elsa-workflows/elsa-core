@@ -63,6 +63,9 @@ public partial class ActivityExecutionContext
 
         // Update the completed at timestamp.
         CompletedAt = WorkflowExecutionContext.SystemClock.UtcNow;
+
+        // Publish the notification last, so handlers observe the final completed state. This is the only place that publishes it, whichever code path completed the activity.
+        await _publisher.SendAsync(new Notifications.ActivityCompleted(this), WorkflowExecutionContext.CancellationToken);
     }
 
     /// <summary>
