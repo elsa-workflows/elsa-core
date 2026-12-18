@@ -40,6 +40,25 @@ public class FailingPageReadTests(ITestOutputHelper testOutputHelper) : ChildWor
 
         Assert.Equal(childIds, CancellationTargets.Order());
     }
+}
+
+/// <summary>
+/// What happens when the first page's first two reads fail and the third, last in-place attempt succeeds.
+/// </summary>
+public class TwoFailingPageReadsTests : ChildWorkflowCancellationTests
+{
+    private readonly RejectedCascadeReadCounter _rejectedReads;
+
+    public TwoFailingPageReadsTests(ITestOutputHelper testOutputHelper) : this(testOutputHelper, new RejectedCascadeReadCounter())
+    {
+    }
+
+    private TwoFailingPageReadsTests(ITestOutputHelper testOutputHelper, RejectedCascadeReadCounter rejectedReads) : base(
+        testOutputHelper,
+        builder => FailingPageReadTests.Configure(builder, failureCount: 2, rejectedReads))
+    {
+        _rejectedReads = rejectedReads;
+    }
 
     [Fact(DisplayName = "Transient page-read failures within the retry budget still cancel every page")]
     public async Task CancellingTheWaitingBulkDispatchActivity_WhenTheFirstPageReadFailsTwice_RetriesInPlaceAndCancelsEveryPage()
@@ -57,6 +76,8 @@ public class FailingPageReadTests(ITestOutputHelper testOutputHelper) : ChildWor
         Assert.Empty((await ExportStateAsync(parentId)).Incidents);
 
         Assert.Equal(childIds, CancellationTargets.Order());
+        // Both configured failures were hit, so the page only succeeded on its third read.
+        Assert.Equal(2, _rejectedReads.Count);
     }
 }
 
@@ -75,8 +96,8 @@ public class SkippedPageAfterRetryBudgetTests(ITestOutputHelper testOutputHelper
         var parentId = await StartParentAsync(nameof(BulkDispatchAndWaitInForkWorkflow));
         var childIds = (await WaitForChildrenAsync(parentId, nameof(BlockingChildWorkflow), childCount, IsSuspended)).Select(x => x.Id).Order().ToList();
 
-        // Act: the first page's three in-place retries all throw, so that page is skipped; the budget is spent and
-        // the second page reads fine.
+        // Act: the first page's three in-place attempts all throw, so that page is skipped. Those attempts use up the
+        // store-wide failure budget of 3, so the second page reads fine.
         var resumed = await ResumeAsync(parentId, BulkDispatchAndWaitInForkWorkflow.ProceedActivityId);
         Assert.Equal(WorkflowStatus.Finished, resumed.Status);
         Assert.Equal(WorkflowSubStatus.Finished, resumed.SubStatus);
