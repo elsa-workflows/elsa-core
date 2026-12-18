@@ -137,8 +137,13 @@ test('the flowchart designer edits the actions of a user task and saves them as 
     }, { timeout: 30_000, message: 'The saved definition should hold the actions edited in Studio.' })
       .toEqual([{ key: 'approved', label: 'Approve' }, { key: 'rejected' }]);
   } finally {
-    if (definitionId)
-      await api.delete(`${backendUrl}/workflow-definitions/${definitionId}`, { headers });
-    await api.dispose();
+    try {
+      if (definitionId) {
+        const deleted = await api.delete(`${backendUrl}/workflow-definitions/${definitionId}`, { headers });
+        expect(deleted.status(), 'The workflow created by the test should be deleted.').toBe(204);
+      }
+    } finally {
+      await api.dispose();
+    }
   }
 });

@@ -6,8 +6,8 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0",
-    "@types/node": "22.20.8",
-    "typescript": "5.9.3"
+    "@playwright/test": "1.61.1",
+    "@types/node": "22.15.21",
+    "typescript": "5.8.3"
   }
 }
