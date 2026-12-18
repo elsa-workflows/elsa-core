@@ -369,6 +369,9 @@ public static class BulkUpsertExtensions
             .ToList();
         var quotedKeyColumnName = sqlGenerationHelper.DelimitIdentifier(keyColumnName);
 
+        // Relational type mappings use the provider command to create configured parameters.
+        using var command = dbContext.Database.GetDbConnection().CreateCommand();
+        RelationalTypeMapping? nclobMapping = null;
         var sb = new StringBuilder();
         var parameters = new List<object>();
         var parameterCount = 0;
@@ -383,7 +386,8 @@ public static class BulkUpsertExtensions
 
             foreach (var property in props)
             {
-                var paramName = $"{{{parameterCount++}}}";
+                var index = parameterCount++;
+                var paramName = $"{{{index}}}";
 
                 var value = property.IsShadowProperty()
                     ? dbContext.Entry(entity).Property(property.Name).CurrentValue
@@ -392,6 +396,17 @@ public static class BulkUpsertExtensions
                 var converter = property.GetTypeMapping().Converter;
                 if (converter != null)
                     value = converter.ConvertToProvider(value);
+
+                // Bind non-empty strings explicitly to prevent ORA-01461 before TO_NCLOB is evaluated.
+                // Oracle's NCLOB mapping creates an OracleClob for empty strings, requiring an open connection.
+                // CLOB binding is unchanged.
+                var columnType = property.GetColumnType() ?? string.Empty;
+                var normalizedColumnType = columnType.ToUpperInvariant();
+                if (value is string { Length: > 0 } && normalizedColumnType is "NCLOB" or "JSON")
+                {
+                    nclobMapping ??= dbContext.GetService<IRelationalTypeMappingSource>().GetMapping("NCLOB");
+                    value = nclobMapping.CreateParameter(command, $"lob{index}", value);
+                }
 
                 parameters.Add(value!);
 
@@ -402,14 +417,13 @@ public static class BulkUpsertExtensions
                 // SELECT ... FROM DUAL has no target column to supply bind types.
                 // Match text binds to the column's character set and type null scalars
                 // explicitly before combining the source rows with UNION ALL.
-                var columnType = property.GetColumnType() ?? string.Empty;
                 // Null scalar values otherwise bind as strings, conflicting with non-null
                 // numbers, timestamps or booleans in another UNION ALL row.
                 var providerClrType = converter?.ProviderClrType ?? property.ClrType;
                 var requiresCast = providerClrType == typeof(string) || (value is null && providerClrType.IsValueType);
                 // Normalize LOB and JSON sources for every row, including nulls, so UNION ALL
                 // sees consistent datatypes and character sets regardless of bind inference.
-                var expr = columnType.ToUpperInvariant() switch
+                var expr = normalizedColumnType switch
                 {
                     "NCLOB" or "JSON" => $"TO_NCLOB({paramName})",
                     "CLOB" => $"TO_CLOB({paramName})",
