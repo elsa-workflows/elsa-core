@@ -28,9 +28,9 @@ public class DistributedBookmarkQueueWorker : BookmarkQueueWorker
         IBookmarkQueueSignaler signaler,
         IServiceScopeFactory scopeFactory,
         ILogger<DistributedBookmarkQueueWorker> logger,
-        IOptions<BookmarkQueueWorkerOptions> options,
-        ITenantScopeFactory? tenantScopeFactory = null,
-        ITenantAccessor? tenantAccessor = null)
+        ITenantScopeFactory? tenantScopeFactory,
+        ITenantAccessor? tenantAccessor,
+        IOptions<BookmarkQueueWorkerOptions> options)
         : this(distributedLockProvider, signaler, scopeFactory, logger, tenantScopeFactory, tenantAccessor, options.Value.ProcessThrottle)
     {
     }

@@ -34,9 +34,9 @@ public class BookmarkQueueWorker : IBookmarkQueueWorker
         IBookmarkQueueSignaler signaler,
         IServiceScopeFactory scopeFactory,
         ILogger<BookmarkQueueWorker> logger,
-        IOptions<BookmarkQueueWorkerOptions> options,
-        ITenantScopeFactory? tenantScopeFactory = null,
-        ITenantAccessor? tenantAccessor = null)
+        ITenantScopeFactory? tenantScopeFactory,
+        ITenantAccessor? tenantAccessor,
+        IOptions<BookmarkQueueWorkerOptions> options)
         : this(signaler, scopeFactory, logger, tenantScopeFactory, tenantAccessor, options.Value.ProcessThrottle)
     {
     }

@@ -94,6 +94,7 @@ public class BookmarkQueueWorkerOptionsTests
         var collection = new ServiceCollection()
             .AddLogging()
             .AddSingleton<ITenantAccessor>(accessor)
+            .AddSingleton<ITenantScopeFactory>(sp => new DefaultTenantScopeFactory(accessor, sp.GetRequiredService<IServiceScopeFactory>()))
             .AddSingleton<IBookmarkQueueSignaler>(signaler)
             .AddSingleton<IBookmarkQueueProcessor>(processor)
             .AddScoped<BookmarkQueueWorker>()
