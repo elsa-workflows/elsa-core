@@ -9,3 +9,5 @@ overrides:
   picomatch: file:./vendor/picomatch-build
   cross-spawn@7: ^7.1.1
   "@typescript-eslint/typescript-estree>minimatch": ^11.0.8
+  semver@6: 6.3.2
+  semver@7: 7.8.6
