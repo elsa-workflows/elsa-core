@@ -30,6 +30,7 @@ namespace Elsa.Workflows.Runtime.UnitTests.Services;
 /// custom <see cref="ITriggerIndexer"/> still gets the reconcile when its indexer implements the interface, and skips it with a warning
 /// when it does not, instead of having a second indexer constructed for it.
 /// </summary>
+[Collection(SharedTriggerReconcilerWarningCollection.Name)]
 public class TriggerIndexerReconcilerTests
 {
     private const string DefinitionId = "definition-1";
