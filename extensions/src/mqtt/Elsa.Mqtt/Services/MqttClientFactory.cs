@@ -1,4 +1,5 @@
-﻿using Elsa.Mqtt.Contracts;
+﻿using System.Collections.Concurrent;
+using Elsa.Mqtt.Contracts;
 using Elsa.Mqtt.Options;
 using Microsoft.Extensions.Options;
 using MQTTnet;
@@ -8,14 +9,21 @@ namespace Elsa.Mqtt.Services;
 internal class MqttClientFactory : IMqttClientFactory, IDisposable
 {
     private readonly MqttOptions _options;
-    private readonly Dictionary<string, IMqttClient> _connections = new(StringComparer.OrdinalIgnoreCase);
-    private readonly SemaphoreSlim _semaphore = new(1);
-    
+    private readonly Func<IMqttClient> _clientFactory;
+    private readonly ConcurrentDictionary<string, IMqttClient> _connections = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _connectionLocks = new(StringComparer.OrdinalIgnoreCase);
+
     private bool _disposed;
 
     public MqttClientFactory(IOptions<MqttOptions> options)
+        : this(options, static () => new MQTTnet.MqttClientFactory().CreateMqttClient())
+    {
+    }
+
+    internal MqttClientFactory(IOptions<MqttOptions> options, Func<IMqttClient> clientFactory)
     {
         _options = options.Value;
+        _clientFactory = clientFactory;
     }
 
     protected virtual void Dispose(bool disposing)
@@ -30,7 +38,13 @@ internal class MqttClientFactory : IMqttClientFactory, IDisposable
                 }
 
                 _connections.Clear();
-                _semaphore.Dispose();
+
+                foreach (var connectionLock in _connectionLocks.Values)
+                {
+                    connectionLock.Dispose();
+                }
+
+                _connectionLocks.Clear();
             }
 
             _disposed = true;
@@ -46,41 +60,60 @@ internal class MqttClientFactory : IMqttClientFactory, IDisposable
     /// <inheritdoc/>
     public async Task<IMqttClient> CreateClientAsync(string? connectionName = null, CancellationToken cancellationToken = default)
     {
-        connectionName ??= MqttOptions.DefaultConnectionName;
+        ObjectDisposedException.ThrowIf(_disposed, this);
 
-        await _semaphore.WaitAsync(cancellationToken);
+        connectionName ??= MqttOptions.DefaultConnectionName;
+        var connectionLock = _connectionLocks.GetOrAdd(connectionName, static _ => new SemaphoreSlim(1, 1));
+
+        await connectionLock.WaitAsync(cancellationToken);
 
         try
         {
-            if (_connections.TryGetValue(connectionName, out var connection))
+            if (_connections.TryGetValue(connectionName, out var existingConnection))
             {
-                return connection;
+                if (existingConnection.IsConnected)
+                {
+                    return existingConnection;
+                }
+
+                var reconnectOptions = ResolveConnection(connectionName);
+                var reconnectResponse = await existingConnection.ConnectAsync(reconnectOptions, cancellationToken);
+
+                if (reconnectResponse?.ResultCode != MqttClientConnectResultCode.Success)
+                {
+                    throw new InvalidOperationException(
+                        $"Failed to reconnect to MQTT broker for connection '{connectionName}'. Result code: {reconnectResponse?.ResultCode}");
+                }
+
+                return existingConnection;
             }
 
             var connectionOptions = ResolveConnection(connectionName);
-            var newConnection = new MQTTnet.MqttClientFactory().CreateMqttClient();
+            var newConnection = _clientFactory();
 
-            try
+            try
             {
-                var response = await newConnection.ConnectAsync(connectionOptions, cancellationToken);
+                var response = await newConnection.ConnectAsync(connectionOptions, cancellationToken);
 
-                if (response?.ResultCode != MqttClientConnectResultCode.Success)
-                    throw new InvalidOperationException(
-                        $"Failed to connect to MQTT broker for connection '{connectionName}'. Result code: {response?.ResultCode}");
+                if (response?.ResultCode != MqttClientConnectResultCode.Success)
+                {
+                    throw new InvalidOperationException(
+                        $"Failed to connect to MQTT broker for connection '{connectionName}'. Result code: {response?.ResultCode}");
+                }
 
-                _connections.Add(connectionName, newConnection);
-
-                return newConnection;
-            }
-            catch
-            {
-                newConnection.Dispose();
-                throw;
-            }
+                _connections[connectionName] = newConnection;
+
+                return newConnection;
+            }
+            catch
+            {
+                newConnection.Dispose();
+                throw;
+            }
         }
         finally
         {
-            _semaphore.Release();
+            connectionLock.Release();
         }
     }
 
@@ -95,7 +128,7 @@ internal class MqttClientFactory : IMqttClientFactory, IDisposable
         {
             throw new InvalidOperationException(
                 $"No MQTT connection named '{name}' was found. " +
-                "Configure connections using UseMqtt(mqtt => mqtt.ConfigureOptions = o => o.AddConnection(...)).");
+                "Configure connections using UseMqtt(mqtt => mqtt.ConfigureOptions = o => o.AddConnection(...)).");
         }
 
         return connectionOptions;
