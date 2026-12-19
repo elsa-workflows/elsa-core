@@ -42,7 +42,7 @@ public class DefaultExpiredSecretsUpdater : IExpiredSecretsUpdater
     {
         if (_tenantService is null || _tenantScopeFactory is null)
         {
-            await UpdateExpiredSecretsAsync(_store, _mediator, null, cancellationToken);
+            await UpdateExpiredSecretsAsync(_store, _mediator, null, true, cancellationToken);
             return;
         }
 
@@ -53,20 +53,22 @@ public class DefaultExpiredSecretsUpdater : IExpiredSecretsUpdater
 
         if (tenants.Count == 0)
         {
-            await UpdateExpiredSecretsAsync(_store, _mediator, null, cancellationToken);
+            await UpdateExpiredSecretsAsync(_store, _mediator, null, true, cancellationToken);
             return;
         }
 
         Exception? firstFailure = null;
 
-        foreach (var tenant in tenants)
+        for (var i = 0; i < tenants.Count; i++)
         {
+            var tenant = tenants[i];
             try
             {
                 await using var scope = _tenantScopeFactory.CreateScope(tenant);
                 var store = scope.ServiceProvider.GetRequiredService<ISecretStore>();
                 var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
-                await UpdateExpiredSecretsAsync(store, mediator, tenant.Id ?? Tenant.DefaultTenantId, cancellationToken);
+                // The first pass (the default tenant when active) is the only one that takes tenantless secrets.
+                await UpdateExpiredSecretsAsync(store, mediator, tenant.Id ?? Tenant.DefaultTenantId, i == 0, cancellationToken);
             }
             catch (Exception e) when (!e.IsFatal() && !(e is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
@@ -78,7 +80,7 @@ public class DefaultExpiredSecretsUpdater : IExpiredSecretsUpdater
             ExceptionDispatchInfo.Capture(firstFailure).Throw();
     }
 
-    private async Task UpdateExpiredSecretsAsync(ISecretStore store, IMediator mediator, string? tenantId, CancellationToken cancellationToken)
+    private async Task UpdateExpiredSecretsAsync(ISecretStore store, IMediator mediator, string? tenantId, bool includeTenantless, CancellationToken cancellationToken)
     {
         var now = _systemClock.UtcNow;
 
@@ -93,7 +95,7 @@ public class DefaultExpiredSecretsUpdater : IExpiredSecretsUpdater
         foreach (var secret in secrets)
         {
             // A shared store may return secrets of other tenants; each tenant's own pass updates and notifies them under its context.
-            if (!BelongsToTenant(secret, tenantId))
+            if (!BelongsToTenant(secret, tenantId, includeTenantless))
                 continue;
 
             secret.Status = SecretStatus.Expired;
@@ -103,11 +105,15 @@ public class DefaultExpiredSecretsUpdater : IExpiredSecretsUpdater
         }
     }
 
-    private static bool BelongsToTenant(Secret secret, string? tenantId)
+    private static bool BelongsToTenant(Secret secret, string? tenantId, bool includeTenantless)
     {
-        // Null, empty and "*" (tenant-agnostic) secrets have no individual tenant owner; the first pass (default tenant first) handles them.
-        if (tenantId is null || string.IsNullOrEmpty(secret.TenantId) || secret.TenantId == Tenant.AgnosticTenantId)
+        // A pass without tenant scopes (legacy fallback) is unrestricted.
+        if (tenantId is null)
             return true;
+
+        // Null, empty and "*" (tenant-agnostic) secrets have no individual tenant owner; only the designated first pass takes them.
+        if (string.IsNullOrEmpty(secret.TenantId) || secret.TenantId == Tenant.AgnosticTenantId)
+            return includeTenantless;
 
         return string.Equals(secret.TenantId, tenantId, StringComparison.Ordinal);
     }

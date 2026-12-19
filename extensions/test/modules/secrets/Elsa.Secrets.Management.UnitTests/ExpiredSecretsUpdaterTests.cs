@@ -192,6 +192,58 @@ public class ExpiredSecretsUpdaterTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_WithSharedStore_DoesNotExpireTenantlessSecretInLaterTenantPass()
+    {
+        var now = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+        var tenantAccessor = new DefaultTenantAccessor();
+        var tenants = new[]
+        {
+            new Tenant { Id = "tenant-a", Name = "A" },
+            new Tenant { Id = Tenant.DefaultTenantId, Name = "Default" }
+        };
+        var tenantService = Substitute.For<ITenantService>();
+        tenantService.ListAsync(Arg.Any<CancellationToken>()).Returns(tenants);
+
+        var updates = new List<(string SecretName, string? ContextTenantId)>();
+        var notifications = new List<(string SecretName, string? ContextTenantId)>();
+        var sharedStore = new TestSecretStore(
+        [
+            CreateSecret(null, "null-tenant", SecretStatus.Active, now.AddSeconds(30)),
+            CreateSecret(Tenant.DefaultTenantId, "default-tenant", SecretStatus.Active, now.AddSeconds(30)),
+            CreateSecret(Tenant.AgnosticTenantId, "agnostic", SecretStatus.Active, now.AddSeconds(30)),
+            CreateSecret("tenant-a", "tenant-a", SecretStatus.Active, now.AddSeconds(30))
+        ], secret => updates.Add((secret.Name, tenantAccessor.TenantId)));
+        var mediator = Substitute.For<IMediator>();
+        mediator
+            .SendAsync(Arg.Any<INotification>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                if (callInfo.Arg<INotification>() is SecretExpired expired)
+                    notifications.Add((expired.Secret.Name, tenantAccessor.TenantId));
+
+                return Task.CompletedTask;
+            });
+        var factory = new DelegateTenantScopeFactory(tenantAccessor, _ => new DelegateServiceProvider(type =>
+            type == typeof(ISecretStore) ? sharedStore :
+            type == typeof(IMediator) ? mediator :
+            null));
+        // The default tenant's pass runs before the secrets expire; the later tenant's pass runs after they do.
+        var clock = new SequenceSystemClock(now, now.AddMinutes(1));
+        var updater = new DefaultExpiredSecretsUpdater(sharedStore, mediator, clock, tenantService, factory);
+        var task = new UpdateExpiredSecretsRecurringTask(updater);
+
+        await task.ExecuteAsync(CancellationToken.None);
+
+        Assert.Equal(SecretStatus.Active, Assert.Single(sharedStore.Secrets, x => x.Name == "null-tenant").Status);
+        Assert.Equal(SecretStatus.Active, Assert.Single(sharedStore.Secrets, x => x.Name == "default-tenant").Status);
+        Assert.Equal(SecretStatus.Active, Assert.Single(sharedStore.Secrets, x => x.Name == "agnostic").Status);
+        Assert.Equal(SecretStatus.Expired, Assert.Single(sharedStore.Secrets, x => x.Name == "tenant-a").Status);
+        (string SecretName, string? ContextTenantId)[] expected = [("tenant-a", "tenant-a")];
+        Assert.Equal(expected, updates);
+        Assert.Equal(expected, notifications);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WithoutTenantServices_UsesAmbientStore()
     {
         var now = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
@@ -236,6 +288,13 @@ public class ExpiredSecretsUpdaterTests
     private sealed class FixedSystemClock(DateTimeOffset now) : ISystemClock
     {
         public DateTimeOffset UtcNow { get; } = now;
+    }
+
+    private sealed class SequenceSystemClock(params DateTimeOffset[] times) : ISystemClock
+    {
+        private int _index;
+
+        public DateTimeOffset UtcNow => times[Math.Min(_index++, times.Length - 1)];
     }
 
     private sealed class TestSecretStore(IEnumerable<Secret> secrets, Action<Secret>? onUpdate = null) : ISecretStore
