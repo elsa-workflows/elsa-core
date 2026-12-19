@@ -77,7 +77,7 @@ internal class MqttClientFactory : IMqttClientFactory, IDisposable
                 }
 
                 var reconnectOptions = ResolveConnection(connectionName);
-                var reconnectResponse = await existingConnection.ConnectAsync(reconnectOptions, cancellationToken);
+                var reconnectResponse = await ConnectWithTimeoutAsync(existingConnection, reconnectOptions, cancellationToken);
 
                 if (reconnectResponse?.ResultCode != MqttClientConnectResultCode.Success)
                 {
@@ -93,7 +93,7 @@ internal class MqttClientFactory : IMqttClientFactory, IDisposable
 
             try
             {
-                var response = await newConnection.ConnectAsync(connectionOptions, cancellationToken);
+                var response = await ConnectWithTimeoutAsync(newConnection, connectionOptions, cancellationToken);
 
                 if (response?.ResultCode != MqttClientConnectResultCode.Success)
                 {
@@ -132,5 +132,20 @@ internal class MqttClientFactory : IMqttClientFactory, IDisposable
         }
 
         return connectionOptions;
+    }
+
+    private static async Task<MqttClientConnectResult> ConnectWithTimeoutAsync(
+        IMqttClient client,
+        MqttClientOptions options,
+        CancellationToken cancellationToken)
+    {
+        if (options.Timeout <= TimeSpan.Zero || options.Timeout == Timeout.InfiniteTimeSpan)
+        {
+            return await client.ConnectAsync(options, cancellationToken);
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(options.Timeout);
+        return await client.ConnectAsync(options, timeoutCts.Token);
     }
 }

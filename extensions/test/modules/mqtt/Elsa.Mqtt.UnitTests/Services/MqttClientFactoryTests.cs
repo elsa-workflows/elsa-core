@@ -148,6 +148,30 @@ public class MqttClientFactoryTests
         Assert.Equal(2, connectAttempts);
     }
 
+    [Fact]
+    public async Task CreateClientAsync_EnforcesOptionsTimeout_WhenCallerTokenIsCancelable()
+    {
+        var client = Substitute.For<IMqttClient>();
+        client.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>())
+            .Returns(async callInfo =>
+            {
+                var ct = callInfo.Arg<CancellationToken>();
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                return new MqttClientConnectResult();
+            });
+
+        var options = new MqttOptions().AddDefaultConnection(
+            new MqttClientOptionsBuilder()
+                .WithTcpServer("localhost", 1883)
+                .WithTimeout(TimeSpan.FromMilliseconds(50))
+                .Build());
+        using var factory = new MqttClientFactory(MsOptions.Create(options), () => client);
+        using var callerCts = new CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => factory.CreateClientAsync(cancellationToken: callerCts.Token));
+        Assert.False(callerCts.IsCancellationRequested);
+    }
+
     // ---------- ResolveConnection ----------
 
     [Fact]

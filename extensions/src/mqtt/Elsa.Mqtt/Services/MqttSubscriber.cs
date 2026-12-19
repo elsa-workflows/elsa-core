@@ -25,6 +25,7 @@ public class MqttSubscriber : IDisposable
     private readonly ConcurrentDictionary<string, MqttBookmarkBinding> _bookmarkBindings = new(StringComparer.OrdinalIgnoreCase);
     private readonly int _maxReconnectAttempts;
     private readonly TimeSpan _reconnectBaseDelay;
+    private readonly Func<CancellationToken, Task>? _reconnectAsync;
     private HashSet<string> _subscribedTopics = [];
     private int _reconnectAttempts;
     private bool _disposed;
@@ -35,7 +36,8 @@ public class MqttSubscriber : IDisposable
         IServiceScopeFactory scopeFactory,
         ILogger<MqttSubscriber> logger,
         int maxReconnectAttempts,
-        TimeSpan reconnectBaseDelay)
+        TimeSpan reconnectBaseDelay,
+        Func<CancellationToken, Task>? reconnectAsync = null)
     {
         _connectionName = connectionName;
         _mqttClient = mqttClient;
@@ -43,6 +45,7 @@ public class MqttSubscriber : IDisposable
         _logger = logger;
         _maxReconnectAttempts = maxReconnectAttempts;
         _reconnectBaseDelay = reconnectBaseDelay;
+        _reconnectAsync = reconnectAsync;
 
         _mqttClient.ApplicationMessageReceivedAsync += OnApplicationMessageReceivedAsync;
         _mqttClient.DisconnectedAsync += OnDisconnectedAsync;
@@ -221,7 +224,17 @@ public class MqttSubscriber : IDisposable
 
             try
             {
-                await _mqttClient.ReconnectAsync();
+                if (!_mqttClient.IsConnected)
+                {
+                    if (_reconnectAsync is not null)
+                    {
+                        await _reconnectAsync(CancellationToken.None);
+                    }
+                    else
+                    {
+                        await _mqttClient.ReconnectAsync();
+                    }
+                }
 
                 Interlocked.Exchange(ref _reconnectAttempts, 0);
                 _logger.LogInformation(
