@@ -36,8 +36,19 @@ public class MqttSubscriber : IDisposable
         IServiceScopeFactory scopeFactory,
         ILogger<MqttSubscriber> logger,
         int maxReconnectAttempts,
+        TimeSpan reconnectBaseDelay)
+        : this(connectionName, mqttClient, scopeFactory, logger, maxReconnectAttempts, reconnectBaseDelay, reconnectAsync: null)
+    {
+    }
+
+    internal MqttSubscriber(
+        string connectionName,
+        IMqttClient mqttClient,
+        IServiceScopeFactory scopeFactory,
+        ILogger<MqttSubscriber> logger,
+        int maxReconnectAttempts,
         TimeSpan reconnectBaseDelay,
-        Func<CancellationToken, Task>? reconnectAsync = null)
+        Func<CancellationToken, Task>? reconnectAsync)
     {
         _connectionName = connectionName;
         _mqttClient = mqttClient;
@@ -48,6 +59,7 @@ public class MqttSubscriber : IDisposable
         _reconnectAsync = reconnectAsync;
 
         _mqttClient.ApplicationMessageReceivedAsync += OnApplicationMessageReceivedAsync;
+        _mqttClient.ConnectedAsync += OnConnectedAsync;
         _mqttClient.DisconnectedAsync += OnDisconnectedAsync;
     }
 
@@ -58,6 +70,7 @@ public class MqttSubscriber : IDisposable
             if (disposing)
             {
                 _mqttClient.ApplicationMessageReceivedAsync -= OnApplicationMessageReceivedAsync;
+                _mqttClient.ConnectedAsync -= OnConnectedAsync;
                 _mqttClient.DisconnectedAsync -= OnDisconnectedAsync;
                 _mqttClient.Dispose();
             }
@@ -190,6 +203,31 @@ public class MqttSubscriber : IDisposable
         }
     }
 
+    private async Task OnConnectedAsync(MqttClientConnectedEventArgs args)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _reconnectAttempts, 0);
+
+        try
+        {
+            _logger.LogInformation(
+                "Connected to MQTT broker on connection '{Connection}'. Restoring topic subscriptions.",
+                _connectionName);
+
+            await UpdateTopicSubscriptionsAsync(resubscribeAll: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to restore MQTT topic subscriptions on connection '{Connection}' after reconnect.",
+                _connectionName);
+        }
+    }
+
     private async Task OnDisconnectedAsync(MqttClientDisconnectedEventArgs args)
     {
         if (!args.ClientWasConnected || _disposed)
@@ -217,23 +255,20 @@ public class MqttSubscriber : IDisposable
 
             await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
 
-            if (_disposed)
+            if (_disposed || _mqttClient.IsConnected)
             {
                 return;
             }
 
             try
             {
-                if (!_mqttClient.IsConnected)
+                if (_reconnectAsync is not null)
                 {
-                    if (_reconnectAsync is not null)
-                    {
-                        await _reconnectAsync(CancellationToken.None);
-                    }
-                    else
-                    {
-                        await _mqttClient.ReconnectAsync();
-                    }
+                    await _reconnectAsync(CancellationToken.None);
+                }
+                else
+                {
+                    await _mqttClient.ReconnectAsync();
                 }
 
                 Interlocked.Exchange(ref _reconnectAttempts, 0);
