@@ -16,15 +16,17 @@ This guide takes you from a clone to a signed-in studio connected to an Elsa ser
 If you do not have an Elsa 3 server yet, run the published server image in Development mode:
 
 ```bash
-docker run --rm -p 5001:8080 \
+docker run --rm -p 127.0.0.1:5001:8080 \
   -e ASPNETCORE_ENVIRONMENT=Development \
   -e ASPNETCORE_HTTP_PORTS=8080 \
   elsaworkflows/elsa-server-v3:latest
 ```
 
-This serves the API at `http://localhost:5001/elsa/api`, accepts the development login
-`admin` / `password`, and allows any origin through CORS. Its SQLite data stays inside the
-container, so leave it running while you use the studio.
+This serves the API at `http://127.0.0.1:5001/elsa/api`, accepts the development login
+`admin` / `password`, and allows any origin through CORS. The loopback port binding, permissive
+CORS policy, and development credentials are only for trying the studio locally; do not use this
+recipe for a deployment. Its SQLite data stays inside the container, so leave it running while you
+use the studio.
 
 > The Elsa 4 Workbench image is a different server and does not expose the `/elsa/api`
 > routes this studio needs.
@@ -52,7 +54,7 @@ API route prefix, which is `/elsa/api` by default:
 ```jsonc
 {
   "servers": [
-    { "name": "Local", "url": "http://localhost:5001/elsa/api" }
+    { "name": "Local", "url": "http://127.0.0.1:5001/elsa/api" }
   ],
   "auth": { "provider": "elsa-identity" }
 }
