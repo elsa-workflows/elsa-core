@@ -27,8 +27,8 @@ This serves the API at `http://127.0.0.1:5001/elsa/api`, accepts the development
 `admin` / `password`, and allows any origin through CORS. The loopback port binding, permissive
 CORS policy, and development credentials are only for trying the studio locally; do not use this
 recipe for a deployment. While the container runs, web pages loaded in your browser can send
-requests to it as well, so stop the container when you finish. Its SQLite data stays inside the
-container, so leave it running while you use the studio.
+requests to it as well, so stop the container when you finish. Stopping the container deletes its
+SQLite data and every workflow created in it. Leave the container running while you use the studio.
 
 > The Elsa 4 Workbench image is a different server and does not expose the `/elsa/api`
 > routes this studio needs.
