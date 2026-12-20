@@ -84,7 +84,7 @@ internal class NatsSubscriberManager : INatsSubscriberManager
                 continue;
             }
 
-            await subscriber.BindTriggerAsync(new NatsTriggerBinding(workflow, trigger.Id, trigger.ActivityId, stimulus));
+            await subscriber.BindTriggerAsync(new NatsTriggerBinding(workflow, trigger.Id, trigger.ActivityId, stimulus, trigger.TenantId ?? string.Empty));
         }
     }
 
@@ -125,7 +125,8 @@ internal class NatsSubscriberManager : INatsSubscriberManager
                 WorkflowInstanceId: bookmark.WorkflowInstanceId,
                 CorrelationId: bookmark.CorrelationId,
                 BookmarkId: bookmark.Id,
-                Stimulus: stimulus));
+                Stimulus: stimulus,
+                TenantId: bookmark.TenantId ?? string.Empty));
         }
     }
 
@@ -146,22 +147,15 @@ internal class NatsSubscriberManager : INatsSubscriberManager
     }
 
     /// <inheritdoc />
-    public async Task StopAllAsync(CancellationToken cancellationToken = default)
+    public async Task UnbindTenantAsync(string tenantId, CancellationToken cancellationToken = default)
     {
-        await _subscriberCreationLock.WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        try
+        // Only the departing tenant's bindings are removed. Subscribers stay alive because other
+        // tenants may still rely on them; unused subscriptions are released by the subscriber itself.
+        foreach (var subscriber in _subscribers.Values)
         {
-            foreach (var subscriber in _subscribers.Values)
-            {
-                subscriber.Dispose();
-            }
-
-            _subscribers.Clear();
-        }
-        finally
-        {
-            _subscriberCreationLock.Release();
+            await subscriber.UnbindTenantAsync(tenantId);
         }
     }
 

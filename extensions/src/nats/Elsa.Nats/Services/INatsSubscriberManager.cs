@@ -26,6 +26,9 @@ internal interface INatsSubscriberManager
     /// <summary>Removes a set of bookmarks from their subscribers.</summary>
     Task UnbindBookmarksAsync(IEnumerable<StoredBookmark> bookmarks, CancellationToken cancellationToken = default);
 
-    /// <summary>Stops all subscriber connections and clears internal state.</summary>
-    Task StopAllAsync(CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Removes all trigger and bookmark bindings owned by the specified tenant.
+    /// Other tenants' bindings and the underlying connections are left untouched.
+    /// </summary>
+    Task UnbindTenantAsync(string tenantId, CancellationToken cancellationToken = default);
 }

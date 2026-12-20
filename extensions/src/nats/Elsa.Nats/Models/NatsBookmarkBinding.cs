@@ -9,4 +9,5 @@ public record NatsBookmarkBinding(
     string WorkflowInstanceId,
     string? CorrelationId,
     string BookmarkId,
-    NatsMessageReceivedStimulus Stimulus);
+    NatsMessageReceivedStimulus Stimulus,
+    string? TenantId = null);

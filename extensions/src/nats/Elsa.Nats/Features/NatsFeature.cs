@@ -40,6 +40,7 @@ public class NatsFeature : FeatureBase
             .AddSingleton<INatsConnectionFactory, NatsConnectionFactory>()
             .AddSingleton<INatsSubscriberManager, NatsSubscriberManager>()
             .AddBackgroundTask<StartNatsSubscriptionsTask>()
+            .AddRecurringTask<ReconcileNatsSubscriptionsTask>(TimeSpan.FromMinutes(1))
             .AddScoped<IPropertyUIHandler, NatsConnectionDropdownOptionsProvider>()
             .AddHandlersFrom<NatsFeature>();
     }

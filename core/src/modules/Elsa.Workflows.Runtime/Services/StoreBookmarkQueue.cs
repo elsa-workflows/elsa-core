@@ -18,7 +18,7 @@ public class StoreBookmarkQueue(
         var entity = new BookmarkQueueItem
         {
             Id = identityGenerator.GenerateId(),
-            TenantId = tenantAccessor?.TenantId,
+            TenantId = item.TenantId ?? tenantAccessor?.TenantId,
             WorkflowInstanceId = item.WorkflowInstanceId,
             BookmarkId = item.BookmarkId,
             CorrelationId = item.CorrelationId,

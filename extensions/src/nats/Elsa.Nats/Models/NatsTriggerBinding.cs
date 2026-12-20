@@ -10,4 +10,5 @@ public record NatsTriggerBinding(
     Workflow Workflow,
     string TriggerId,
     string TriggerActivityId,
-    NatsMessageReceivedStimulus Stimulus);
+    NatsMessageReceivedStimulus Stimulus,
+    string? TenantId = null);

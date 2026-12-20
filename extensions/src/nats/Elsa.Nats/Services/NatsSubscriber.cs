@@ -118,6 +118,25 @@ public class NatsSubscriber : IDisposable
         await UpdateSubscriptionsAsync();
     }
 
+    /// <summary>
+    /// Removes all bindings owned by the specified tenant and disposes subscriptions that are no longer needed.
+    /// Bindings owned by other tenants are untouched.
+    /// </summary>
+    public async Task UnbindTenantAsync(string tenantId)
+    {
+        foreach (var binding in _triggerBindings.Values.Where(b => string.Equals(b.TenantId ?? string.Empty, tenantId, StringComparison.Ordinal)).ToList())
+        {
+            _triggerBindings.TryRemove(binding.TriggerId, out _);
+        }
+
+        foreach (var binding in _bookmarkBindings.Values.Where(b => string.Equals(b.TenantId ?? string.Empty, tenantId, StringComparison.Ordinal)).ToList())
+        {
+            _bookmarkBindings.TryRemove(binding.BookmarkId, out _);
+        }
+
+        await UpdateSubscriptionsAsync();
+    }
+
     private async Task UpdateSubscriptionsAsync()
     {
         await _subscriptionSemaphore.WaitAsync();

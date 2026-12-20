@@ -55,6 +55,8 @@ internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQue
             {
                 WorkflowInstanceId = binding.WorkflowInstanceId,
                 BookmarkId = binding.BookmarkId,
+                CorrelationId = binding.CorrelationId,
+                TenantId = binding.TenantId,
                 Options = new ResumeBookmarkOptions
                 {
                     Input = input,

@@ -1,4 +1,5 @@
 using Elsa.Common;
+using Elsa.Common.Multitenancy;
 using Elsa.Nats.Services;
 using JetBrains.Annotations;
 
@@ -9,7 +10,7 @@ namespace Elsa.Nats.Tasks;
 /// workflow triggers and bookmarks at application start.
 /// </summary>
 [UsedImplicitly]
-internal class StartNatsSubscriptionsTask(INatsSubscriberManager subscriberManager) : BackgroundTask
+internal class StartNatsSubscriptionsTask(INatsSubscriberManager subscriberManager, ITenantAccessor tenantAccessor) : BackgroundTask
 {
     public override Task StartAsync(CancellationToken cancellationToken)
     {
@@ -18,6 +19,8 @@ internal class StartNatsSubscriptionsTask(INatsSubscriberManager subscriberManag
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        await subscriberManager.StopAllAsync(cancellationToken);
+        // The subscriber manager is a host-level singleton shared by all tenants, so stopping this
+        // task only removes the departing tenant's bindings. Global shutdown is reserved for host disposal.
+        await subscriberManager.UnbindTenantAsync(tenantAccessor.TenantId ?? string.Empty, cancellationToken);
     }
 }
