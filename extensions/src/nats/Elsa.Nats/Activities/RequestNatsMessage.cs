@@ -102,6 +102,10 @@ public class RequestNatsMessage : Activity<NatsMessage?>
             return;
         }
 
+        context.Set(Response, (NatsMessage?)null);
+
+        bool success;
+
         try
         {
             var connection = await connectionFactory.CreateConnectionAsync(connectionName, context.CancellationToken);
@@ -126,31 +130,29 @@ public class RequestNatsMessage : Activity<NatsMessage?>
                 context.Set(Result, null);
                 context.JournalData.Add("Subject", subject!);
                 context.JournalData.Add("Error", "No responders");
-
-                await context.CompleteActivityWithOutcomesAsync(OutcomeFailure);
-                return;
+                success = false;
             }
+            else
+            {
+                reply.EnsureSuccess();
 
-            reply.EnsureSuccess();
+                var response = reply.ToNatsMessage();
 
-            var response = reply.ToNatsMessage();
-
-            context.Set(Result, response);
-            context.Set(Response, response);
-            context.JournalData.Add("Subject", subject!);
-            context.JournalData.Add("ReplySubject", response.Subject);
-            context.JournalData.Add("MessageLength", message.Length);
-
-            await context.CompleteActivityWithOutcomesAsync(OutcomeSuccess);
+                context.Set(Result, response);
+                context.Set(Response, response);
+                context.JournalData.Add("Subject", subject!);
+                context.JournalData.Add("ReplySubject", response.Subject);
+                context.JournalData.Add("MessageLength", message.Length);
+                success = true;
+            }
         }
         catch (OperationCanceledException ex) when (timeout != null && !context.CancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Timed out awaiting NATS reply on subject '{Subject}'", subject);
             context.Set(Result, null);
-            context.JournalData.Add("Subject", subject!);
-            context.JournalData.Add("Error", "Timed out waiting for a reply");
-
-            await context.CompleteActivityWithOutcomesAsync(OutcomeFailure);
+            context.JournalData["Subject"] = subject!;
+            context.JournalData["Error"] = "Timed out waiting for a reply";
+            success = false;
         }
         catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
         {
@@ -160,10 +162,11 @@ public class RequestNatsMessage : Activity<NatsMessage?>
         {
             logger.LogError(ex, "Failed to send NATS request to subject '{Subject}'", subject);
             context.Set(Result, null);
-            context.JournalData.Add("Subject", subject!);
-            context.JournalData.Add("Error", ex.Message);
-
-            await context.CompleteActivityWithOutcomesAsync(OutcomeFailure);
+            context.JournalData["Subject"] = subject!;
+            context.JournalData["Error"] = ex.Message;
+            success = false;
         }
+
+        await context.CompleteActivityWithOutcomesAsync(success ? OutcomeSuccess : OutcomeFailure);
     }
 }

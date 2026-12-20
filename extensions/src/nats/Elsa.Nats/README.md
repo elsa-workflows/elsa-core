@@ -17,7 +17,6 @@ Register the extension in your application startup:
 
 ```csharp
 using Elsa.Extensions;
-using Elsa.Nats.Extensions;
 using Elsa.Nats.Options;
 
 services.AddElsa(elsa =>

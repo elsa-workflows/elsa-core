@@ -33,7 +33,7 @@ public class NatsSubscriber : IDisposable
     private readonly SemaphoreSlim _subscriptionSemaphore = new(1, 1);
     private readonly ConcurrentDictionary<string, NatsTriggerBinding> _triggerBindings = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, NatsBookmarkBinding> _bookmarkBindings = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, SubscriptionHandle> _subscriptions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<(string QueueGroup, string Subject), SubscriptionHandle> _subscriptions = new();
     private bool _disposed;
 
     public NatsSubscriber(
@@ -130,7 +130,7 @@ public class NatsSubscriber : IDisposable
 
             var required = GetRequiredSubscriptions();
 
-            foreach (var key in _subscriptions.Keys.Except(required.Keys, StringComparer.OrdinalIgnoreCase).ToList())
+            foreach (var key in _subscriptions.Keys.Except(required.Keys).ToList())
             {
                 if (_subscriptions.TryRemove(key, out var handle))
                 {
@@ -152,7 +152,7 @@ public class NatsSubscriber : IDisposable
                     cancellationToken: default);
 
                 var cancellationTokenSource = new CancellationTokenSource();
-                var handle = new SubscriptionHandle(requiredSubscription.Subject, subscription, cancellationTokenSource);
+                var handle = new SubscriptionHandle(key, requiredSubscription.Subject, requiredSubscription.QueueGroup, subscription, cancellationTokenSource);
                 _subscriptions[key] = handle;
 
                 _logger.LogInformation("Subscribed to NATS subject '{Subject}' on connection '{Connection}'", requiredSubscription.Subject, _connectionName);
@@ -166,23 +166,23 @@ public class NatsSubscriber : IDisposable
         }
     }
 
-    private Dictionary<string, RequiredSubscription> GetRequiredSubscriptions()
+    private Dictionary<(string QueueGroup, string Subject), RequiredSubscription> GetRequiredSubscriptions()
     {
         var patterns = _triggerBindings.Values
             .SelectMany(b => b.Stimulus.Subjects.Select(subject => (Subject: subject, QueueGroup: b.Stimulus.QueueGroup)))
             .Concat(_bookmarkBindings.Values.SelectMany(b => b.Stimulus.Subjects.Select(subject => (Subject: subject, QueueGroup: b.Stimulus.QueueGroup))))
             .ToList();
 
-        var required = new Dictionary<string, RequiredSubscription>(StringComparer.OrdinalIgnoreCase);
+        var required = new Dictionary<(string QueueGroup, string Subject), RequiredSubscription>();
 
-        foreach (var group in patterns.GroupBy(p => p.QueueGroup ?? string.Empty, StringComparer.OrdinalIgnoreCase))
+        foreach (var group in patterns.GroupBy(p => p.QueueGroup ?? string.Empty, StringComparer.Ordinal))
         {
             var queueGroup = string.IsNullOrEmpty(group.Key) ? null : group.Key;
-            var groupSubjects = group.Select(p => p.Subject).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var groupSubjects = group.Select(p => p.Subject).Distinct(StringComparer.Ordinal).ToList();
 
             foreach (var subject in GetSubscriptionSubjects(groupSubjects))
             {
-                required[$"{group.Key}|{subject}"] = new RequiredSubscription(subject, queueGroup);
+                required[(group.Key, subject)] = new RequiredSubscription(subject, queueGroup);
             }
         }
 
@@ -200,9 +200,9 @@ public class NatsSubscriber : IDisposable
             yield break;
         }
 
-        foreach (var group in firstTokens.GroupBy(t => t, StringComparer.OrdinalIgnoreCase))
+        foreach (var group in firstTokens.GroupBy(t => t, StringComparer.Ordinal))
         {
-            var groupPatterns = patterns.Where(p => string.Equals(p.Split('.')[0], group.Key, StringComparison.OrdinalIgnoreCase)).ToList();
+            var groupPatterns = patterns.Where(p => string.Equals(p.Split('.')[0], group.Key, StringComparison.Ordinal)).ToList();
 
             // 'token' and 'token.>' are disjoint (the latter requires at least one more token),
             // so each kind of pattern needs its own subscription.
@@ -220,17 +220,34 @@ public class NatsSubscriber : IDisposable
 
     private async Task ReadLoopAsync(SubscriptionHandle handle)
     {
+        var terminated = false;
+
         try
         {
             await foreach (var message in handle.Subscription.Msgs.ReadAllAsync(handle.CancellationTokenSource.Token))
             {
                 var transportMessage = message.ToNatsMessage();
-                var notification = new NatsMessageReceivedNotification(this, transportMessage);
+                var notification = new NatsMessageReceivedNotification(this, transportMessage, handle.QueueGroup);
 
-                await using var scope = _scopeFactory.CreateAsyncScope();
-                var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
-                await mediator.SendAsync(notification, handle.CancellationTokenSource.Token);
+                try
+                {
+                    await using var scope = _scopeFactory.CreateAsyncScope();
+                    var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+                    await mediator.SendAsync(notification, handle.CancellationTokenSource.Token);
+                }
+                catch (OperationCanceledException) when (handle.CancellationTokenSource.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // A dispatch failure must not terminate the read loop; reconciliation can otherwise
+                    // never recover this subscription and later messages would never be dispatched.
+                    _logger.LogError(ex, "Error dispatching NATS message on subject '{Subject}' on connection '{Connection}'", transportMessage.Subject, _connectionName);
+                }
             }
+
+            terminated = true;
         }
         catch (OperationCanceledException)
         {
@@ -238,18 +255,31 @@ public class NatsSubscriber : IDisposable
         }
         catch (Exception ex)
         {
+            terminated = true;
+
             if (!handle.CancellationTokenSource.IsCancellationRequested)
             {
                 _logger.LogError(ex, "Error reading NATS messages for subject '{Subject}' on connection '{Connection}'", handle.Subject, _connectionName);
+            }
+        }
+
+        if (terminated)
+        {
+            // The reader stopped without being asked to: remove the handle so reconciliation can re-subscribe.
+            if (_subscriptions.TryRemove(handle.Key, out var removed))
+            {
+                removed.Dispose();
             }
         }
     }
 
     private sealed record RequiredSubscription(string Subject, string? QueueGroup);
 
-    private sealed class SubscriptionHandle(string subject, INatsSub<byte[]> subscription, CancellationTokenSource cancellationTokenSource) : IDisposable
+    private sealed class SubscriptionHandle((string QueueGroup, string Subject) key, string subject, string? queueGroup, INatsSub<byte[]> subscription, CancellationTokenSource cancellationTokenSource) : IDisposable
     {
+        public (string QueueGroup, string Subject) Key { get; } = key;
         public string Subject { get; } = subject;
+        public string? QueueGroup { get; } = queueGroup;
         public INatsSub<byte[]> Subscription { get; } = subscription;
         public CancellationTokenSource CancellationTokenSource { get; } = cancellationTokenSource;
         public Task? ReadLoopTask { get; set; }

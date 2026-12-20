@@ -60,12 +60,13 @@ public class PublishNatsMessage : Activity<bool>
     public Input<IDictionary<string, object>?> Headers { get; set; } = default!;
 
     /// <summary>
-    /// An optional reply-to subject. Set this when publishing a reply to a <see cref="NatsMessageReceived"/>
-    /// message whose <c>ReplyTo</c> was populated by a requester.
+    /// An optional reply-to subject attached to the outgoing message, telling the recipient where to send a reply.
+    /// To respond to a <see cref="NatsMessageReceived"/> message, set <see cref="Subject"/> to the received
+    /// message's <c>ReplyTo</c> instead.
     /// </summary>
     [Input(
         DisplayName = "Reply To",
-        Description = "Optional reply subject. Use the ReplyTo value of a received request message to respond to it.")]
+        Description = "Optional reply subject sent as metadata on the message. To reply to a received request, set Subject to the received message's ReplyTo value.")]
     public Input<string?> ReplyTo { get; set; } = default!;
 
     /// <inheritdoc />
@@ -96,6 +97,8 @@ public class PublishNatsMessage : Activity<bool>
             return;
         }
 
+        bool published;
+
         try
         {
             var connection = await connectionFactory.CreateConnectionAsync(connectionName, context.CancellationToken);
@@ -110,8 +113,7 @@ public class PublishNatsMessage : Activity<bool>
             context.Set(Result, true);
             context.JournalData.Add("Subject", subject!);
             context.JournalData.Add("MessageLength", message.Length);
-
-            await context.CompleteActivityWithOutcomesAsync(OutcomeSuccess);
+            published = true;
         }
         catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
         {
@@ -121,10 +123,11 @@ public class PublishNatsMessage : Activity<bool>
         {
             logger.LogError(ex, "Failed to publish NATS message to subject '{Subject}'", subject);
             context.Set(Result, false);
-            context.JournalData.Add("Subject", subject!);
-            context.JournalData.Add("Error", ex.Message);
-
-            await context.CompleteActivityWithOutcomesAsync(OutcomeFailure);
+            context.JournalData["Subject"] = subject!;
+            context.JournalData["Error"] = ex.Message;
+            published = false;
         }
+
+        await context.CompleteActivityWithOutcomesAsync(published ? OutcomeSuccess : OutcomeFailure);
     }
 }

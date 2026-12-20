@@ -30,11 +30,13 @@ internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQue
         };
 
         var matchingTriggers = subscriber.TriggerBindings.Values
-            .Where(b => b.Stimulus.Subjects.Any(pattern => NatsSubjects.IsMatch(pattern, subject)))
+            .Where(b => string.Equals(b.Stimulus.QueueGroup ?? string.Empty, notification.QueueGroup ?? string.Empty, StringComparison.Ordinal)
+                && b.Stimulus.Subjects.Any(pattern => NatsSubjects.IsMatch(pattern, subject)))
             .ToList();
 
         var matchingBookmarks = subscriber.BookmarkBindings.Values
-            .Where(b => b.Stimulus.Subjects.Any(pattern => NatsSubjects.IsMatch(pattern, subject)))
+            .Where(b => string.Equals(b.Stimulus.QueueGroup ?? string.Empty, notification.QueueGroup ?? string.Empty, StringComparison.Ordinal)
+                && b.Stimulus.Subjects.Any(pattern => NatsSubjects.IsMatch(pattern, subject)))
             .ToList();
 
         foreach (var binding in matchingTriggers)
