@@ -23,7 +23,7 @@ public class TriggerNatsWorkflowsTests
 
     public TriggerNatsWorkflowsTests()
     {
-        _handler = new TriggerNatsWorkflows(_triggerInvoker, _bookmarkQueue);
+        _handler = new TriggerNatsWorkflows(_triggerInvoker, _bookmarkQueue, Substitute.For<IServiceProvider>());
 
         _subscriber = new NatsSubscriber(
             connectionName: "Default",

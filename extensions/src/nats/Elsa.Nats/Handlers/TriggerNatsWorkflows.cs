@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Mediator.Contracts;
 using Elsa.Nats.Activities;
 using Elsa.Nats.Notifications;
@@ -6,6 +7,7 @@ using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Options;
 using JetBrains.Annotations;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Nats.Handlers;
 
@@ -13,7 +15,7 @@ namespace Elsa.Nats.Handlers;
 /// Handles <see cref="NatsMessageReceivedNotification"/> and invokes matching workflow triggers and bookmarks.
 /// </summary>
 [UsedImplicitly]
-internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQueue bookmarkQueue) :
+internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQueue bookmarkQueue, IServiceProvider serviceProvider) :
     INotificationHandler<NatsMessageReceivedNotification>
 {
     private static readonly string ActivityTypeName = ActivityTypeNameHelper.GenerateTypeName<NatsMessageReceived>();
@@ -51,7 +53,7 @@ internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQue
 
         foreach (var binding in matchingBookmarks)
         {
-            await bookmarkQueue.EnqueueAsync(new NewBookmarkQueueItem
+            var queueItem = new NewBookmarkQueueItem
             {
                 WorkflowInstanceId = binding.WorkflowInstanceId,
                 BookmarkId = binding.BookmarkId,
@@ -62,7 +64,42 @@ internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQue
                     Input = input,
                 },
                 ActivityTypeName = ActivityTypeName,
-            }, cancellationToken);
+            };
+
+            // The bookmark belongs to the tenant it was created for, which is not necessarily the tenant under which
+            // the subscription dispatches. Enqueue in that tenant's scope so the queue store accepts the item and,
+            // for tenants with their own database, the tenant's store is used.
+            var tenant = await ResolveTenantAsync(binding.TenantId, cancellationToken);
+
+            if (tenant == null)
+            {
+                await bookmarkQueue.EnqueueAsync(queueItem, cancellationToken);
+                continue;
+            }
+
+            await using var tenantScope = serviceProvider.GetRequiredService<ITenantScopeFactory>().CreateScope(tenant);
+            await tenantScope.ServiceProvider.GetRequiredService<IBookmarkQueue>().EnqueueAsync(queueItem, cancellationToken);
         }
+    }
+
+    private async Task<Tenant?> ResolveTenantAsync(string? tenantId, CancellationToken cancellationToken)
+    {
+        var tenantService = serviceProvider.GetService<ITenantService>();
+
+        if (tenantService == null || serviceProvider.GetService<ITenantScopeFactory>() == null)
+        {
+            return null;
+        }
+
+        var normalizedTenantId = tenantId ?? string.Empty;
+        var tenant = await tenantService.FindAsync(normalizedTenantId, cancellationToken);
+
+        // The tenant service knows only the tenants activated so far; the provider also knows one that activates later.
+        if (tenant == null && serviceProvider.GetService<ITenantsProvider>() is { } tenantsProvider)
+        {
+            tenant = await tenantsProvider.FindAsync(TenantFilter.ById(normalizedTenantId), cancellationToken);
+        }
+
+        return tenant;
     }
 }

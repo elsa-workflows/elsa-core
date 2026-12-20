@@ -25,6 +25,10 @@ internal class NatsSubscriberManager : INatsSubscriberManager
     private readonly ConcurrentDictionary<string, NatsSubscriber> _subscribers = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _subscriberCreationLock = new(1, 1);
 
+    // Serializes snapshot application with notification-driven binding changes. Without this lock, a snapshot
+    // read before a removal notification completes could re-bind the removed entry afterwards, restoring it.
+    private readonly SemaphoreSlim _syncLock = new(1, 1);
+
     public NatsSubscriberManager(
         IServiceScopeFactory scopeFactory,
         ILoggerFactory loggerFactory,
@@ -42,24 +46,69 @@ internal class NatsSubscriberManager : INatsSubscriberManager
         var triggerStore = scope.ServiceProvider.GetRequiredService<Workflows.Runtime.ITriggerStore>();
         var bookmarkStore = scope.ServiceProvider.GetRequiredService<Workflows.Runtime.IBookmarkStore>();
 
-        var triggerFilter = new Workflows.Runtime.Filters.TriggerFilter { Name = ActivityTypeName };
-        var bookmarkFilter = new Workflows.Runtime.Filters.BookmarkFilter { Name = ActivityTypeName };
+        await _syncLock.WaitAsync(cancellationToken);
 
-        var triggers = await triggerStore.FindManyAsync(triggerFilter, cancellationToken);
-        var bookmarks = await bookmarkStore.FindManyAsync(bookmarkFilter, cancellationToken);
+        try
+        {
+            var triggerFilter = new Workflows.Runtime.Filters.TriggerFilter { Name = ActivityTypeName };
+            var bookmarkFilter = new Workflows.Runtime.Filters.BookmarkFilter { Name = ActivityTypeName };
 
-        await BindTriggersAsync(triggers, cancellationToken);
-        await BindBookmarksAsync(bookmarks, cancellationToken);
+            // The snapshot is read and applied while holding the lock that removal notifications also take,
+            // so a removal that completes before or during this scan can never be overwritten by a stale snapshot.
+            var triggers = await triggerStore.FindManyAsync(triggerFilter, cancellationToken);
+            var bookmarks = await bookmarkStore.FindManyAsync(bookmarkFilter, cancellationToken);
+
+            await BindTriggersCoreAsync(triggers, cancellationToken, revalidateTriggerIds: triggers.Select(t => t.Id).ToHashSet(), triggerStore);
+            await BindBookmarksCoreAsync(bookmarks, cancellationToken, revalidateBookmarkIds: bookmarks.Select(b => b.Id).ToHashSet(), bookmarkStore);
+        }
+        finally
+        {
+            _syncLock.Release();
+        }
     }
 
     /// <inheritdoc />
     public async Task BindTriggersAsync(IEnumerable<StoredTrigger> triggers, CancellationToken cancellationToken = default)
+    {
+        await _syncLock.WaitAsync(cancellationToken);
+
+        try
+        {
+            await BindTriggersCoreAsync(triggers, cancellationToken);
+        }
+        finally
+        {
+            _syncLock.Release();
+        }
+    }
+
+    private async Task BindTriggersCoreAsync(
+        IEnumerable<StoredTrigger> triggers,
+        CancellationToken cancellationToken,
+        IReadOnlySet<string>? revalidateTriggerIds = null,
+        Workflows.Runtime.ITriggerStore? triggerStore = null)
     {
         var relevant = triggers.Where(t => t.Name == ActivityTypeName).ToList();
 
         if (relevant.Count == 0)
         {
             return;
+        }
+
+        // When applying a store snapshot, entries that were removed between the snapshot read and this bind must not
+        // be re-bound. The check runs under the same lock that removal notifications take, so a completed removal is
+        // never undone here.
+        if (revalidateTriggerIds != null && triggerStore != null)
+        {
+            var existingIds = (await triggerStore.FindManyAsync(new Workflows.Runtime.Filters.TriggerFilter { Ids = revalidateTriggerIds.ToList() }, cancellationToken))
+                .Select(t => t.Id)
+                .ToHashSet();
+            relevant = relevant.Where(t => existingIds.Contains(t.Id)).ToList();
+
+            if (relevant.Count == 0)
+            {
+                return;
+            }
         }
 
         await using var scope = _scopeFactory.CreateAsyncScope();
@@ -93,21 +142,72 @@ internal class NatsSubscriberManager : INatsSubscriberManager
     {
         var relevant = triggers.Where(t => t.Name == ActivityTypeName).ToList();
 
-        foreach (var trigger in relevant)
+        if (relevant.Count == 0)
         {
-            var stimulus = trigger.GetPayload<NatsMessageReceivedStimulus>();
+            return;
+        }
 
-            if (_subscribers.TryGetValue(stimulus.ConnectionName, out var subscriber))
+        await _syncLock.WaitAsync(cancellationToken);
+
+        try
+        {
+            foreach (var trigger in relevant)
             {
-                await subscriber.UnbindTriggersAsync([trigger.Id]);
+                var stimulus = trigger.GetPayload<NatsMessageReceivedStimulus>();
+
+                if (_subscribers.TryGetValue(stimulus.ConnectionName, out var subscriber))
+                {
+                    await subscriber.UnbindTriggersAsync([trigger.Id]);
+                }
             }
+        }
+        finally
+        {
+            _syncLock.Release();
         }
     }
 
     /// <inheritdoc />
     public async Task BindBookmarksAsync(IEnumerable<StoredBookmark> bookmarks, CancellationToken cancellationToken = default)
     {
+        await _syncLock.WaitAsync(cancellationToken);
+
+        try
+        {
+            await BindBookmarksCoreAsync(bookmarks, cancellationToken);
+        }
+        finally
+        {
+            _syncLock.Release();
+        }
+    }
+
+    private async Task BindBookmarksCoreAsync(
+        IEnumerable<StoredBookmark> bookmarks,
+        CancellationToken cancellationToken,
+        IReadOnlySet<string>? revalidateBookmarkIds = null,
+        Workflows.Runtime.IBookmarkStore? bookmarkStore = null)
+    {
         var relevant = bookmarks.Where(b => b.Name == ActivityTypeName).ToList();
+
+        if (relevant.Count == 0)
+        {
+            return;
+        }
+
+        // Same coordination as for triggers: a removal that completed before the snapshot is applied must not be undone.
+        if (revalidateBookmarkIds != null && bookmarkStore != null)
+        {
+            var existingIds = (await bookmarkStore.FindManyAsync(new Workflows.Runtime.Filters.BookmarkFilter { BookmarkIds = revalidateBookmarkIds.ToList() }, cancellationToken))
+                .Select(b => b.Id)
+                .ToHashSet();
+            relevant = relevant.Where(b => existingIds.Contains(b.Id)).ToList();
+
+            if (relevant.Count == 0)
+            {
+                return;
+            }
+        }
 
         foreach (var bookmark in relevant)
         {
@@ -135,14 +235,28 @@ internal class NatsSubscriberManager : INatsSubscriberManager
     {
         var relevant = bookmarks.Where(b => b.Name == ActivityTypeName).ToList();
 
-        foreach (var bookmark in relevant)
+        if (relevant.Count == 0)
         {
-            var stimulus = bookmark.GetPayload<NatsMessageReceivedStimulus>();
+            return;
+        }
 
-            if (_subscribers.TryGetValue(stimulus.ConnectionName, out var subscriber))
+        await _syncLock.WaitAsync(cancellationToken);
+
+        try
+        {
+            foreach (var bookmark in relevant)
             {
-                await subscriber.UnbindBookmarksAsync([bookmark.Id]);
+                var stimulus = bookmark.GetPayload<NatsMessageReceivedStimulus>();
+
+                if (_subscribers.TryGetValue(stimulus.ConnectionName, out var subscriber))
+                {
+                    await subscriber.UnbindBookmarksAsync([bookmark.Id]);
+                }
             }
+        }
+        finally
+        {
+            _syncLock.Release();
         }
     }
 
@@ -151,11 +265,20 @@ internal class NatsSubscriberManager : INatsSubscriberManager
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Only the departing tenant's bindings are removed. Subscribers stay alive because other
-        // tenants may still rely on them; unused subscriptions are released by the subscriber itself.
-        foreach (var subscriber in _subscribers.Values)
+        await _syncLock.WaitAsync(cancellationToken);
+
+        try
         {
-            await subscriber.UnbindTenantAsync(tenantId);
+            // Only the departing tenant's bindings are removed. Subscribers stay alive because other
+            // tenants may still rely on them; unused subscriptions are released by the subscriber itself.
+            foreach (var subscriber in _subscribers.Values)
+            {
+                await subscriber.UnbindTenantAsync(tenantId);
+            }
+        }
+        finally
+        {
+            _syncLock.Release();
         }
     }
 
