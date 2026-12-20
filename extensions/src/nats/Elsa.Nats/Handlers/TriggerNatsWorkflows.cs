@@ -1,6 +1,7 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Mediator.Contracts;
 using Elsa.Nats.Activities;
+using Elsa.Nats.Models;
 using Elsa.Nats.Notifications;
 using Elsa.Nats.Utilities;
 using Elsa.Workflows.Helpers;
@@ -8,6 +9,7 @@ using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Options;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Elsa.Nats.Handlers;
 
@@ -15,7 +17,7 @@ namespace Elsa.Nats.Handlers;
 /// Handles <see cref="NatsMessageReceivedNotification"/> and invokes matching workflow triggers and bookmarks.
 /// </summary>
 [UsedImplicitly]
-internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQueue bookmarkQueue, IServiceProvider serviceProvider) :
+internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQueue bookmarkQueue, IServiceProvider serviceProvider, ILogger<TriggerNatsWorkflows>? logger = null) :
     INotificationHandler<NatsMessageReceivedNotification>
 {
     private static readonly string ActivityTypeName = ActivityTypeNameHelper.GenerateTypeName<NatsMessageReceived>();
@@ -43,12 +45,20 @@ internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQue
 
         foreach (var binding in matchingTriggers)
         {
-            await triggerInvoker.InvokeAsync(new InvokeTriggerRequest
+            // A failing trigger must not prevent the remaining triggers of this message from being invoked.
+            try
             {
-                Workflow = binding.Workflow,
-                ActivityId = binding.TriggerActivityId,
-                Input = input,
-            }, cancellationToken);
+                await triggerInvoker.InvokeAsync(new InvokeTriggerRequest
+                {
+                    Workflow = binding.Workflow,
+                    ActivityId = binding.TriggerActivityId,
+                    Input = input,
+                }, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogError(ex, "Failed to invoke workflow trigger {TriggerId} for activity {ActivityId}", binding.TriggerId, binding.TriggerActivityId);
+            }
         }
 
         foreach (var binding in matchingBookmarks)
@@ -66,20 +76,46 @@ internal class TriggerNatsWorkflows(ITriggerInvoker triggerInvoker, IBookmarkQue
                 ActivityTypeName = ActivityTypeName,
             };
 
-            // The bookmark belongs to the tenant it was created for, which is not necessarily the tenant under which
-            // the subscription dispatches. Enqueue in that tenant's scope so the queue store accepts the item and,
-            // for tenants with their own database, the tenant's store is used.
-            var tenant = await ResolveTenantAsync(binding.TenantId, cancellationToken);
+            // A failing binding must not prevent the remaining bindings of this message from being enqueued.
+            try
+            {
+                await EnqueueBookmarkAsync(binding, queueItem, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogError(ex, "Failed to enqueue bookmark {BookmarkId} for workflow instance {WorkflowInstanceId}", binding.BookmarkId, binding.WorkflowInstanceId);
+            }
+        }
+    }
 
-            if (tenant == null)
+    private async Task EnqueueBookmarkAsync(NatsBookmarkBinding binding, NewBookmarkQueueItem queueItem, CancellationToken cancellationToken)
+    {
+        // The bookmark belongs to the tenant it was created for, which is not necessarily the tenant under which
+        // the subscription dispatches. Enqueue in that tenant's scope so the queue store accepts the item and,
+        // for tenants with their own database, the tenant's store is used.
+        var tenant = await ResolveTenantAsync(binding.TenantId, cancellationToken);
+
+        if (tenant == null)
+        {
+            // When the tenant could not be resolved, the ambient queue may belong to a different tenant and its
+            // store would reject or misfile the item. The tenant's scope can be opened from the tenant ID alone.
+            if (!string.IsNullOrEmpty(binding.TenantId) && serviceProvider.GetService<ITenantScopeFactory>() != null)
+            {
+                tenant = new Tenant
+                {
+                    Id = binding.TenantId,
+                    Name = binding.TenantId,
+                };
+            }
+            else
             {
                 await bookmarkQueue.EnqueueAsync(queueItem, cancellationToken);
-                continue;
+                return;
             }
-
-            await using var tenantScope = serviceProvider.GetRequiredService<ITenantScopeFactory>().CreateScope(tenant);
-            await tenantScope.ServiceProvider.GetRequiredService<IBookmarkQueue>().EnqueueAsync(queueItem, cancellationToken);
         }
+
+        await using var tenantScope = serviceProvider.GetRequiredService<ITenantScopeFactory>().CreateScope(tenant);
+        await tenantScope.ServiceProvider.GetRequiredService<IBookmarkQueue>().EnqueueAsync(queueItem, cancellationToken);
     }
 
     private async Task<Tenant?> ResolveTenantAsync(string? tenantId, CancellationToken cancellationToken)

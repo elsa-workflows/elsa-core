@@ -70,11 +70,19 @@ internal class NatsSubscriberManager : INatsSubscriberManager
     /// <inheritdoc />
     public async Task BindTriggersAsync(IEnumerable<StoredTrigger> triggers, CancellationToken cancellationToken = default)
     {
+        // Filter before acquiring the lock so non-NATS notifications never wait for broker work.
+        var relevant = triggers.Where(t => t.Name == ActivityTypeName).ToList();
+
+        if (relevant.Count == 0)
+        {
+            return;
+        }
+
         await _syncLock.WaitAsync(cancellationToken);
 
         try
         {
-            await BindTriggersCoreAsync(triggers, cancellationToken);
+            await BindTriggersCoreAsync(relevant, cancellationToken);
         }
         finally
         {
@@ -170,11 +178,19 @@ internal class NatsSubscriberManager : INatsSubscriberManager
     /// <inheritdoc />
     public async Task BindBookmarksAsync(IEnumerable<StoredBookmark> bookmarks, CancellationToken cancellationToken = default)
     {
+        // Filter before acquiring the lock so non-NATS notifications never wait for broker work.
+        var relevant = bookmarks.Where(b => b.Name == ActivityTypeName).ToList();
+
+        if (relevant.Count == 0)
+        {
+            return;
+        }
+
         await _syncLock.WaitAsync(cancellationToken);
 
         try
         {
-            await BindBookmarksCoreAsync(bookmarks, cancellationToken);
+            await BindBookmarksCoreAsync(relevant, cancellationToken);
         }
         finally
         {
