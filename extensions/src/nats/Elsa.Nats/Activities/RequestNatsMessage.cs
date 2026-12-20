@@ -86,6 +86,8 @@ public class RequestNatsMessage : Activity<NatsMessage?>
         var headers = context.Get(Headers);
         var timeout = context.Get(Timeout);
 
+        context.Set(Response, (NatsMessage?)null);
+
         if (!NatsSubjects.IsValidPublishSubject(subject))
         {
             context.AddExecutionLogEntry("Precondition Failed", "The subject is required and must not contain wildcards or empty tokens.");
@@ -101,8 +103,6 @@ public class RequestNatsMessage : Activity<NatsMessage?>
             await context.CompleteActivityWithOutcomesAsync(OutcomeFailure);
             return;
         }
-
-        context.Set(Response, (NatsMessage?)null);
 
         bool success;
 

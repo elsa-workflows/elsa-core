@@ -143,6 +143,11 @@ internal class NatsConnectionFactory : INatsConnectionFactory, IAsyncDisposable
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         await _disposeSemaphore.WaitAsync();
 
         try
@@ -179,6 +184,6 @@ internal class NatsConnectionFactory : INatsConnectionFactory, IAsyncDisposable
             semaphore.Dispose();
         }
 
-        _disposeSemaphore.Dispose();
+        // _disposeSemaphore is intentionally not disposed so that repeated disposal calls remain harmless.
     }
 }

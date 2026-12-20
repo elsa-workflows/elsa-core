@@ -266,9 +266,12 @@ public class NatsSubscriber : IDisposable
         if (terminated)
         {
             // The reader stopped without being asked to: remove the handle so reconciliation can re-subscribe.
-            if (_subscriptions.TryRemove(handle.Key, out var removed))
+            // The removal must only succeed if the entry is still this reader's handle; a concurrent
+            // rebind may have replaced it, and the replacement must not be removed or disposed here.
+            if (((ICollection<KeyValuePair<(string QueueGroup, string Subject), SubscriptionHandle>>)_subscriptions)
+                .Remove(new KeyValuePair<(string QueueGroup, string Subject), SubscriptionHandle>(handle.Key, handle)))
             {
-                removed.Dispose();
+                handle.Dispose();
             }
         }
     }
