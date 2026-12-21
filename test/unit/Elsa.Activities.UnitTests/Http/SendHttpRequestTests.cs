@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using Elsa.Activities.UnitTests.Http.Helpers;
 using Elsa.Extensions;
 using Elsa.Http;
@@ -165,6 +166,30 @@ public class SendHttpRequestTests
         Assert.NotNull(responseHeaders);
         Assert.True(responseHeaders.ContainsKey("Custom-Header"));
         Assert.True(responseHeaders.ContainsKey("X-Rate-Limit"));
+    }
+
+    [Fact]
+    public async Task Should_Send_Soap_Body_With_Utf8_Charset()
+    {
+        // Arrange
+        const string contentType = "text/xml; charset=utf-8";
+        const string soapBody = "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><City>Düsseldorf</City></soap:Body></soap:Envelope>";
+        string? receivedContentType = null;
+        byte[]? receivedBody = null;
+        var sendHttpRequest = CreateSendHttpRequest(new Uri("https://api.example.com/soap"), "POST", soapBody, contentType);
+
+        // Act
+        await ExecuteActivityAsync(sendHttpRequest, async (request, cancellationToken) =>
+        {
+            receivedContentType = request.Content!.Headers.ContentType!.ToString();
+            receivedBody = await request.Content.ReadAsByteArrayAsync(cancellationToken);
+            return ActivityTestFixtureHttpExtensions.CreateHttpResponse(HttpStatusCode.OK);
+        });
+
+        // Assert
+        Assert.Equal(contentType, receivedContentType);
+        Assert.Equal(Encoding.UTF8.GetBytes(soapBody), receivedBody);
+        Assert.Contains("D\u00fcsseldorf", Encoding.UTF8.GetString(receivedBody!));
     }
 
     [Fact]
