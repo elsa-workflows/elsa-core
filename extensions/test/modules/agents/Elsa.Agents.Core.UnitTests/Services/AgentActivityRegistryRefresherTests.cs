@@ -130,7 +130,7 @@ public class AgentActivityRegistryRefresherTests
     }
 
     [Fact]
-    public async Task RefreshAsync_RetriesPendingRefresh_WhenEarlierRefreshFails()
+    public async Task RefreshAsync_RetriesPendingRefresh_WhenFollowUpRefreshFails()
     {
         var registry = Substitute.For<IActivityRegistry>();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -140,12 +140,16 @@ public class AgentActivityRegistryRefresherTests
         var kernelConfigProvider = Substitute.For<IKernelConfigProvider>();
         kernelConfigProvider.GetKernelConfigAsync(Arg.Any<CancellationToken>()).Returns(async _ =>
         {
-            if (Interlocked.Increment(ref calls) == 1)
+            var call = Interlocked.Increment(ref calls);
+            if (call == 1)
             {
                 entered.TrySetResult();
                 await gate.Task;
-                throw new InvalidOperationException("Agent store unavailable.");
+                return new KernelConfig();
             }
+
+            if (call == 2)
+                throw new InvalidOperationException("Agent store unavailable.");
 
             return new KernelConfig();
         });
@@ -161,7 +165,7 @@ public class AgentActivityRegistryRefresherTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => first);
         await second;
 
-        Assert.Equal(2, calls);
+        Assert.Equal(3, calls);
     }
 
     [Fact]
@@ -182,6 +186,20 @@ public class AgentActivityRegistryRefresherTests
         await handler.HandleAsync(new AgentDefinitionsChanged(), CancellationToken.None);
 
         registry.Received(1).ClearProvider(typeof(AgentActivityProvider));
+    }
+
+    [Fact]
+    public async Task RefreshActivityRegistry_TwoArgumentConstructor_RefreshesDescriptors()
+    {
+        var registry = Substitute.For<IActivityRegistry>();
+        var provider = new AgentActivityProvider(CreateKernelConfigProvider(new KernelConfig()), Substitute.For<IActivityDescriber>(), Substitute.For<IWellKnownTypeRegistry>());
+#pragma warning disable CS0618
+        var handler = new RefreshActivityRegistry(registry, provider);
+#pragma warning restore CS0618
+
+        await handler.HandleAsync(new AgentDefinitionsChanged(), CancellationToken.None);
+
+        await registry.Received(1).RefreshDescriptorsAsync(provider, Arg.Any<CancellationToken>());
     }
 
     private static AgentActivityRegistryRefresher CreateRefresher(IActivityRegistry registry, KernelConfig kernelConfig)

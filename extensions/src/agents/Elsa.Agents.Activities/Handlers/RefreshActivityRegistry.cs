@@ -22,9 +22,18 @@ public class RefreshActivityRegistry :
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RefreshActivityRegistry"/> class.
-    /// The <paramref name="refresher"/> is optional so the existing two-argument constructor call keeps working; dependency injection supplies it and enables coalesced refreshes.
     /// </summary>
-    public RefreshActivityRegistry(IActivityRegistry activityRegistry, AgentActivityProvider agentActivityProvider, AgentActivityRegistryRefresher? refresher = null)
+    [Obsolete("Use the constructor that accepts an AgentActivityRegistryRefresher so concurrent refreshes are coalesced. Removed in the next major version.")]
+    public RefreshActivityRegistry(IActivityRegistry activityRegistry, AgentActivityProvider agentActivityProvider)
+        : this(activityRegistry, agentActivityProvider, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RefreshActivityRegistry"/> class.
+    /// The <paramref name="refresher"/> is supplied by dependency injection and enables coalesced refreshes.
+    /// </summary>
+    public RefreshActivityRegistry(IActivityRegistry activityRegistry, AgentActivityProvider agentActivityProvider, AgentActivityRegistryRefresher? refresher)
     {
         _refresh = refresher is null
             ? cancellationToken => activityRegistry.RefreshDescriptorsAsync(agentActivityProvider, cancellationToken)
