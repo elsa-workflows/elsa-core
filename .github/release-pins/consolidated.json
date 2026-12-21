@@ -10,6 +10,17 @@
     "exclude_ids": [],
     "ancestry_branch": "release/3.6.4"
   },
+  "3.6.5": {
+    "run_id": 50862211138,
+    "artifact_id": 17463957994,
+    "source_sha": "bb8612d8a2b29d035ad7d09d02fc55370ab5c3e7",
+    "archive_sha256": "dab614f6ae66eca7e6ca1bed3a441d79391aeb5f5dc836801442c6aa83c732e8",
+    "legacy_release_artifact": true,
+    "feedz_count": 44,
+    "nuget_count": 44,
+    "exclude_ids": [],
+    "ancestry_branch": "release/3.6.5"
+  },
   "3.10.1": {
     "run_id": 43236516383,
     "artifact_id": 13955429317,
