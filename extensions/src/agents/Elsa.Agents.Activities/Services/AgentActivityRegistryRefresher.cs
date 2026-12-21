@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using Elsa.Agents.Activities.ActivityProviders;
+using Elsa.Common.Multitenancy;
 using Elsa.Workflows;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -6,28 +8,41 @@ namespace Elsa.Agents.Activities.Services;
 
 /// <summary>
 /// Refreshes the activity descriptors that <see cref="AgentActivityProvider"/> produces from the agent store.
-/// Concurrent change notifications are coalesced so one refresh is running and at most one more is pending on a node.
+/// Concurrent change notifications are coalesced per tenant so one refresh is running and at most one more is pending on a node.
 /// </summary>
-public class AgentActivityRegistryRefresher(IServiceScopeFactory scopeFactory, IActivityRegistry activityRegistry)
+public class AgentActivityRegistryRefresher(IServiceScopeFactory scopeFactory, IActivityRegistry activityRegistry, ITenantAccessor tenantAccessor)
 {
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private int _pending;
+    private readonly ConcurrentDictionary<string, TenantRefreshState> _states = new();
 
     /// <summary>
-    /// Requests a refresh and waits until the refresh that includes this request has completed.
+    /// Requests a refresh for the current tenant and waits until the refresh that includes this request has completed.
     /// </summary>
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {
-        Interlocked.Exchange(ref _pending, 1);
-        await _gate.WaitAsync(cancellationToken);
+        var tenantId = tenantAccessor.TenantId.NormalizeTenantId();
+        var state = _states.GetOrAdd(tenantId, _ => new TenantRefreshState());
+
+        Interlocked.Exchange(ref state.Pending, 1);
+        await state.Gate.WaitAsync(cancellationToken);
         try
         {
-            while (Interlocked.Exchange(ref _pending, 0) == 1)
-                await RefreshOnceAsync(cancellationToken);
+            while (Interlocked.Exchange(ref state.Pending, 0) == 1)
+            {
+                try
+                {
+                    await RefreshOnceAsync(cancellationToken);
+                }
+                catch
+                {
+                    // Keep the pending request so a waiting caller retries instead of returning while the registry still holds stale descriptors.
+                    Interlocked.Exchange(ref state.Pending, 1);
+                    throw;
+                }
+            }
         }
         finally
         {
-            _gate.Release();
+            state.Gate.Release();
         }
     }
 
@@ -46,5 +61,11 @@ public class AgentActivityRegistryRefresher(IServiceScopeFactory scopeFactory, I
         }
 
         await activityRegistry.RefreshDescriptorsAsync(activityProvider, cancellationToken);
+    }
+
+    private sealed class TenantRefreshState
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public int Pending;
     }
 }

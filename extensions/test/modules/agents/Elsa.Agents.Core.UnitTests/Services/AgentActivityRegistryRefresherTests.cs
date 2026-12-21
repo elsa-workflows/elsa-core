@@ -1,7 +1,10 @@
 using Elsa.Agents;
 using Elsa.Agents.Activities;
 using Elsa.Agents.Activities.ActivityProviders;
+using Elsa.Agents.Activities.Handlers;
 using Elsa.Agents.Activities.Services;
+using Elsa.Agents.Persistence.Notifications;
+using Elsa.Common.Multitenancy;
 using Elsa.Expressions.Contracts;
 using Elsa.Workflows;
 using Elsa.Workflows.Models;
@@ -47,8 +50,7 @@ public class AgentActivityRegistryRefresherTests
         };
 
         var provider = new AgentActivityProvider(CreateKernelConfigProvider(kernelConfig), describer, Substitute.For<IWellKnownTypeRegistry>());
-        var serviceProvider = new ServiceCollection().AddScoped(_ => provider).BuildServiceProvider();
-        var refresher = new AgentActivityRegistryRefresher(serviceProvider.GetRequiredService<IServiceScopeFactory>(), registry);
+        var refresher = CreateRefresher(registry, provider);
 
         await refresher.RefreshAsync();
 
@@ -77,8 +79,7 @@ public class AgentActivityRegistryRefresherTests
         });
 
         var provider = new AgentActivityProvider(kernelConfigProvider, Substitute.For<IActivityDescriber>(), Substitute.For<IWellKnownTypeRegistry>());
-        var serviceProvider = new ServiceCollection().AddScoped(_ => provider).BuildServiceProvider();
-        var refresher = new AgentActivityRegistryRefresher(serviceProvider.GetRequiredService<IServiceScopeFactory>(), registry);
+        var refresher = CreateRefresher(registry, provider);
 
         var first = refresher.RefreshAsync();
         await entered.Task;
@@ -90,11 +91,110 @@ public class AgentActivityRegistryRefresherTests
         Assert.Equal(2, calls);
     }
 
+    [Fact]
+    public async Task RefreshAsync_DoesNotWaitForARefreshRunningInAnotherTenant()
+    {
+        var registry = Substitute.For<IActivityRegistry>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var tenantId = "tenant-a";
+
+        var kernelConfigProvider = Substitute.For<IKernelConfigProvider>();
+        kernelConfigProvider.GetKernelConfigAsync(Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task;
+            }
+
+            return new KernelConfig();
+        });
+
+        var tenantAccessor = Substitute.For<ITenantAccessor>();
+        tenantAccessor.TenantId.Returns(_ => tenantId);
+
+        var provider = new AgentActivityProvider(kernelConfigProvider, Substitute.For<IActivityDescriber>(), Substitute.For<IWellKnownTypeRegistry>());
+        var refresher = CreateRefresher(registry, provider, tenantAccessor);
+
+        var first = refresher.RefreshAsync();
+        await entered.Task;
+
+        tenantId = "tenant-b";
+        await refresher.RefreshAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, calls);
+        release.SetResult();
+        await first;
+    }
+
+    [Fact]
+    public async Task RefreshAsync_RetriesPendingRefresh_WhenEarlierRefreshFails()
+    {
+        var registry = Substitute.For<IActivityRegistry>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+
+        var kernelConfigProvider = Substitute.For<IKernelConfigProvider>();
+        kernelConfigProvider.GetKernelConfigAsync(Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                entered.TrySetResult();
+                await gate.Task;
+                throw new InvalidOperationException("Agent store unavailable.");
+            }
+
+            return new KernelConfig();
+        });
+
+        var provider = new AgentActivityProvider(kernelConfigProvider, Substitute.For<IActivityDescriber>(), Substitute.For<IWellKnownTypeRegistry>());
+        var refresher = CreateRefresher(registry, provider);
+
+        var first = refresher.RefreshAsync();
+        await entered.Task;
+        var second = refresher.RefreshAsync();
+
+        gate.SetResult();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => first);
+        await second;
+
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task RefreshActivityRegistry_ResolvedFromDI_UsesRefresher()
+    {
+        var registry = Substitute.For<IActivityRegistry>();
+        var provider = new AgentActivityProvider(CreateKernelConfigProvider(new KernelConfig()), Substitute.For<IActivityDescriber>(), Substitute.For<IWellKnownTypeRegistry>());
+        var services = new ServiceCollection();
+        services.AddScoped(_ => provider);
+        services.AddSingleton(registry);
+        services.AddSingleton(Substitute.For<ITenantAccessor>());
+        services.AddScoped<AgentActivityRegistryRefresher>();
+        services.AddScoped<RefreshActivityRegistry>();
+        await using var serviceProvider = services.BuildServiceProvider();
+        using var scope = serviceProvider.CreateScope();
+        var handler = scope.ServiceProvider.GetRequiredService<RefreshActivityRegistry>();
+
+        await handler.HandleAsync(new AgentDefinitionsChanged(), CancellationToken.None);
+
+        registry.Received(1).ClearProvider(typeof(AgentActivityProvider));
+    }
+
     private static AgentActivityRegistryRefresher CreateRefresher(IActivityRegistry registry, KernelConfig kernelConfig)
     {
         var provider = new AgentActivityProvider(CreateKernelConfigProvider(kernelConfig), Substitute.For<IActivityDescriber>(), Substitute.For<IWellKnownTypeRegistry>());
+        return CreateRefresher(registry, provider);
+    }
+
+    private static AgentActivityRegistryRefresher CreateRefresher(IActivityRegistry registry, AgentActivityProvider provider, ITenantAccessor? tenantAccessor = null)
+    {
+        tenantAccessor ??= Substitute.For<ITenantAccessor>();
         var serviceProvider = new ServiceCollection().AddScoped(_ => provider).BuildServiceProvider();
-        return new AgentActivityRegistryRefresher(serviceProvider.GetRequiredService<IServiceScopeFactory>(), registry);
+        return new AgentActivityRegistryRefresher(serviceProvider.GetRequiredService<IServiceScopeFactory>(), registry, tenantAccessor);
     }
 
     private static IKernelConfigProvider CreateKernelConfigProvider(KernelConfig kernelConfig)
