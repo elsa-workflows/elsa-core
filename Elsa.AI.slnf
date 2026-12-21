@@ -98,6 +98,7 @@
       "extensions/src/agents/Elsa.Agents.Api/Elsa.Agents.Api.csproj",
       "extensions/src/agents/Elsa.Agents.AzureOpenAI/Elsa.Agents.AzureOpenAI.csproj",
       "extensions/src/agents/Elsa.Agents.Core/Elsa.Agents.Core.csproj",
+      "extensions/src/agents/Elsa.Agents.MassTransit/Elsa.Agents.MassTransit.csproj",
       "extensions/src/agents/Elsa.Agents.Models/Elsa.Agents.Models.csproj",
       "extensions/src/agents/Elsa.Agents.OpenAI/Elsa.Agents.OpenAI.csproj",
       "extensions/src/agents/Elsa.Agents.Persistence.EFCore.MySql/Elsa.Agents.Persistence.EFCore.MySql.csproj",

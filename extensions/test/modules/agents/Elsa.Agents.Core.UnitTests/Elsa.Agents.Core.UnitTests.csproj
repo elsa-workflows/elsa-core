@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
         <ProjectReference Include="../../../../src/agents/Elsa.Agents.Core/Elsa.Agents.Core.csproj" />
+        <ProjectReference Include="../../../../src/agents/Elsa.Agents.Activities/Elsa.Agents.Activities.csproj" />
+        <ProjectReference Include="../../../../src/agents/Elsa.Agents.MassTransit/Elsa.Agents.MassTransit.csproj" />
     </ItemGroup>
 </Project>
