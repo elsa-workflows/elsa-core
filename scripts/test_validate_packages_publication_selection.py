@@ -141,9 +141,9 @@ class SelectionErrorsTests(unittest.TestCase):
         )
 
     def test_candidate_promotion_is_main_only_and_exclusive(self):
-        self.assertEqual([], errors("refs/heads/main", set(), promote="3.10.1"))
-        self.assertEqual([], errors("refs/heads/main", set(), promote="3.10.2"))
-        self.assertEqual([], errors("refs/heads/main", set(), promote="3.11.0"))
+        for version in ("3.10.1", "3.10.2", "3.11.0", "3.12.0", "3.12.4", "3.12.0-preview.1", "3.12.4-preview.12"):
+            with self.subTest(accepted=version):
+                self.assertEqual([], errors("refs/heads/main", set(), promote=version))
         self.assertEqual([], errors("refs/heads/main", set(), promote="3.6.4"))
         self.assertEqual([], errors("refs/heads/main", set(), promote="3.6.4", target="nuget"))
         self.assertIn("requires refs/heads/main", " ".join(errors("refs/heads/release/3.11.0", set(), promote="3.11.0")))
@@ -155,7 +155,8 @@ class SelectionErrorsTests(unittest.TestCase):
                 self.assertIn("cannot be combined", " ".join(errors("refs/heads/main", selected, promote="3.10.1")))
         self.assertIn("cannot be combined with exclude_ids",
                       " ".join(errors("refs/heads/main", set(), exclude_ids="Elsa", promote="3.10.1")))
-        for version in ("latest", "3.10", "3.10.1-rc1", "3.10.1;x"):
+        for version in ("latest", "3.10", "3.10.1-rc1", "3.10.1;x", "3.10.1-preview.1", "3.11.0-preview.1",
+                        "3.12.0-preview.0", "3.12.0-preview.01", "3.12.0-rc1", "3.13.0", "3.12.1-preview.1;x"):
             with self.subTest(version=version):
                 self.assertIn("is not a version", " ".join(errors("refs/heads/main", set(), promote=version)))
 
@@ -207,6 +208,8 @@ class SelectionScriptTests(unittest.TestCase):
     def test_accepted_selection_exits_zero(self):
         cases = (
             ("refs/heads/main", {"promote": "3.10.1"}),
+            ("refs/heads/main", {"promote": "3.12.0"}),
+            ("refs/heads/main", {"promote": "3.12.0-preview.1"}),
             ("refs/tags/3.10.0-rc1", {"feedz": "true"}),
         )
         for ref, kwargs in cases:
@@ -260,6 +263,8 @@ class SelectionScriptTests(unittest.TestCase):
 
     def test_release_evidence_reverify_is_main_only_and_exclusive(self):
         self.assertEqual([], errors("refs/heads/main", set(), verify="3.10.3"))
+        self.assertEqual([], errors("refs/heads/main", set(), verify="3.12.0"))
+        self.assertTrue(any("not a version" in error for error in errors("refs/heads/main", set(), verify="3.12.0-preview.1")))
         self.assertTrue(any("requires refs/heads/main" in error for error in errors("refs/tags/3.10.3", set(), verify="3.10.3")))
         self.assertTrue(any("promote_candidate_version" in error for error in errors("refs/heads/main", set(), promote="3.10.3", verify="3.10.3")))
         self.assertTrue(any("publish_nuget" in error for error in errors("refs/heads/main", {"nuget"}, verify="3.10.3")))

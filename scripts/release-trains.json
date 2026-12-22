@@ -1,0 +1,5 @@
+{
+  "3.10": {"allow_preview": false, "inventory_baseline": "consolidated-candidate-inventory-baseline.json"},
+  "3.11": {"allow_preview": false, "inventory_baseline": "consolidated-3.11-candidate-inventory-baseline.json"},
+  "3.12": {"allow_preview": true, "inventory_baseline": "consolidated-3.12-candidate-inventory-baseline.json"}
+}

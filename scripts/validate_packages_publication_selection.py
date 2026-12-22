@@ -29,6 +29,7 @@ import re
 import sys
 from pathlib import Path
 
+from release_trains import candidate_version_pattern
 from validate_packages_id_set import STABLE_310_PATTERN, is_stable_310, parse_exclude_ids
 
 # Release tags carry no "v" prefix: 3.8.4, 3.8.0-rc2, 3.8.0-preview1.
@@ -38,7 +39,8 @@ CANONICAL_310 = re.compile(STABLE_310_PATTERN + r"(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)
 # Only these branches upload a Pages artifact that deploy_coverage can deploy.
 COVERAGE_REFS = ("refs/heads/main", "refs/heads/release/3.6.1")
 PROMOTE_REF = "refs/heads/main"
-PROMOTE_VERSION = re.compile(r"3\.(?:10|11)\.(?:0|[1-9][0-9]*)")
+PROMOTE_VERSION = candidate_version_pattern()
+VERIFY_VERSION = candidate_version_pattern(include_previews=False)
 PROMOTE_TARGETS = ("all", "feedz", "nuget")
 PIN_FILE = Path(__file__).resolve().parents[1] / ".github/release-pins/consolidated.json"
 
@@ -95,7 +97,7 @@ def selection_errors(
     if verify:
         if ref != PROMOTE_REF:
             errors.append(f"Release evidence re-verify requires {PROMOTE_REF}.")
-        if not PROMOTE_VERSION.fullmatch(verify):
+        if not VERIFY_VERSION.fullmatch(verify):
             errors.append(f"verify_release_evidence_version {verify!r} is not a version such as 3.10.3.")
         if promote:
             errors.append("verify_release_evidence_version cannot be combined with promote_candidate_version.")

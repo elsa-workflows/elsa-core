@@ -581,6 +581,23 @@ class PackageProofTests(unittest.TestCase):
             proof.main()
         self.assertFalse((output / "receipt.json").exists())
 
+    def test_candidate_inventory_baseline_comes_from_the_release_train_configuration(self):
+        cases = (
+            ("3.10.0", "consolidated-candidate-inventory-baseline.json"),
+            ("3.10.7", "consolidated-candidate-inventory-baseline.json"),
+            ("3.11.0", "consolidated-3.11-candidate-inventory-baseline.json"),
+            ("3.11.4", "consolidated-3.11-candidate-inventory-baseline.json"),
+            ("3.12.0", "consolidated-3.12-candidate-inventory-baseline.json"),
+            ("3.12.4-preview.2", "consolidated-3.12-candidate-inventory-baseline.json"),
+        )
+        for version, name in cases:
+            with self.subTest(version=version):
+                self.assertEqual(self.directory / "scripts/integration-program" / name,
+                                 proof.candidate_inventory_baseline(self.directory, version))
+        for version in ("3.10.0-preview.1", "3.11.0-preview.1", "3.12.0-preview.0", "3.13.0"):
+            with self.subTest(rejected=version), self.assertRaises(ValueError):
+                proof.candidate_inventory_baseline(self.directory, version)
+
     def test_source_root_selects_the_checkout_and_its_baseline_not_the_scripts_checkout(self):
         source = self.directory / "source"
         (source / "scripts/integration-program").mkdir(parents=True)
