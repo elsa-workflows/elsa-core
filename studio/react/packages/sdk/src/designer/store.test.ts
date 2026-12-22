@@ -55,6 +55,33 @@ describe("designer history and clipboard parity", () => {
     expect((root.activities[0].text as typeof copiedText).expression.value).toBe("original");
   });
 
+  it("allocates unique names across multi-activity and repeated pastes, including nested activities", () => {
+    const initial = graph();
+    initial.activities[0].name = "Task1";
+    initial.activities[1].name = "Task2";
+    initial.activities.push({ id: "nested", type: "Elsa.Sequence", version: 1, name: "Sequence1", activities: [
+      { id: "inner", type: "Elsa.WriteLine", version: 1, name: "Task3" },
+    ] });
+    const store = createDesignerStore(initial);
+    store.getState().select(["alpha", "beta", "nested"]);
+    store.getState().copySelection();
+
+    store.getState().paste();
+    expect(current(store).activities.slice(4).map(activity => activity.name)).toEqual(["Task4", "Task5", "Sequence2"]);
+
+    store.getState().paste();
+    const pasted = current(store);
+    expect(pasted.activities.slice(7).map(activity => activity.name)).toEqual(["Task6", "Task7", "Sequence3"]);
+    expect(new Set(pasted.activities.map(activity => activity.id)).size).toBe(pasted.activities.length);
+
+    store.getState().undo();
+    store.getState().undo();
+    expect(current(store)).toEqual(initial);
+    store.getState().redo();
+    store.getState().redo();
+    expect(current(store)).toEqual(pasted);
+  });
+
   it("cuts the selection and its edges, supports undo, and retains a pasteable clipboard", () => {
     const store = createDesignerStore(graph());
     const original = structuredClone(current(store));
