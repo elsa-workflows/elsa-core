@@ -278,7 +278,7 @@ jobs:
           if [[ "${QUALIFY_RELEASE}" == "true" ]]; then
             test "$GITHUB_RUN_ATTEMPT" = 1
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-            test "$GITHUB_REF" = 'refs/heads/release/3.8.4'
+            test "$GITHUB_REF" = 'refs/heads/release/3.8.5'
             echo "VERSION=${base_version}" >> "$GITHUB_ENV"
           else
             echo "VERSION=${base_version}-preview.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
