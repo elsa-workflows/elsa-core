@@ -1045,6 +1045,241 @@ class LegacyReleaseArtifactTests(unittest.TestCase):
         verify.validate_pin_entry("3.6.4", LEGACY_ENTRY)
 
 
+class LegacyDispatchCandidateTests(unittest.TestCase):
+    IDS = ("Elsa", "Elsa.Http")
+
+    def _entry(self, version="3.7.2", branch="release/3.7.2", **overrides):
+        entry = {
+            "run_id": 60000000001,
+            "artifact_id": 60000000002,
+            "source_sha": "a" * 40,
+            "archive_sha256": "b" * 64,
+            "manifest_sha256": "c" * 64,
+            "legacy_release_artifact": True,
+            "feedz_count": len(self.IDS),
+            "nuget_count": len(self.IDS),
+            "exclude_ids": [],
+            "ancestry_branch": branch,
+        }
+        entry.update(overrides)
+        return entry
+
+    def _patch_inventory(self, ids=None):
+        expected = list(self.IDS if ids is None else ids)
+        return unittest.mock.patch.multiple(
+            "validate_packages_id_set",
+            expected_ids_file=unittest.mock.Mock(return_value=Path("synthetic.txt")),
+            load_expected_ids=unittest.mock.Mock(return_value=expected),
+        )
+
+    def _good_run(self, pin, **overrides):
+        run = {
+            "id": pin.run_id,
+            "run_attempt": 1,
+            "head_sha": pin.source_sha,
+            "head_branch": pin.ancestry_branch,
+            "status": "completed",
+            "conclusion": "success",
+            "event": "workflow_dispatch",
+            "path": ".github/workflows/packages.yml",
+        }
+        run.update(overrides)
+        return run
+
+    def _good_artifact(self, pin, **overrides):
+        artifact = {
+            "id": pin.artifact_id,
+            "name": f"core-candidate-{pin.source_sha}-{pin.run_id}-1",
+            "expired": False,
+            "digest": f"sha256:{pin.archive_sha256}",
+            "workflow_run": {
+                "id": pin.run_id,
+                "head_sha": pin.source_sha,
+                "head_branch": pin.ancestry_branch,
+            },
+        }
+        artifact.update(overrides)
+        return artifact
+
+    def _build_sealed_archive(
+        self,
+        path: Path,
+        *,
+        version="3.7.2",
+        run_id=60000000001,
+        source_sha="a" * 40,
+        ids=None,
+        tamper_package=None,
+    ):
+        package_ids = list(self.IDS if ids is None else ids)
+        files = []
+        entries = {}
+        for package_id in package_ids:
+            nupkg_name = f"{package_id}.{version}.nupkg"
+            snupkg_name = f"{package_id}.{version}.snupkg"
+            nupkg_bytes = make_nupkg(package_id, version, source_sha)
+            snupkg_bytes = f"symbol-{package_id}".encode()
+            for name, data in ((nupkg_name, nupkg_bytes), (snupkg_name, snupkg_bytes)):
+                digest = hashlib.sha256(data).hexdigest()
+                files.append({"path": f"artifacts/{name}", "size": len(data), "sha256": digest})
+                entries[f"artifacts/{name}"] = b"tampered" if tamper_package == name else data
+        manifest = {
+            "schema": 1,
+            "published": False,
+            "version": version,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "source_commit": source_sha,
+            "files": files,
+        }
+        manifest_bytes = (json.dumps(manifest) + "\n").encode("utf-8")
+        manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("preupload-manifest.json", manifest_bytes)
+            for name, data in entries.items():
+                archive.writestr(name, data)
+        return verify.sha256_file(path), manifest_sha256
+
+    def test_legacy_dispatch_pin_accepted_for_37_38_39_lines(self):
+        for version, branch in (("3.7.2", "release/3.7.2"), ("3.8.5", "release/3.8.5"), ("3.9.1", "release/3.9.0")):
+            with self.subTest(version=version), self._patch_inventory():
+                pin = verify.validate_pin_entry(version, self._entry(version=version, branch=branch))
+                self.assertTrue(pin.legacy_release_artifact)
+                self.assertTrue(pin.legacy_dispatch_candidate)
+                self.assertEqual(f"core-candidate-{pin.source_sha}-{pin.run_id}-1", pin.artifact_name)
+                self.assertEqual("c" * 64, pin.manifest_sha256)
+                self.assertFalse(verify.has_index_attestation(pin))
+
+    def test_legacy_dispatch_pin_requires_manifest_and_rejects_bad_fields(self):
+        with self._patch_inventory():
+            missing_manifest = self._entry()
+            del missing_manifest["manifest_sha256"]
+            with self.assertRaisesRegex(SystemExit, "missing: manifest_sha256"):
+                verify.validate_pin_entry("3.7.2", missing_manifest)
+            with self.assertRaisesRegex(SystemExit, "cannot set predates_index_attestation"):
+                verify.validate_pin_entry("3.8.5", self._entry(version="3.8.5", branch="release/3.8.5", predates_index_attestation=True))
+            with self.assertRaisesRegex(SystemExit, "reviewed legacy release inventory"):
+                verify.validate_pin_entry("3.9.1", self._entry(version="3.9.1", branch="release/3.9.0", exclude_ids=["Elsa"], nuget_count=1))
+
+    def test_legacy_dispatch_run_and_artifact_checks(self):
+        with self._patch_inventory():
+            pin = verify.validate_pin_entry("3.7.2", self._entry())
+        verify.check_run(pin, self._good_run(pin))
+        verify.check_artifact(pin, self._good_artifact(pin))
+        for change in (
+            {"event": "release"},
+            {"event": "push"},
+            {"conclusion": "failure"},
+            {"conclusion": "cancelled"},
+            {"status": "in_progress"},
+            {"run_attempt": 2},
+            {"path": ".github/workflows/prepare-consolidated-release-candidate.yml"},
+            {"head_sha": "1" * 40},
+        ):
+            with self.subTest(run_change=change), self.assertRaises(SystemExit):
+                verify.check_run(pin, self._good_run(pin, **change))
+        for change in (
+            {"name": "elsa-nuget-packages"},
+            {"name": f"consolidated-candidate-{pin.source_sha}-{pin.run_id}-1"},
+            {"digest": "sha256:" + "0" * 64},
+            {"workflow_run": {"id": pin.run_id, "head_sha": "1" * 40, "head_branch": pin.ancestry_branch}},
+        ):
+            with self.subTest(artifact_change=change), self.assertRaises(SystemExit):
+                verify.check_artifact(pin, self._good_artifact(pin, **change))
+
+    def test_legacy_dispatch_verify_transport_stages_and_enforces_integrity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            transport = Path(temp) / "transport"
+            transport.mkdir()
+            archive = transport / "candidate.zip"
+            archive_sha, manifest_sha = self._build_sealed_archive(archive)
+            with self._patch_inventory():
+                pin = verify.validate_pin_entry(
+                    "3.7.2",
+                    self._entry(archive_sha256=archive_sha, manifest_sha256=manifest_sha),
+                )
+            (transport / "run.json").write_text(json.dumps(self._good_run(pin)))
+            (transport / "artifact.json").write_text(json.dumps(self._good_artifact(pin)))
+            (transport / "compare.json").write_text(json.dumps({
+                "status": "identical",
+                "merge_base_commit": {"sha": pin.source_sha},
+            }))
+
+            stage = Path(temp) / "stage"
+            with self._patch_inventory():
+                staged = verify.verify_transport(pin, transport, stage)
+            self.assertEqual(4, len(staged))
+            self.assertEqual(2, len(list(stage.glob("*.nupkg"))))
+
+            # Tampered archive_sha256 fails
+            bad_archive_pin = dataclasses.replace(pin, archive_sha256="f" * 64)
+            (transport / "artifact.json").write_text(json.dumps(self._good_artifact(bad_archive_pin)))
+            with self._patch_inventory(), self.assertRaisesRegex(SystemExit, "archive sha256"):
+                verify.verify_transport(bad_archive_pin, transport)
+            (transport / "artifact.json").write_text(json.dumps(self._good_artifact(pin)))
+
+            # Tampered manifest_sha256 fails
+            bad_manifest_pin = dataclasses.replace(pin, manifest_sha256="f" * 64)
+            with self._patch_inventory(), self.assertRaisesRegex(SystemExit, "manifest sha256"):
+                verify.verify_transport(bad_manifest_pin, transport)
+
+            # Wrong ancestry fails
+            (transport / "compare.json").write_text(json.dumps({
+                "status": "diverged",
+                "merge_base_commit": {"sha": "1" * 40},
+            }))
+            with self._patch_inventory(), self.assertRaisesRegex(SystemExit, "not an ancestor"):
+                verify.verify_transport(pin, transport)
+            (transport / "compare.json").write_text(json.dumps({
+                "status": "identical",
+                "merge_base_commit": {"sha": pin.source_sha},
+            }))
+
+            # Inventory ID-set mismatch fails
+            with self._patch_inventory(ids=("Elsa", "Elsa.Different")), self.assertRaisesRegex(SystemExit, "reviewed inventory"):
+                verify.verify_transport(pin, transport)
+
+            # Tampered package bytes fail per-file seal check during staging
+            tampered_sha, tampered_manifest_sha = self._build_sealed_archive(
+                archive, tamper_package="Elsa.3.7.2.nupkg"
+            )
+            tampered_pin = dataclasses.replace(pin, archive_sha256=tampered_sha, manifest_sha256=tampered_manifest_sha)
+            (transport / "artifact.json").write_text(json.dumps(self._good_artifact(tampered_pin)))
+            with self._patch_inventory(), self.assertRaisesRegex(SystemExit, "hash mismatch"):
+                verify.verify_transport(tampered_pin, transport, Path(temp) / "stage-bad")
+
+    def test_legacy_dispatch_nuget_gate_still_requires_published_stable_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            pin_file = Path(temp) / "consolidated.json"
+            pin_file.write_text(json.dumps({"3.7.2": self._entry()}))
+
+            def fake_github(release_payload, tag_sha="a" * 40):
+                def _get(path):
+                    if path.endswith("/releases/tags/3.7.2"):
+                        if release_payload is None:
+                            raise SystemExit(f"GitHub API {path} was not found.")
+                        return release_payload
+                    if path.endswith("/commits/refs/tags/3.7.2"):
+                        return {"sha": tag_sha}
+                    raise AssertionError(f"Unexpected path {path}")
+                return _get
+
+            stable_release = {"tag_name": "3.7.2", "draft": False, "prerelease": False}
+            with self._patch_inventory(),                  unittest.mock.patch.object(verify, "github_json", side_effect=fake_github(stable_release)),                  unittest.mock.patch.object(verify, "feedz_has_version", return_value=True):
+                out = verify.require_published_release("3.7.2", pin_file)
+                self.assertIn("version=3.7.2", out)
+
+            for label, payload, tag_sha, feedz, pattern in (
+                ("missing", None, "a" * 40, True, "requires a published, non-draft GitHub Release"),
+                ("draft", {**stable_release, "draft": True}, "a" * 40, True, "is a draft"),
+                ("prerelease", {**stable_release, "prerelease": True}, "a" * 40, True, "not a prerelease"),
+                ("wrong_sha", stable_release, "1" * 40, True, "is not the pin source_sha"),
+                ("missing_feedz", stable_release, "a" * 40, False, "is not on Feedz"),
+            ):
+                with self.subTest(case=label), self._patch_inventory(),                      unittest.mock.patch.object(verify, "github_json", side_effect=fake_github(payload, tag_sha)),                      unittest.mock.patch.object(verify, "feedz_has_version", return_value=feedz),                      self.assertRaisesRegex(SystemExit, pattern):
+                    verify.require_published_release("3.7.2", pin_file)
+
+
 class IndexAttestationPinTests(unittest.TestCase):
     SYNTHETIC_3110 = {
         "run_id": 9000000001,
