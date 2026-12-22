@@ -90,6 +90,7 @@ def sha256_file(path: Path) -> str:
 LEGACY_PIN_FIELDS = ("run_id", "artifact_id", "source_sha", "archive_sha256",
                      "feedz_count", "nuget_count", "exclude_ids", "ancestry_branch",
                      "legacy_release_artifact")
+LEGACY_DISPATCH_PIN_FIELDS = (*LEGACY_PIN_FIELDS, "manifest_sha256")
 LEGACY_RELEASE_WORKFLOW = ".github/workflows/packages.yml"
 LEGACY_RELEASE_ARTIFACT_NAME = "elsa-nuget-packages"
 REPOSITORY_URL = f"https://github.com/{REPOSITORY}"
@@ -112,7 +113,13 @@ class Pin:
     predates_index_attestation: bool = False
 
     @property
+    def legacy_dispatch_candidate(self) -> bool:
+        return self.legacy_release_artifact and is_legacy_dispatch_version(self.version)
+
+    @property
     def artifact_name(self) -> str:
+        if self.legacy_dispatch_candidate:
+            return f"core-candidate-{self.source_sha}-{self.run_id}-1"
         if self.legacy_release_artifact:
             return LEGACY_RELEASE_ARTIFACT_NAME
         return f"consolidated-candidate-{self.source_sha}-{self.run_id}-1"
@@ -133,14 +140,32 @@ def predates_sealed_candidates(version: str) -> bool:
     return (major, minor) < (3, 10)
 
 
+def is_legacy_dispatch_version(version: str) -> bool:
+    """True for legacy 3.7.x/3.8.x/3.9.x lines whose packages.yml seals core-candidate via workflow_dispatch."""
+    core = version.split("-")[0]
+    try:
+        major, minor, *_ = (int(part) for part in core.split("."))
+    except ValueError:
+        return False
+    return (3, 7) <= (major, minor) <= (3, 9)
+
+
 def validate_pin_entry(version: str, entry: object) -> Pin:
     """Check one pin entry field by field and return it; every problem is a SystemExit naming the field."""
     require(isinstance(entry, dict), f"Pin entry for {version} must be an object.")
     legacy = entry.get("legacy_release_artifact") is True
+    legacy_dispatch = legacy and is_legacy_dispatch_version(version)
     if legacy:
         require(predates_sealed_candidates(version),
                 f"Pin {version} cannot use legacy_release_artifact; 3.10 and later require a sealed candidate.")
-    fields = (*PIN_FIELDS, "tooling_sha") if version.startswith("3.11.") else (LEGACY_PIN_FIELDS if legacy else PIN_FIELDS)
+    if version.startswith("3.11."):
+        fields = (*PIN_FIELDS, "tooling_sha")
+    elif legacy_dispatch:
+        fields = LEGACY_DISPATCH_PIN_FIELDS
+    elif legacy:
+        fields = LEGACY_PIN_FIELDS
+    else:
+        fields = PIN_FIELDS
     missing = [field for field in fields if field not in entry]
     require(not missing, f"Pin entry for {version} is missing: {', '.join(missing)}.")
     allowed = set(fields)
@@ -160,7 +185,7 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
         require(_is_positive_int(entry[field]), f"Pin {version}.{field} must be a positive integer.")
     require(isinstance(entry["source_sha"], str) and HEX40.fullmatch(entry["source_sha"]),
             f"Pin {version}.source_sha must be 40 lowercase hex characters.")
-    digest_fields = ("archive_sha256",) if legacy else ("archive_sha256", "manifest_sha256")
+    digest_fields = ("archive_sha256",) if (legacy and not legacy_dispatch) else ("archive_sha256", "manifest_sha256")
     for field in digest_fields:
         require(isinstance(entry[field], str) and HEX64.fullmatch(entry[field]),
                 f"Pin {version}.{field} must be 64 lowercase hex characters.")
@@ -196,7 +221,7 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
             and entry["source_sha"] not in FORBIDDEN_SOURCES,
             f"Pin {version} names the staged 3.10.0 candidate, which must never be promoted.")
     return Pin(version=version, run_id=entry["run_id"], artifact_id=entry["artifact_id"], source_sha=entry["source_sha"],
-               archive_sha256=entry["archive_sha256"], manifest_sha256="" if legacy else entry["manifest_sha256"],
+               archive_sha256=entry["archive_sha256"], manifest_sha256="" if (legacy and not legacy_dispatch) else entry["manifest_sha256"],
                feedz_count=entry["feedz_count"], nuget_count=entry["nuget_count"],
                exclude_ids=tuple(exclude), ancestry_branch=entry["ancestry_branch"], tooling_sha=entry.get("tooling_sha"),
                legacy_release_artifact=legacy,
@@ -350,6 +375,12 @@ def check_run(pin: Pin, run: dict) -> None:
     check_run_id(pin, run.get("id"))
     require(run.get("run_attempt") == 1, "Candidate run attempt is not attempt 1.")
     check_run_head(pin, run.get("head_sha"), run.get("head_branch"), "Candidate run head_sha")
+    if pin.legacy_dispatch_candidate:
+        require(run.get("status") == "completed" and run.get("conclusion") == "success",
+                "Legacy candidate run did not succeed.")
+        require(run.get("event") == "workflow_dispatch" and run.get("path") == LEGACY_RELEASE_WORKFLOW,
+                "Legacy candidate run was not produced by a packages.yml workflow_dispatch event.")
+        return
     if pin.legacy_release_artifact:
         require(run.get("status") == "completed" and run.get("conclusion") in {"success", "failure"},
                 "Legacy release run is not a completed attempt.")
@@ -499,9 +530,19 @@ def verify_transport(pin: Pin, transport: Path, stage: Path | None = None) -> li
     check_ancestry(pin, json.loads((transport / "compare.json").read_text()))
     archive = transport / "candidate.zip"
     check_archive(pin, archive)
-    if pin.legacy_release_artifact:
+    if pin.legacy_release_artifact and not pin.legacy_dispatch_candidate:
         return stage_legacy_release_packages(pin, archive, stage) if stage else []
     sealed = sealed_packages(pin, read_manifest(pin, archive))
+    if pin.legacy_dispatch_candidate:
+        from validate_packages_id_set import expected_ids_file, load_expected_ids
+        expected = load_expected_ids(expected_ids_file(pin.version))
+        sealed_ids = [
+            PACKAGE_FILE.fullmatch(name).group("id")
+            for name in sealed
+            if name.endswith(".nupkg")
+        ]
+        require(sorted(sealed_ids) == sorted(expected),
+                "Legacy candidate package IDs do not match the reviewed inventory.")
     return stage_packages(archive, sealed, stage) if stage else []
 
 

@@ -271,5 +271,30 @@ class SelectionScriptTests(unittest.TestCase):
         self.assertIn("promote_candidate_version", rejected.stderr)
 
 
+    def test_legacy_dispatch_pins_are_allowed_for_main_promotion(self):
+        import json
+        import unittest.mock
+        import validate_packages_publication_selection as module
+
+        with tempfile.TemporaryDirectory() as temp:
+            pin_file = Path(temp) / "consolidated.json"
+            pin_file.write_text(json.dumps({
+                "3.7.2": {"legacy_release_artifact": True},
+                "3.8.5": {"legacy_release_artifact": True},
+                "3.9.1": {"legacy_release_artifact": True},
+            }))
+            with unittest.mock.patch.object(
+                module,
+                "legacy_release_pin_versions",
+                side_effect=lambda: legacy_release_pin_versions(pin_file),
+            ):
+                for version in ("3.7.2", "3.8.5", "3.9.1"):
+                    for target in ("all", "feedz", "nuget"):
+                        with self.subTest(version=version, target=target):
+                            self.assertEqual([], errors("refs/heads/main", set(), promote=version, target=target))
+                    self.assertTrue(any("requires refs/heads/main" in e for e in errors(f"refs/heads/release/{version}", set(), promote=version)))
+                self.assertTrue(any("not a version" in e for e in errors("refs/heads/main", set(), promote="3.7.3")))
+
+
 if __name__ == "__main__":
     unittest.main()
