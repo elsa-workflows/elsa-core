@@ -1,6 +1,9 @@
+using Elsa.Common;
 using Elsa.Scheduling.ScheduledTasks;
+using Elsa.Scheduling.Services;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Elsa.Scheduling.Schedules;
 
@@ -27,6 +30,14 @@ public class SpecificInstantSchedule : ISchedule
     /// <inheritdoc />
     public IScheduledTask Schedule(ScheduleContext context)
     {
-        return ActivatorUtilities.CreateInstance<ScheduledSpecificInstantTask>(context.ServiceProvider, context.Task, StartAt);
+        var services = context.ServiceProvider;
+        return new ScheduledSpecificInstantTask(
+            context.Task,
+            StartAt,
+            services.GetRequiredService<ISystemClock>(),
+            services.GetRequiredService<IServiceScopeFactory>(),
+            services.GetRequiredService<ILogger<ScheduledSpecificInstantTask>>(),
+            services.GetRequiredService<PastDueScheduleStaggerer>(),
+            context.Tenant);
     }
 }
