@@ -45,6 +45,7 @@
 		<PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.17"/>
 		<PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="9.0.17"/>
 		<PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.0.1"/>
+		<PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.0.1"/>
 		<PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.4"/>
 		<PackageVersion Include="Oracle.EntityFrameworkCore" Version="9.23.26200"/>
 		<PackageVersion Include="Scrutor" Version="6.1.0"/>
@@ -93,6 +94,7 @@
 		<PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.9"/>
 		<PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.9"/>
 		<PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.0.1"/>
+		<PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.0.1"/>
 		<PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.2"/>
 		<PackageVersion Include="Oracle.EntityFrameworkCore" Version="10.23.26200"/>
 		<PackageVersion Include="Scrutor" Version="7.0.0"/>
@@ -146,6 +148,7 @@
 		<PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.1"/>
 		<PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.25.0"/>
 		<PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0"/>
+		<PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16"/>
 	</ItemGroup>
 	<ItemGroup>
 		<PackageVersion Include="AspNetCore.Authentication.ApiKey" Version="9.0.0"/>
@@ -202,7 +205,6 @@
 		<PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite.Design" Version="1.1.6"/>
 		<PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="5.0.0"/>
 		<PackageVersion Include="Microsoft.Identity.Client" Version="4.79.2"/>
-		<PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.0.1"/>
 		<PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.0.1"/>
 		<PackageVersion Include="Moq" Version="4.20.72"/>
 		<PackageVersion Include="MongoDB.Driver" Version="3.9.0"/>

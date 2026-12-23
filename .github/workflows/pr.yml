@@ -94,6 +94,7 @@ jobs:
         with:
           dotnet-version: |
             10.x
+            11.0.x
       - run: dotnet tool restore
       # Only this step gets the token, so the PR's MSBuild evaluation never sees it.
       - name: Find the commit to compare with
@@ -127,6 +128,7 @@ jobs:
         with:
           dotnet-version: |
             10.x
+            11.0.x
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -204,6 +206,7 @@ jobs:
           dotnet-version: |
             9.0.x
             10.0.x
+            11.0.x
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
@@ -313,7 +316,9 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Publish TLS smoke test app
         run: dotnet publish core/test/TlsSmoke/TlsSmoke.csproj -c Release -o artifacts/tls-smoke
@@ -482,6 +487,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       - name: Check fail-closed evidence contracts
         run: |
           python -m unittest discover -s scripts/integration-program -p test_admission_proof.py
@@ -526,6 +532,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       - name: Check evidence policy
         run: |
           PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s scripts/integration-program -p test_execution_cycle_proof.py
@@ -626,6 +633,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       - name: Verify evidence policy
         run: |
           PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s scripts/integration-program -p test_mongo_atomic_proof.py
@@ -799,7 +807,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
@@ -853,6 +863,7 @@ jobs:
           dotnet-version: |
             9.0.x
             10.0.x
+            11.0.x
       - name: Test selection policy
         run: |
           PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s scripts/integration-program -p 'test_current_import_impact.py'
@@ -1031,7 +1042,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - name: Execute the pinned dependency closure
         run: |
           python scripts/integration-program/source_bindings.py \
@@ -1114,6 +1127,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       - name: Install isolated SourceLink 3.1.1 tool
         run: |
           tool_root="${RUNNER_TEMP}/sourcelink"
@@ -1242,6 +1256,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       - name: Prepare a disposable history-mapped Slack source tree
         env:
           REHEARSAL: ${{ runner.temp }}/elsa-slack-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1444,6 +1459,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       - name: Read the reviewed Elsa package baseline
         id: dependency
         run: |
@@ -1881,7 +1897,9 @@ jobs:
           node-version: '22'
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - name: Install pinned pnpm and frozen dependencies
         working-directory: studio/react
         run: |
@@ -2196,6 +2214,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       - name: Verify released packages can resume persisted workflows
         env:
           CELL: ${{ matrix.baseline }}/${{ matrix.framework }}
