@@ -33,7 +33,7 @@ public sealed class PostgreSqlAdmissionDefinitionBootstrapStore(
         DemandProvider(db);
         // Session locks need one physical connection, including when the normal store is pooled/multiplexed.
         // https://www.npgsql.org/doc/api/Npgsql.NpgsqlConnectionStringBuilder.html#Npgsql_NpgsqlConnectionStringBuilder_Pooling
-        var connectionSettings = new NpgsqlConnectionStringBuilder(db.Database.GetConnectionString()) { Pooling = false, Multiplexing = false };
+        var connectionSettings = new NpgsqlConnectionStringBuilder(db.Database.GetConnectionString()) { Pooling = false };
         var connection = new NpgsqlConnection(connectionSettings.ConnectionString);
         var keys = new[]
         {
