@@ -43,6 +43,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from release_trains import candidate_version_pattern
+
 TOKEN_NAMES = ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_READ_TOKEN")
 SEAL_NAME = "preupload-manifest.json"
 PACKAGE_FILE = re.compile(r"(?P<id>.+)\.(?P<version>[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)\.(?P<kind>nupkg|snupkg)")
@@ -67,6 +69,7 @@ PRODUCER_WORKFLOWS = {
 PIN_FIELDS = ("run_id", "artifact_id", "source_sha", "archive_sha256", "manifest_sha256",
               "feedz_count", "nuget_count", "exclude_ids", "ancestry_branch")
 VERSION_KEY = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+CANDIDATE_VERSION_KEY = candidate_version_pattern()
 # Release tags carry no "v" prefix: 3.8.4, 3.8.0-rc2, 3.8.0-preview1.
 RELEASE_TAG = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?")
 HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -228,18 +231,23 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
                predates_index_attestation=entry.get("predates_index_attestation") is True)
 
 
+def is_version_key(version: object) -> bool:
+    """Accept legacy stable pins and previews explicitly enabled by the release-train policy."""
+    return isinstance(version, str) and bool(VERSION_KEY.fullmatch(version) or CANDIDATE_VERSION_KEY.fullmatch(version))
+
+
 def load_pin_document(pin_file: Path = PIN_FILE) -> dict:
     try:
         document = json.loads(pin_file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise SystemExit(f"Pin file {pin_file} is unreadable: {error}") from None
-    require(isinstance(document, dict) and all(isinstance(key, str) and VERSION_KEY.fullmatch(key) for key in document),
+    require(isinstance(document, dict) and all(is_version_key(key) for key in document),
             "Pin file must be an object keyed only by version.")
     return document
 
 
 def load_pin(version: str, pin_file: Path = PIN_FILE) -> Pin:
-    require(isinstance(version, str) and VERSION_KEY.fullmatch(version), f"{version!r} is not a version such as 3.10.1.")
+    require(is_version_key(version), f"{version!r} is not a version such as 3.10.1.")
     document = load_pin_document(pin_file)
     require(version in document, f"No candidate pin for version {version}; add a reviewed entry to {pin_file.name}.")
     return validate_pin_entry(version, document[version])
