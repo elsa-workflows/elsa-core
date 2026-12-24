@@ -24,6 +24,7 @@ public sealed class ListUserTasksRequest
     public string? WorkflowInstanceId { get; set; }
     public string? Reference { get; set; }
     public string? TaskType { get; set; }
+    /// <summary>Case-insensitive substring over title, summary, reference, tags, and task type.</summary>
     public string? Search { get; set; }
     public bool IncludeTotalCount { get; set; }
 }
