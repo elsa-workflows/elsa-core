@@ -38,6 +38,7 @@
     <PackageVersion Include="MudBlazor.Translations" Version="2.7.0" />
     <PackageVersion Include="Radzen.Blazor" Version="9.0.5" />
     <PackageVersion Include="ShortGuid" Version="2.0.1" />
+    <PackageVersion Include="System.Text.Json" Version="10.0.16" />
     <PackageVersion Include="ThrottleDebounce" Version="2.0.1" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="2.8.2" PrivateAssets="All" />
