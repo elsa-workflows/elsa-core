@@ -29,6 +29,7 @@ const type = (value: string) => act(() => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
   input().dispatchEvent(new Event("input", { bubbles: true }));
 });
+const render = (open: boolean) => act(() => root.render(<QueryClientProvider client={queryClient}><CreateWorkflowDialog open={open} onOpenChange={() => {}} /></QueryClientProvider>));
 const settle = async () => {
   await act(() => vi.advanceTimersByTimeAsync(500)); // the typing pause
   await act(() => vi.advanceTimersByTimeAsync(10)); // the response
@@ -39,7 +40,7 @@ beforeEach(async () => {
   queryClient = new QueryClient();
   isNameUnique.mockImplementation(async (name: string) => ({ isUnique: name !== "QA hello" }));
   save.mockResolvedValue({ workflowDefinition: { definitionId: "created" } });
-  await act(() => root.render(<QueryClientProvider client={queryClient}><CreateWorkflowDialog open onOpenChange={() => {}} /></QueryClientProvider>));
+  await render(true);
 });
 afterEach(async () => {
   await act(() => root.render(null));
@@ -102,4 +103,30 @@ it("does not warn or block creation when the check fails", async () => {
   expect(isNameUnique).toHaveBeenCalledOnce();
   expect(container.querySelector('[role="status"]')).toBeNull();
   expect(createButton().disabled).toBe(false);
+});
+
+it("does not repeat an earlier warning when a later check of the same name fails", async () => {
+  await type("QA hello");
+  await settle();
+  expect(container.textContent).toContain(warning);
+
+  await render(false);
+  isNameUnique.mockRejectedValue(new Error("Unavailable"));
+  await render(true);
+  await settle();
+  expect(isNameUnique).toHaveBeenCalledTimes(2);
+  expect(container.textContent).not.toContain(warning);
+});
+
+it("does not warn when the check answers while the workflow is being saved", async () => {
+  let answer!: (result: { isUnique: boolean }) => void;
+  isNameUnique.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  save.mockReturnValue(new Promise(() => {}));
+  await type("Order notice");
+  await settle();
+  await act(async () => createButton().click());
+  await act(async () => answer({ isUnique: false }));
+  await settle();
+  expect(save).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain(warning);
 });

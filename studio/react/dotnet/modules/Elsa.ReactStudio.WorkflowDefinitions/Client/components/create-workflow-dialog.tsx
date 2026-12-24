@@ -37,7 +37,8 @@ export function CreateWorkflowDialog({ open, onOpenChange }: { open: boolean; on
   }, [trimmedName]);
   const nameCheck = useIsWorkflowNameUnique(open ? checkedName : "");
   // Advisory only: a pending or failed check must not get in the way of creating a workflow.
-  const nameInUse = checkedName === trimmedName && nameCheck.data?.isUnique === false;
+  // While saving, the check may already see the workflow being created.
+  const nameInUse = !save.isPending && checkedName === trimmedName && nameCheck.isSuccess && !nameCheck.data.isUnique;
 
   const submit = async () => {
     try {
