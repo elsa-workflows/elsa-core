@@ -82,4 +82,4 @@ class GateTests(unittest.TestCase):
         jobs = re.findall(r"^  ([A-Za-z0-9_-]+):$", text.split("\njobs:\n", 1)[1], re.MULTILINE)
         gate = text.split("\n  result:\n", 1)[1]
         needs = re.findall(r"^      - ([A-Za-z0-9_-]+)$", gate.split("\n    needs:\n", 1)[1].split("\n    runs-on:", 1)[0], re.MULTILINE)
-        self.assertEqual(sorted(job for job in jobs if job != "result"), sorted(needs))
+        self.assertEqual(sorted(job for job in jobs if job not in ("result", "nightly-alert")), sorted(needs))

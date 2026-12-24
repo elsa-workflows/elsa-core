@@ -379,7 +379,7 @@ def validate_receipt(data: dict, manifest: dict, expected_head: str, frameworks:
     run_id = data["runIdentity"]
     require(run_id["repository"] == "elsa-workflows/elsa-core" and type(run_id["runId"]) is int
             and run_id["runId"] > 0 and type(run_id["attempt"]) is int and run_id["attempt"] > 0
-            and run_id["event"] in ("pull_request", "workflow_dispatch"), "receipt_run_identity")
+            and run_id["event"] in ("pull_request", "workflow_dispatch", "schedule"), "receipt_run_identity")
     for name in ("inputSha256", "compiledAssemblySha256"):
         require(type(data[name]) is dict and all(valid_path(p) and matches(HEX, value)
                 for p, value in data[name].items()), "invalid_hash_inventory")
