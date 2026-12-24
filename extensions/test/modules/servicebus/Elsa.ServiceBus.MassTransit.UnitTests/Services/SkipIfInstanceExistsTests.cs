@@ -200,7 +200,7 @@ public class SkipIfInstanceExistsTests
     {
         var formatter = new Mock<IEndpointChannelFormatter>();
         formatter.Setup(x => x.FormatEndpointName(It.IsAny<string?>())).Returns("dispatch");
-        return new(_bus.Object, formatter.Object, _definitionService.Object, _instanceManager.Object, Mock.Of<IStimulusHasher>(), Mock.Of<ITriggerStore>(), Mock.Of<IBookmarkStore>(), NullLogger<MassTransitWorkflowDispatcher>.Instance);
+        return new(_bus.Object, formatter.Object, _definitionService.Object, _instanceManager.Object, Mock.Of<IStimulusHasher>(), Mock.Of<ITriggerStore>(), Mock.Of<IBookmarkStore>(), new FakeNotificationSender(), NullLogger<MassTransitWorkflowDispatcher>.Instance);
     }
 
     private DispatchWorkflowRequestConsumer CreateConsumer() => new(_definitionService.Object, _runtime.Object, NullLogger<DispatchWorkflowRequestConsumer>.Instance);
