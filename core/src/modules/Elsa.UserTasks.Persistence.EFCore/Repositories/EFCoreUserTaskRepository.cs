@@ -279,6 +279,9 @@ public sealed class EFCoreUserTaskRepository(Store<UserTasksElsaDbContext, UserT
         var subjectType = subject.Type.ToString();
         var groupKeys = scope.Groups.Select(GetParticipantKey).Distinct(StringComparer.Ordinal).ToArray();
         var tenantId = query.TenantId;
+        // CompletedBy lives only in CompletionActorJson. Match the serializer's quoted fragment
+        // (tenant, provider, type, and id) so "alice" does not match "alice-extra" or a display name.
+        var completionActorToken = CompletionActorMatchFragment(subject);
 
         if (scope.ExcludeBlocking)
             records = records.Where(task => task.HealthSeverity != UserTaskHealthSeverity.Blocking);
@@ -329,11 +332,15 @@ public sealed class EFCoreUserTaskRepository(Store<UserTasksElsaDbContext, UserT
                             candidate.TenantId == tenantId && candidate.TaskId == task.Id &&
                             candidate.ParticipantType == UserTaskParticipantType.Group && groupKeys.Contains(candidate.ParticipantKey))))),
 
+            // Same rule as InMemory/VNext: a terminal task is history when the subject completed it
+            // or appears as an event actor. The completer match is a Contains on the existing JSON
+            // column, so no migration is required.
             UserTaskQueryScopeKind.History => records.Where(task =>
                 (task.Status == UserTaskStatus.Completed || task.Status == UserTaskStatus.TimedOut || task.Status == UserTaskStatus.Cancelled)
-                && dbContext.UserTaskEvents.Any(@event =>
-                    @event.TenantId == tenantId && @event.TaskId == task.Id &&
-                    @event.ActorProvider == subject.Provider && @event.ActorType == subjectType && @event.ActorId == subject.Id)),
+                && ((task.CompletionActorJson != null && task.CompletionActorJson.Contains(completionActorToken))
+                    || dbContext.UserTaskEvents.Any(@event =>
+                        @event.TenantId == tenantId && @event.TaskId == task.Id &&
+                        @event.ActorProvider == subject.Provider && @event.ActorType == subjectType && @event.ActorId == subject.Id))),
 
             _ => records.Where(_ => false)
         };
@@ -810,6 +817,22 @@ public sealed class EFCoreUserTaskRepository(Store<UserTasksElsaDbContext, UserT
             throw new KeyNotFoundException($"User task '{taskId}' was not found.");
         if (existing.Revision != expectedRevision)
             throw new UserTaskRevisionConflictException(taskId, expectedRevision);
+    }
+
+    /// <summary>
+    /// The stored completer is <see cref="UserTaskRecord.CompletionActorJson"/>, written by
+    /// <see cref="Serialize{T}"/>. The fragment is that document's tenant, provider, type, and id
+    /// in serializer order, with each value quoted the same way. The closing quote on the id stops
+    /// a shorter identifier from matching a longer one, and naming the <c>id</c> property stops a
+    /// display name that happens to equal the subject from matching.
+    /// </summary>
+    private static string CompletionActorMatchFragment(ParticipantReference subject)
+    {
+        var tenantId = JsonSerializer.Serialize(subject.TenantId, JsonOptions);
+        var provider = JsonSerializer.Serialize(subject.Provider, JsonOptions);
+        var type = JsonSerializer.Serialize(subject.Type, JsonOptions);
+        var id = JsonSerializer.Serialize(subject.Id, JsonOptions);
+        return $"\"tenantId\":{tenantId},\"provider\":{provider},\"type\":{type},\"id\":{id}";
     }
 
     private static string Serialize<T>(T value) => JsonSerializer.Serialize(value, JsonOptions);
