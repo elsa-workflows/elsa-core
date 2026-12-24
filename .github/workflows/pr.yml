@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # 03:17 UTC daily, on main: the suites marked `nightly` in scripts/ci/pr-paths.json.
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       suite:
@@ -20,6 +23,7 @@ on:
           - dapper-providers
           - mongo-atomic-proof
           - integration-tools
+          - import-rehearsal
           - current-import-impact
           - package-impact-closure
           - consolidated-package-proof
@@ -699,20 +703,31 @@ jobs:
               print(f'{framework}: built with MVC.Testing {versions[0]}', flush=True)
           PY
 
-  import-rehearsal-tests:
+  dependabot-coverage:
+    name: Dependabot covers every project
     needs: changes
     if: ${{ fromJSON(needs.changes.outputs.suites)['integration-tools'] }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify Dependabot project discovery coverage
+        # Ubuntu's Ruby includes Minitest as a bundled gem; retain a pinned fallback.
+        run: |
+          ruby -e 'require "minitest"' || gem install --user-install --no-document minitest --version 5.16.3
+          ruby scripts/integration-program/test_dependabot_discovery.rb
+
+  import-rehearsal-tests:
+    needs: changes
+    if: ${{ fromJSON(needs.changes.outputs.suites)['import-rehearsal'] }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # The bridge verifies an older pinned Core commit with git cat-file and git diff.
           fetch-depth: 0
-      - name: Verify Dependabot project discovery coverage
-        # Ubuntu's Ruby includes Minitest as a bundled gem; retain a pinned fallback.
-        run: |
-          ruby -e 'require "minitest"' || gem install --user-install --no-document minitest --version 5.16.3
-          ruby scripts/integration-program/test_dependabot_discovery.rb
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -2229,6 +2244,7 @@ jobs:
       - store-tests
       - mongo-atomic-proof
       - retained-testing-helper
+      - dependabot-coverage
       - import-rehearsal-tests
       - fresh-checkout-restore
       - select-tests
@@ -2261,3 +2277,26 @@ jobs:
       - name: Fail when a job failed or was cancelled
         if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
+
+  # Nobody watches a scheduled run, so a failed one files an issue, or comments on the one still open.
+  nightly-alert:
+    name: Report a failed nightly run
+    needs: result
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Nightly proofs fail on main
+          BODY: "Commit ${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          issue=$(gh issue list --state open --limit 1000 --json number,title --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --body "$BODY"
+          fi
