@@ -9,6 +9,8 @@ export const definitionKeys = {
   list: (scope: string, args: ListWorkflowDefinitionsArgs) => [scope, "workflow-definitions", "list", args] as const,
   one: (scope: string, definitionId: string, versionOptions: string) => [scope, "workflow-definitions", "one", definitionId, versionOptions] as const,
   versions: (scope: string, definitionId: string) => [scope, "workflow-definitions", "versions", definitionId] as const,
+  // Outside `all`: saving a new definition must not re-check, and then warn about, its own name.
+  nameUnique: (scope: string, name: string) => [scope, "workflow-definition-name-unique", name] as const,
 };
 
 export function useWorkflowDefinitions(args: ListWorkflowDefinitionsArgs, options: { enabled?: boolean } = {}) {
@@ -41,6 +43,19 @@ export function useWorkflowDefinitionVersions(definitionId: string | undefined) 
     queryFn: ({ signal }) => client.workflowDefinitions.versions(definitionId!, signal),
     enabled: !!definitionId,
     select: (items) => [...items].sort((a, b) => b.version - a.version),
+  });
+}
+
+/** Asks the server whether a definition name is still free. An empty name is not checked. */
+export function useIsWorkflowNameUnique(name: string) {
+  const client = useElsaClient();
+  const scope = useQueryScope();
+  return useQuery({
+    queryKey: definitionKeys.nameUnique(scope, name),
+    queryFn: () => client.workflowDefinitions.isNameUnique(name),
+    enabled: !!name,
+    retry: false,
+    staleTime: 0,
   });
 }
 
