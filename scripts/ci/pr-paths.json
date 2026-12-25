@@ -105,50 +105,27 @@
   },
   "admission-proof": {
     "paths": [
-      "core/src/modules/Elsa.Workflows.Core/**",
-      "core/src/modules/Elsa.Workflows.Runtime/**",
-      "core/src/modules/Elsa.Workflows.Admission*/**",
-      "core/src/modules/Elsa.Persistence.EFCore/Modules/Management/**",
-      "core/src/modules/Elsa.Alterations/**",
-      "core/src/modules/Elsa.Connections*/**",
-      "core/test/unit/Elsa.Workflows.Core.UnitTests/**",
-      "core/test/integration/Elsa.Workflows.IntegrationTests/**",
-      "core/test/integration/Elsa.Connections.Credentials.Persistence.PostgreSql.IntegrationTests/**",
-      "core/test/workers/Elsa.Workflows.Admission.WorkerProcess/**",
       "scripts/integration-program/run_admission_proof.py",
       "scripts/integration-program/test_admission_proof.py",
       "scripts/integration-program/admission-proof-cases.json",
       "scripts/integration-program/run_execution_cycle_proof.py",
       "scripts/integration-program/run_current_import_affected_tests.py",
       "scripts/integration-program/package_closure.py",
-      "Directory.*",
-      "core/src/Directory.*",
-      "core/test/Directory.*",
-      "global.json",
-      "NuGet.Config",
       "scripts/integration-program/source_frameworks.py",
       "scripts/integration-program/test_source_frameworks.py"
     ],
-    "manual": true
+    "manual": true,
+    "nightly": true
   },
   "execution-cycle-proof": {
     "paths": [
-      "core/src/modules/Elsa.Workflows.Core/**",
-      "core/src/modules/Elsa.Workflows.Runtime/**",
-      "core/src/modules/Elsa.Alterations/**",
-      "extensions/src/runtimes/Elsa.Workflows.Runtime.ProtoActor/**",
-      "extensions/src/actors/**",
-      "core/test/unit/Elsa.Workflows.Core.UnitTests/**",
-      "core/test/unit/Elsa.Workflows.Runtime.UnitTests/**",
-      "core/test/integration/Elsa.Workflows.IntegrationTests/**",
-      "core/test/integration/Elsa.Alterations.IntegrationTests/**",
-      "extensions/test/modules/runtimes/Elsa.Workflows.Runtime.ProtoActor.UnitTests/**",
       "scripts/integration-program/run_execution_cycle_proof.py",
       "scripts/integration-program/test_execution_cycle_proof.py",
       "scripts/integration-program/source_frameworks.py",
       "scripts/integration-program/test_source_frameworks.py"
     ],
-    "manual": true
+    "manual": true,
+    "nightly": true
   },
   "dapper-providers": {
     "paths": [
@@ -204,6 +181,15 @@
       "docs/integration-program/hierarchy.json"
     ],
     "manual": true
+  },
+  "import-rehearsal": {
+    "paths": [
+      "scripts/integration-program/**",
+      "docs/integration-program/verify-hierarchy.py",
+      "docs/integration-program/hierarchy.json"
+    ],
+    "manual": true,
+    "nightly": true
   },
   "current-import-impact": {
     "paths": [
@@ -277,56 +263,23 @@
       "scripts/integration-program/VerifyPackageSymbolPair/**",
       "scripts/integration-program/build_studio_clientlibs.sh",
       "scripts/integration-program/consolidated-build/studio-clientlib-lockfiles/**",
-      "studio/react/vendor/picomatch-build/**",
-      "build/**",
-      "core/src/**/*.csproj",
-      "extensions/src/**/*.csproj",
-      "studio/src/**/*.csproj",
-      "core/src/**/Directory.Build.*",
-      "extensions/src/**/Directory.Build.*",
-      "studio/src/**/Directory.Build.*",
-      "core/src/**/Directory.Packages.props",
-      "extensions/src/**/Directory.Packages.props",
-      "studio/src/**/Directory.Packages.props",
-      "Elsa.sln",
-      "Directory.Build.*",
-      "Directory.Packages.props",
-      "NuGet.Config",
-      "global.json",
-      "icon.png",
       "scripts/integration-program/source_frameworks.py",
       "scripts/integration-program/test_source_frameworks.py"
     ],
-    "manual": true
+    "manual": true,
+    "nightly": true
   },
   "studio-package-provenance": {
     "paths": [
-      "studio/src/Directory.Build.props",
-      "studio/src/Directory.Build.targets",
-      "studio/src/Directory.Packages.props",
-      "core/src/clients/Elsa.Api.Client/**",
-      "studio/src/framework/Elsa.Studio.Core/**",
       "scripts/integration-program/verify_studio_package_provenance.py",
-      "Directory.Build.props",
-      "Directory.Packages.props",
-      "NuGet.Config",
-      "icon.png",
       "scripts/integration-program/source_frameworks.py",
       "scripts/integration-program/test_source_frameworks.py"
     ],
-    "manual": true
+    "manual": true,
+    "nightly": true
   },
   "slack-package-proof": {
     "paths": [
-      "extensions/src/communication/Elsa.Slack/**",
-      "extensions/src/Directory.Build.*",
-      "extensions/src/Directory.Packages.props",
-      "core/src/modules/**",
-      "core/src/common/**",
-      "core/src/Fody.props",
-      "core/src/Directory.Build.*",
-      "Directory.Build.*",
-      "Directory.Packages.props",
       "docs/integration-program/release-units.json",
       "scripts/integration-program/prove_slack_artifact_consumer.py",
       "scripts/integration-program/verify_slack_source_link.py",
@@ -340,7 +293,8 @@
       "scripts/integration-program/source_frameworks.py",
       "scripts/integration-program/test_source_frameworks.py"
     ],
-    "manual": true
+    "manual": true,
+    "nightly": true
   },
   "product-release-plan": {
     "paths": [
