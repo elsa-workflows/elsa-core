@@ -198,7 +198,8 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
                 scopeFactory: _scopeFactory,
                 logger: subscriberLogger,
                 maxReconnectAttempts: _options.MaxReconnectAttempts,
-                reconnectBaseDelay: _options.ReconnectBaseDelay);
+                reconnectBaseDelay: _options.ReconnectBaseDelay,
+                reconnectAsync: ct => _mqttClientFactory.CreateClientAsync(connectionName, ct));
 
             _subscribers[connectionName] = subscriber;
 
