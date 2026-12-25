@@ -289,16 +289,19 @@ export function createDesignerStore(initialRoot: Activity, readOnly = false): De
         get().removeActivities(get().selectedIds.filter((id) => !selectionId.isState(id) && !selectionId.isTransition(id)));
       },
       paste: (offset = { x: 40, y: 40 }) => {
-        const { clipboard, root } = get();
+        const { clipboard, root, path } = get();
         const container = get().container();
         if (clipboard.length === 0 || !(isFlowchart(container) || isSequence(container))) return;
         const idMap = new Map<string, string>();
+        let pasteRoot = root;
         const clones = clipboard.map((a) => {
-          const clone = cloneActivity(a, container.nodeId, root, (a.name ?? a.type).replace(/\d+$/, ""));
+          const clone = cloneActivity(a, container.nodeId, pasteRoot, (a.name ?? a.type).replace(/\d+$/, ""));
           const pos = a.metadata?.designer?.position ?? { x: 0, y: 0 };
           clone.metadata = { ...clone.metadata, designer: { ...clone.metadata?.designer, position: { x: pos.x + offset.x, y: pos.y + offset.y } } };
           clone.customProperties = { ...clone.customProperties, canStartWorkflow: false };
           idMap.set(a.id, clone.id);
+          // Include earlier clones and their descendants when allocating subsequent names.
+          pasteRoot = updateContainer(pasteRoot, path, (c) => ({ ...c, activities: [...(c as Flowchart | Sequence).activities, clone] }));
           return clone;
         });
         editList(
