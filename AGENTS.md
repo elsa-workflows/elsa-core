@@ -6,6 +6,8 @@ Guidance for AI coding agents working in this repository.
 
 The org-wide protocol for AI agents (claims, branches, PRs, review and merge rules, handoff, stop conditions, identities, `vw-` mentions, conduct) lives at **https://github.com/elsa-workflows/.github/blob/main/AGENTS.md**. Read it first. This file keeps only notes specific to this repository; where they are stricter or name an owner exception, they apply here.
 
+Core follows the [Issue Bus Lite v1.0 protocol](https://github.com/elsa-workflows/.github/blob/752ead321b68e36263fd1510899a479cb23e8801/coordination/PROTOCOL.md) and its [local review rules](.github/reviewers.md). Use the [Elsa 3 crew registry](https://github.com/elsa-workflows/elsa-core/issues/9438) to locate the records for scoped roles. Before acting, verify the authenticated principal and worker binding, the linked owner approval, and the effective scope and end condition. Apply the registered independent exact-head review and Core merge-actor rules documented in [#9423](https://github.com/elsa-workflows/elsa-core/pull/9423). New worker lanes require a separate approved Core mapping and verified binding before use.
+
 ## Project Overview
 
 - Elsa Core is a .NET solution centered on `Elsa.sln`.
