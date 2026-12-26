@@ -33,7 +33,7 @@ public class SyntheticPropertiesWriter(IExpressionDescriptorRegistry expressionD
 
             writer.WritePropertyName(propertyName);
 
-            var input = (Input?)inputValue;
+            var input = GetSyntheticInput(value, inputDescriptor, inputValue);
 
             if (input == null)
             {
@@ -78,7 +78,7 @@ public class SyntheticPropertiesWriter(IExpressionDescriptorRegistry expressionD
                 continue;
 
             writer.WritePropertyName(propertyName);
-            var output = (Output?)outputValue;
+            var output = GetSyntheticOutput(value, outputDescriptor, outputValue);
 
             if (output == null)
             {
@@ -115,4 +115,18 @@ public class SyntheticPropertiesWriter(IExpressionDescriptorRegistry expressionD
             writer.WriteEndObject();
         }
     }
+
+    private static Input? GetSyntheticInput(IActivity activity, InputDescriptor inputDescriptor, object? value) => value switch
+    {
+        null => null,
+        Input input => input,
+        _ => throw new InvalidOperationException($"Synthetic input '{inputDescriptor.Name}' of activity '{activity.Type}' holds a value of type '{value.GetType()}'. Expected an '{nameof(Input)}'.")
+    };
+
+    private static Output? GetSyntheticOutput(IActivity activity, OutputDescriptor outputDescriptor, object? value) => value switch
+    {
+        null => null,
+        Output output => output,
+        _ => throw new InvalidOperationException($"Synthetic output '{outputDescriptor.Name}' of activity '{activity.Type}' holds a value of type '{value.GetType()}'. Expected an '{nameof(Output)}'.")
+    };
 }

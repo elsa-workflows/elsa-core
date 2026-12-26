@@ -76,17 +76,68 @@ public sealed class SyntheticPropertiesWriterTests
         Assert.Equal("compact", configuration.Settings.Value.GetProperty("format").GetString());
     }
 
+    [Fact]
+    public void When_SyntheticInputHoldsOutput_Then_ThrowsDescriptiveException()
+    {
+        // Arrange
+        var activity = new TestActivity { Type = "Test.Activity" };
+        activity.SyntheticProperties["Data"] = new Output<string>(new Variable("result"));
+        var descriptor = new ActivityDescriptor
+        {
+            Inputs =
+            {
+                new InputDescriptor { Name = "Data", Type = typeof(object), IsSynthetic = true }
+            }
+        };
+
+        // Act
+        var exception = Assert.Throws<InvalidOperationException>(() => Write(activity, descriptor));
+
+        // Assert
+        Assert.Contains("Synthetic input 'Data'", exception.Message);
+        Assert.Contains("Test.Activity", exception.Message);
+        Assert.Contains("Output", exception.Message);
+        Assert.Contains("Expected an 'Input'", exception.Message);
+    }
+
+    [Fact]
+    public void When_SyntheticOutputHoldsInput_Then_ThrowsDescriptiveException()
+    {
+        // Arrange
+        var activity = new TestActivity { Type = "Test.Activity" };
+        activity.SyntheticProperties["Result"] = new Input<string>("value");
+        var descriptor = new ActivityDescriptor
+        {
+            Outputs =
+            {
+                new OutputDescriptor { Name = "Result", Type = typeof(string), IsSynthetic = true }
+            }
+        };
+
+        // Act
+        var exception = Assert.Throws<InvalidOperationException>(() => Write(activity, descriptor));
+
+        // Assert
+        Assert.Contains("Synthetic output 'Result'", exception.Message);
+        Assert.Contains("Input", exception.Message);
+        Assert.Contains("Expected an 'Output'", exception.Message);
+    }
+
     private static JsonDocument WriteSyntheticOutput(Output<string> output)
     {
         var activity = new TestActivity();
         activity.SyntheticProperties["Result"] = output;
+        return Write(activity, CreateActivityDescriptor());
+    }
 
+    private static JsonDocument Write(IActivity activity, ActivityDescriptor descriptor)
+    {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
             var sut = new SyntheticPropertiesWriter(Substitute.For<IExpressionDescriptorRegistry>());
-            sut.WriteSyntheticProperties(writer, activity, CreateActivityDescriptor(), CreateOptions());
+            sut.WriteSyntheticProperties(writer, activity, descriptor, CreateOptions());
             writer.WriteEndObject();
         }
 
