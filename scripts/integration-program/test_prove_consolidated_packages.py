@@ -1,6 +1,9 @@
 import hashlib
+import http.client
+import io
 import json
 import base64
+import contextlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,6 +11,7 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
+from urllib.error import HTTPError, URLError
 
 import prove_consolidated_packages as proof
 import source_frameworks
@@ -1004,6 +1008,90 @@ class PackageProofTests(unittest.TestCase):
         })
         with self.assertRaisesRegex(ValueError, "Package proof requires scripts/ci/pr-paths.json in the tooling checkout"):
             proof.source_input_hashes(root, tooling=self.directory / "missing-tooling")
+
+
+URL = "https://raw.githubusercontent.com/elsa-workflows/elsa-core/" + COMMIT + "/src/Example.cs"
+
+
+def http_error(code, headers=None):
+    return HTTPError(URL, code, "error", headers or {}, None)
+
+
+class RemoteSourceRetryTests(unittest.TestCase):
+    def fetch(self, responses, reject_redirects=False):
+        """Run read_remote_source against a scripted sequence of responses/errors; return (data or error, calls, sleeps)."""
+        sleeps = []
+        with patch.object(proof.urllib.request, "urlopen", side_effect=responses) as opener, \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                result = proof.read_remote_source(opener, URL, 100, reject_redirects, sleep=sleeps.append)
+            except (HTTPError, URLError, OSError, http.client.HTTPException, ValueError) as error:
+                result = error
+        return result, opener.call_count, sleeps
+
+    def test_transient_http_errors_are_retried_with_exponential_backoff(self):
+        for code in (429, 502, 503, 504):
+            with self.subTest(code=code):
+                result, calls, sleeps = self.fetch([http_error(code), io.BytesIO(b"source")])
+                self.assertEqual(b"source", result)
+                self.assertEqual(2, calls)
+                self.assertEqual([1.0], sleeps)
+
+    def test_transient_network_errors_are_retried(self):
+        for error in (URLError("connection reset"), TimeoutError("timed out"),
+                      ConnectionResetError("reset"), http.client.IncompleteRead(b"")):
+            with self.subTest(error=type(error).__name__):
+                result, calls, sleeps = self.fetch([error, io.BytesIO(b"source")])
+                self.assertEqual(b"source", result)
+                self.assertEqual(2, calls)
+                self.assertEqual([1.0], sleeps)
+
+    def test_non_transient_http_errors_fail_immediately(self):
+        for code in (400, 401, 403, 404):
+            with self.subTest(code=code):
+                result, calls, sleeps = self.fetch([http_error(code), io.BytesIO(b"source")])
+                self.assertIsInstance(result, HTTPError)
+                self.assertEqual(code, result.code)
+                self.assertEqual(1, calls)
+                self.assertEqual([], sleeps)
+
+    def test_persistent_503_fails_after_four_attempts_with_the_original_error(self):
+        result, calls, sleeps = self.fetch(http_error(503, {"X": "Backend.max_conn reached"}))
+        self.assertIsInstance(result, HTTPError)
+        self.assertEqual(503, result.code)
+        self.assertEqual(4, calls)
+        self.assertEqual([1.0, 2.0, 4.0], sleeps)
+
+    def test_persistent_network_error_fails_after_four_attempts(self):
+        result, calls, sleeps = self.fetch(URLError("unreachable"))
+        self.assertIsInstance(result, URLError)
+        self.assertEqual(4, calls)
+        self.assertEqual([1.0, 2.0, 4.0], sleeps)
+
+    def test_numeric_retry_after_is_honored_and_capped(self):
+        for header, expected in (("7", 7.0), ("1000", 30.0), ("soon", 1.0), (None, 1.0)):
+            with self.subTest(retry_after=header):
+                headers = {} if header is None else {"Retry-After": header}
+                result, calls, sleeps = self.fetch([http_error(429, headers), io.BytesIO(b"source")])
+                self.assertEqual(b"source", result)
+                self.assertEqual([expected], sleeps)
+
+    def test_redirect_rejection_is_not_retried(self):
+        response = io.BytesIO(b"source")
+        response.geturl = lambda: "https://foreign.invalid/source"
+        result, calls, sleeps = self.fetch([response], reject_redirects=True)
+        self.assertIsInstance(result, ValueError)
+        self.assertEqual("Remote source redirected", str(result))
+        self.assertEqual(1, calls)
+        self.assertEqual([], sleeps)
+
+    def test_strict_fetch_reads_at_most_one_byte_past_the_blob(self):
+        response = io.BytesIO(b"x" * 500)
+        response.geturl = lambda: URL
+        with patch.object(response, "read", wraps=response.read) as read:
+            data = proof.read_remote_source(lambda *_args, **_kwargs: response, URL, 100, True, sleep=lambda _: None)
+        self.assertEqual(101, len(data))
+        read.assert_called_once_with(101)
 
 
 if __name__ == "__main__":
