@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <Description>Distributes agent definition changes to every node over MassTransit, so each node refreshes its agent activities.</Description>
+        <PackageTags>elsa extension module agents masstransit</PackageTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="../../servicebus/Elsa.ServiceBus.MassTransit/Elsa.ServiceBus.MassTransit.csproj" />
+        <ProjectReference Include="../Elsa.Agents.Activities/Elsa.Agents.Activities.csproj" />
+        <ProjectReference Include="../Elsa.Agents/Elsa.Agents.csproj" />
+    </ItemGroup>
+
+</Project>
