@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <Description>
@@ -11,6 +11,11 @@
         <PackageReference Include="Microsoft.Data.SqlClient" />
         <PackageReference Include="System.Security.Cryptography.Pkcs" />
     </ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<!-- Override the vulnerable transitive version required by Microsoft.Data.SqlClient 8.0.0. -->
+		<PackageReference Include="Microsoft.Bcl.Cryptography"/>
+	</ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="..\Elsa.Persistence.VNext\Elsa.Persistence.VNext.csproj" />
