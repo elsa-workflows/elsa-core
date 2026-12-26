@@ -66,6 +66,7 @@
         "extensions/src/servicebus/",
         "extensions/src/caching/",
         "extensions/src/mqtt/",
+        "extensions/src/nats/",
         "extensions/src/scheduling/"
       ],
       "namePrefixes": [

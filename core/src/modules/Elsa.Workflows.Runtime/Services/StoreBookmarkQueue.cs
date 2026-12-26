@@ -18,7 +18,7 @@ public class StoreBookmarkQueue(
         var entity = new BookmarkQueueItem
         {
             Id = identityGenerator.GenerateId(),
-            TenantId = tenantAccessor?.TenantId,
+            TenantId = item.TenantId ?? tenantAccessor?.TenantId,
             WorkflowInstanceId = item.WorkflowInstanceId,
             BookmarkId = item.BookmarkId,
             CorrelationId = item.CorrelationId,
@@ -33,7 +33,7 @@ public class StoreBookmarkQueue(
         
         await store.AddAsync(entity, cancellationToken);
 
-        // Trigger the bookmark queue processor.
-        await bookmarkQueueSignaler.TriggerAsync(cancellationToken);
+        // Trigger the bookmark queue processor of the tenant that owns the item.
+        await bookmarkQueueSignaler.TriggerAsync(entity.TenantId, cancellationToken);
     }
 }
