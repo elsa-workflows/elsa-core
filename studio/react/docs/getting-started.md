@@ -11,6 +11,28 @@ This guide takes you from a clone to a signed-in studio connected to an Elsa ser
 | pnpm | 10 | The repository pins `pnpm@10.33.0` through `packageManager`. |
 | Elsa server | 3.x | Must expose the REST API and allow the studio's origin through CORS. |
 
+## Start an Elsa server
+
+If you do not have an Elsa 3 server yet, run the published server image in Development mode:
+
+```bash
+docker run --rm -p 127.0.0.1:5001:8080 \
+  -e ASPNETCORE_ENVIRONMENT=Development \
+  -e ASPNETCORE_HTTP_PORTS=8080 \
+  -e Http__BaseUrl=http://127.0.0.1:5001 \
+  elsaworkflows/elsa-server-v3:latest
+```
+
+This serves the API at `http://127.0.0.1:5001/elsa/api`, accepts the development login
+`admin` / `password`, and allows any origin through CORS. The loopback port binding, permissive
+CORS policy, and development credentials are only for trying the studio locally; do not use this
+recipe for a deployment. While the container runs, web pages loaded in your browser can send
+requests to it as well, so stop the container when you finish. Stopping the container deletes its
+SQLite data and every workflow created in it. Leave the container running while you use the studio.
+
+> The Elsa 4 Workbench image is a different server and does not expose the `/elsa/api`
+> routes this studio needs.
+
 ## Install and run
 
 ```bash
@@ -34,21 +56,23 @@ API route prefix, which is `/elsa/api` by default:
 ```jsonc
 {
   "servers": [
-    { "name": "Local", "url": "https://localhost:5001/elsa/api" }
+    { "name": "Local", "url": "http://127.0.0.1:5001/elsa/api" }
   ],
   "auth": { "provider": "elsa-identity" }
 }
 ```
 
-To work against several backends at once, see
+That URL matches the Docker server above; replace it with your own server's API URL if you run a
+different backend. To work against several backends at once, see
 [adding a server](configuration.md#adding-a-server) in the configuration guide.
 
 ### The server must allow your origin
 
 The studio runs in the browser and calls the Elsa API directly, so the API has to return CORS headers
-permitting `http://127.0.0.1:5173` for `pnpm dev`, or `http://127.0.0.1:5201` for the ASP.NET host. The reference host in `elsa-core` already allows any origin in
-development. If sign-in fails with no status code in the network tab, this is almost always the cause,
-and [Troubleshooting](troubleshooting.md#cors-requests-are-blocked) explains how to confirm it.
+permitting `http://127.0.0.1:5173` for `pnpm dev`, or `http://127.0.0.1:5201` for the ASP.NET host.
+The Docker recipe above and the reference host in `elsa-core` already allow any origin. If sign-in
+fails with no status code in the network tab, this is almost always the cause, and
+[Troubleshooting](troubleshooting.md#cors-requests-are-blocked) explains how to confirm it.
 
 ## Sign in
 
