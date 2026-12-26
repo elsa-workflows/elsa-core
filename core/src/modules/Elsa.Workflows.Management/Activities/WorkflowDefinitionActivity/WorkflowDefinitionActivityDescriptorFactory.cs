@@ -30,6 +30,9 @@ public class WorkflowDefinitionActivityDescriptorFactory
 
         ports.Insert(0, rootPort);
 
+        var inputs = DescribeInputs(definition).ToList();
+        var outputs = DescribeOutputs(definition, inputs);
+
         return new()
         {
             TenantId = tenantId,
@@ -42,8 +45,8 @@ public class WorkflowDefinitionActivityDescriptorFactory
             Category = definition.Options.ActivityCategory ?? "Workflows",
             Kind = ActivityKind.Action,
             IsBrowsable = definition.IsPublished,
-            Inputs = DescribeInputs(definition).ToList(),
-            Outputs = DescribeOutputs(definition).ToList(),
+            Inputs = inputs,
+            Outputs = outputs,
             Ports = ports,
             CustomProperties =
             {
@@ -101,13 +104,18 @@ public class WorkflowDefinitionActivityDescriptorFactory
             yield return input;
     }
 
-    private static IEnumerable<OutputDescriptor> DescribeOutputs(WorkflowDefinition definition)
+    private static List<OutputDescriptor> DescribeOutputs(WorkflowDefinition definition, ICollection<InputDescriptor> inputs)
     {
-        return definition.Outputs.Select(outputDefinition =>
+        // An output may share its name with an input, but not its synthetic property key or JSON property name.
+        var outputDefinitions = definition.Outputs.ToList();
+        var inputNames = inputs.Select(x => x.Name).ToList();
+        var outputNames = outputDefinitions.Select(x => x.Name).ToList();
+        var safeOutputNames = PropertyNameHelper.GetSafeOutputPropertyNames(typeof(WorkflowDefinitionActivity), inputNames, outputNames);
+
+        return outputDefinitions.Select((outputDefinition, index) =>
         {
             var nakedType = outputDefinition.Type;
-            var outputName = outputDefinition.Name;
-            var safeOutputName = PropertyNameHelper.GetSafePropertyName(typeof(WorkflowDefinitionActivity), outputName);
+            var safeOutputName = safeOutputNames[index];
 
             return new OutputDescriptor
             {
@@ -119,6 +127,6 @@ public class WorkflowDefinitionActivityDescriptorFactory
                 Description = outputDefinition.Description,
                 IsSynthetic = true
             };
-        });
+        }).ToList();
     }
 }
