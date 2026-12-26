@@ -271,6 +271,29 @@ Runtime has several background paths:
 
 These paths matter for tests: a workflow may return before background activity or bookmark work has completed.
 
+## Per-Tenant Execution Limits
+
+Hosts that serve several tenants from one process can opt into per-tenant execution limits with `TenantExecutionLimitOptions` (issue #9219). Every limit is unset by default, and unset means unlimited, so existing hosts are unaffected:
+
+```csharp
+services.Configure<TenantExecutionLimitOptions>(options =>
+{
+    options.Default.MaxConcurrentInstances = 20;
+    options.Default.MaxQueueDepth = 100;
+    options.Tenants["tenant-a"] = new TenantExecutionLimits
+    {
+        MaxConcurrentInstances = 2,
+        MaxExecutionTime = TimeSpan.FromMinutes(10)
+    };
+});
+```
+
+- `MaxConcurrentInstances` caps how many instances of a tenant execute concurrently in this process. Executions beyond the cap wait for a slot in `TenantExecutionLimitMiddleware`; nested synchronous executions of the same tenant count as part of the outer execution so they cannot deadlock against its slot.
+- `MaxQueueDepth` caps dispatched requests of a tenant waiting to start. `TenantExecutionLimitingWorkflowDispatcher` rejects dispatches beyond the cap with a `TenantExecutionLimitExceeded` fault; other tenants are unaffected. A queued slot is released when the dispatch command is picked up, including commands that end without executing, so slots do not leak.
+- `MaxExecutionTime` caps one execution cycle, including time waiting for a concurrency slot. Exceeding it cancels the workflow, ending the instance as cancelled. Time suspended at a bookmark does not count.
+
+Per-tenant entries override only the limits they set; the rest fall back to `Default`. Limits are read through `IOptionsMonitor`, so configuration changes apply to new dispatches and executions without a restart, while work already queued, waiting or executing keeps the limit it started with. Enforcement is in-process: counts live in `InMemoryTenantExecutionTracker` behind `ITenantExecutionTracker`, so on a multi-node host each node applies the limits to its own work and the effective cluster-wide limit scales with the node count. Distributed enforcement is out of scope for this slice.
+
 ## Graceful Shutdown And Recovery
 
 Recent graceful shutdown work added node-local quiescence and drain concepts. Source landmarks:

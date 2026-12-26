@@ -71,7 +71,8 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
     {
         var decoratedService = sp.GetRequiredKeyedService<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner);
         var transactionalService = ActivatorUtilities.CreateInstance<TransactionalWorkflowDispatcher>(sp, decoratedService);
-        return ActivatorUtilities.CreateInstance<ValidatingWorkflowDispatcher>(sp, transactionalService);
+        var tenantLimitingService = ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, transactionalService);
+        return ActivatorUtilities.CreateInstance<ValidatingWorkflowDispatcher>(sp, tenantLimitingService);
     };
 
     /// <summary>
@@ -288,6 +289,8 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddScoped<IWorkflowRegistry, DefaultWorkflowRegistry>()
             .AddScoped<IWorkflowMatcher, WorkflowMatcher>()
             .AddScoped<IWorkflowInvoker, WorkflowInvoker>()
+            .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
+            .AddSingleton<ITenantExecutionTracker, InMemoryTenantExecutionTracker>()
             .AddScoped<IStimulusSender, StimulusSender>()
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()
             .AddScoped<IBookmarkBoundWorkflowService, BookmarkBoundWorkflowService>()

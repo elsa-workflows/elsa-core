@@ -71,7 +71,8 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     {
         var decoratedService = sp.GetRequiredKeyedService<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner);
         var transactionalService = ActivatorUtilities.CreateInstance<TransactionalWorkflowDispatcher>(sp, decoratedService);
-        return ActivatorUtilities.CreateInstance<ValidatingWorkflowDispatcher>(sp, transactionalService);
+        var tenantLimitingService = ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, transactionalService);
+        return ActivatorUtilities.CreateInstance<ValidatingWorkflowDispatcher>(sp, tenantLimitingService);
     };
     
     /// <summary>
@@ -174,7 +175,13 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     /// A delegate to configure the <see cref="WorkflowDispatcherOptions"/>.
     /// </summary>
     public Action<WorkflowDispatcherOptions> WorkflowDispatcherOptions { get; set; } = _ => { };
-    
+
+    /// <summary>
+    /// A delegate to configure the <see cref="TenantExecutionLimitOptions"/>: opt-in per-tenant limits on concurrent
+    /// instances, queued dispatches and execution time. Unset limits are unlimited.
+    /// </summary>
+    public Action<TenantExecutionLimitOptions> TenantExecutionLimitOptions { get; set; } = _ => { };
+
     /// <summary>
     /// A delegate to configure the <see cref="BookmarkQueuePurgeOptions"/>.
     /// </summary>
@@ -313,6 +320,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure(DistributedLockingOptions);
         Services.Configure(WorkflowInboxCleanupOptions);
         Services.Configure(WorkflowDispatcherOptions);
+        Services.Configure(TenantExecutionLimitOptions);
         Services.Configure(BookmarkQueuePurgeOptions);
         // Execution log recording: the configuration section provides the base values, the feature delegate and the
         // Disable* methods made in code are applied after it, so explicit code always wins over appsettings. The delegate
@@ -393,6 +401,8 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IWorkflowMatcher, WorkflowMatcher>()
             .AddScoped<IWorkflowInvoker, WorkflowInvoker>()
             .AddScoped<IStimulusSender, StimulusSender>()
+            .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
+            .AddSingleton<ITenantExecutionTracker, InMemoryTenantExecutionTracker>()
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()
             .AddScoped<IBookmarkBoundWorkflowService, BookmarkBoundWorkflowService>()
             .AddScoped<ITaskReporter, TaskReporter>()

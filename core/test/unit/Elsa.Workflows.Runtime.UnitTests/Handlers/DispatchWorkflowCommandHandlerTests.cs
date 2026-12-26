@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Mediator.Contracts;
 using Elsa.Mediator.Models;
 using Elsa.Workflows.Runtime.Commands;
@@ -18,7 +19,9 @@ public class DispatchWorkflowCommandHandlerTests
 
     public DispatchWorkflowCommandHandlerTests()
     {
-        _handler = new(_stimulusSender, _workflowRuntime, _notificationSender);
+        var tenantAccessor = Substitute.For<ITenantAccessor>();
+        tenantAccessor.TenantId.Returns("");
+        _handler = new(_stimulusSender, _workflowRuntime, _notificationSender, tenantAccessor, Substitute.For<ITenantExecutionTracker>());
         _workflowRuntime.CreateClientAsync("child-1", Arg.Any<CancellationToken>()).Returns(new ValueTask<IWorkflowClient>(_workflowClient));
         _workflowClient.CreateAndRunInstanceAsync(Arg.Any<CreateAndRunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>())
             .Returns(new RunWorkflowInstanceResponse());

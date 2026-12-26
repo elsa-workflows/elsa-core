@@ -19,6 +19,12 @@ public record DispatchWorkflowResponse(FaultException? Fault)
     public static DispatchWorkflowResponse UnknownChannel() => new(new FaultException(RuntimeFaultCodes.UnknownChannel, RuntimeFaultCategories.Dispatch, DefaultFaultTypes.System, "The specified channel does not exist."));
 
     /// <summary>
+    /// Creates a response indicating that the dispatch was rejected because the tenant already has the maximum
+    /// number of queued workflow requests allowed by its execution limits.
+    /// </summary>
+    public static DispatchWorkflowResponse TenantExecutionLimitExceeded(string tenantId, int maxQueueDepth) => new(new FaultException(RuntimeFaultCodes.TenantExecutionLimitExceeded, RuntimeFaultCategories.Dispatch, DefaultFaultTypes.System, $"Tenant '{tenantId}' already has {maxQueueDepth} queued workflow requests, which is its configured queue depth limit. The dispatch was rejected."));
+
+    /// <summary>
     /// Gets a value indicating whether the dispatch of a workflow definition succeeded.
     /// </summary>
     /// <value>

@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Mediator.Contracts;
 using Elsa.Mediator.Models;
 using Elsa.Workflows.Management.Exceptions;
@@ -11,7 +12,7 @@ namespace Elsa.Workflows.Runtime.Handlers;
 
 // ReSharper disable once UnusedType.Global
 [UsedImplicitly]
-internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IWorkflowRuntime workflowRuntime, INotificationSender notificationSender) :
+internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IWorkflowRuntime workflowRuntime, INotificationSender notificationSender, ITenantAccessor tenantAccessor, ITenantExecutionTracker tenantExecutionTracker) :
     ICommandHandler<DispatchTriggerWorkflowsCommand>,
     ICommandHandler<DispatchWorkflowDefinitionCommand>,
     ICommandHandler<DispatchWorkflowInstanceCommand>,
@@ -19,6 +20,7 @@ internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IW
 {
     public virtual async Task<Unit> HandleAsync(DispatchTriggerWorkflowsCommand command, CancellationToken cancellationToken)
     {
+        ReleaseQueueSlot();
         var activityTypeName = command.ActivityTypeName;
         var stimulus = command.Stimulus;
         var metadata = new StimulusMetadata
@@ -36,6 +38,7 @@ internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IW
 
     public virtual async Task<Unit> HandleAsync(DispatchWorkflowDefinitionCommand command, CancellationToken cancellationToken)
     {
+        ReleaseQueueSlot();
         var client = await workflowRuntime.CreateClientAsync(command.InstanceId, cancellationToken);
 
         if (command.SkipIfInstanceExists && !string.IsNullOrWhiteSpace(command.InstanceId) && await client.InstanceExistsAsync(cancellationToken))
@@ -78,6 +81,7 @@ internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IW
 
     public virtual async Task<Unit> HandleAsync(DispatchWorkflowInstanceCommand command, CancellationToken cancellationToken)
     {
+        ReleaseQueueSlot();
         var runRequest = new RunWorkflowInstanceRequest
         {
             BookmarkId = command.BookmarkId,
@@ -93,6 +97,7 @@ internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IW
 
     public virtual async Task<Unit> HandleAsync(DispatchResumeWorkflowsCommand command, CancellationToken cancellationToken)
     {
+        ReleaseQueueSlot();
         var activityTypeName = command.ActivityTypeName;
         var stimulus = command.Stimulus;
         var metadata = new StimulusMetadata
@@ -107,4 +112,10 @@ internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IW
 
         return Unit.Instance;
     }
+
+    // The dispatch command has been picked up, so it is no longer queued. Releasing here, rather than when
+    // execution starts, also covers commands that end without executing (for example an instance that already
+    // exists or a stimulus with no matching bookmark), so queue slots cannot leak. Commands that did not come
+    // through the dispatcher simply find nothing to release.
+    private void ReleaseQueueSlot() => tenantExecutionTracker.ReleaseQueueSlot(tenantAccessor.TenantId.NormalizeTenantId());
 }
