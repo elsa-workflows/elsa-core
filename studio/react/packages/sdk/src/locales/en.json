@@ -33,6 +33,7 @@
   "A state has no name.": "A state has no name.",
   "A successful rotation creates the next version and retires the previous one.": "A successful rotation creates the next version and retires the previous one.",
   "A trigger activity (Timer, Event, HTTP Endpoint…) armed while the source state is current. Leave empty for an automatic transition. Each transition needs its own trigger.": "A trigger activity (Timer, Event, HTTP Endpoint…) armed while the source state is current. Leave empty for an automatic transition. Each transition needs its own trigger.",
+  "A workflow with this name already exists.": "A workflow with this name already exists.",
   "Aa": "Aa",
   "Accepting work": "Accepting work",
   "Access denied": "Access denied",

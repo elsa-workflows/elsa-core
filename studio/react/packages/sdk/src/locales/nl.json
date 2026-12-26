@@ -33,6 +33,7 @@
   "A state has no name.": "Een toestand heeft geen naam.",
   "A successful rotation creates the next version and retires the previous one.": "Een geslaagde rotatie maakt de volgende versie en trekt de vorige in.",
   "A trigger activity (Timer, Event, HTTP Endpoint…) armed while the source state is current. Leave empty for an automatic transition. Each transition needs its own trigger.": "Een triggeractiviteit (timer, gebeurtenis, HTTP-eindpunt…) die actief is zolang de brontoestand geldt. Laat dit leeg voor een automatische overgang. Elke overgang heeft een eigen trigger nodig.",
+  "A workflow with this name already exists.": "Er bestaat al een werkstroom met deze naam.",
   "Aa": "Aa",
   "Accepting work": "Werk aannemen",
   "Access denied": "Toegang geweigerd",
