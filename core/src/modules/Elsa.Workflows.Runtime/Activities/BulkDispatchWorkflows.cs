@@ -238,7 +238,7 @@ public class BulkDispatchWorkflows : Activity
             Channel = channelName
         };
 
-        await workflowDispatcher.DispatchAsync(request, options, context.CancellationToken);
+        (await workflowDispatcher.DispatchAsync(request, options, context.CancellationToken)).ThrowIfFailed();
         return instanceId;
     }
 

@@ -130,66 +130,47 @@ public class InMemoryTenantExecutionTrackerTests
     }
 
     [Fact]
-    public async Task AcquireExecutionSlot_AtConcurrencyLimit_WaitsUntilRelease_OtherTenantUnaffected()
+    public void TryAcquireExecutionSlot_AtConcurrencyLimit_RejectsImmediately_OtherTenantUnaffected()
     {
         var tracker = new InMemoryTenantExecutionTracker();
-        using var first = await tracker.AcquireExecutionSlotAsync("tenant-a", 1);
-
-        var second = tracker.AcquireExecutionSlotAsync("tenant-a", 1).AsTask();
-        using var otherTenant = await tracker.AcquireExecutionSlotAsync("tenant-b", 1);
-
-        Assert.False(second.IsCompleted);
-        Assert.Equal(new TenantExecutionCounts(0, 1, 1), tracker.GetCounts("tenant-a"));
-
-        first.Dispose();
-        using var secondLease = await second.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(new TenantExecutionCounts(0, 1, 0), tracker.GetCounts("tenant-a"));
+        Assert.True(tracker.TryAcquireExecutionSlot("tenant-a", 1, out var first));
+        using (first)
+        {
+            Assert.False(tracker.TryAcquireExecutionSlot("tenant-a", 1, out var rejected));
+            Assert.Null(rejected);
+            Assert.True(tracker.TryAcquireExecutionSlot("tenant-b", 1, out var otherTenant));
+            otherTenant!.Dispose();
+            Assert.Equal(new TenantExecutionCounts(0, 1), tracker.GetCounts("tenant-a"));
+        }
+        Assert.True(tracker.TryAcquireExecutionSlot("tenant-a", 1, out var next));
+        next!.Dispose();
     }
 
     [Fact]
-    public async Task AcquireExecutionSlot_Unlimited_NeverWaits()
+    public void TryAcquireExecutionSlot_Unlimited_AlwaysSucceedsAndCounts()
     {
         var tracker = new InMemoryTenantExecutionTracker();
         var leases = new List<IDisposable>();
-
         for (var i = 0; i < 50; i++)
-            leases.Add(await tracker.AcquireExecutionSlotAsync("tenant-a", null));
-
+        {
+            Assert.True(tracker.TryAcquireExecutionSlot("tenant-a", null, out var lease));
+            leases.Add(lease!);
+        }
         Assert.Equal(50, tracker.GetCounts("tenant-a").Running);
-
+        // Enabling a limit at runtime accounts for work already in flight.
+        Assert.False(tracker.TryAcquireExecutionSlot("tenant-a", 50, out _));
         foreach (var lease in leases)
             lease.Dispose();
-
         Assert.Equal(0, tracker.GetCounts("tenant-a").Running);
     }
 
     [Fact]
-    public async Task AcquireExecutionSlot_WaiterCancelled_DoesNotConsumeSlot()
+    public void ExecutionLease_DisposedTwice_ReleasesOnce()
     {
         var tracker = new InMemoryTenantExecutionTracker();
-        using var first = await tracker.AcquireExecutionSlotAsync("tenant-a", 1);
-        using var cancellationSource = new CancellationTokenSource();
-
-        var waiting = tracker.AcquireExecutionSlotAsync("tenant-a", 1, cancellationSource.Token).AsTask();
-        await cancellationSource.CancelAsync();
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
-        Assert.Equal(new TenantExecutionCounts(0, 1, 0), tracker.GetCounts("tenant-a"));
-
-        first.Dispose();
-        using var next = await tracker.AcquireExecutionSlotAsync("tenant-a", 1).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(1, tracker.GetCounts("tenant-a").Running);
-    }
-
-    [Fact]
-    public async Task ExecutionLease_DisposedTwice_ReleasesOnce()
-    {
-        var tracker = new InMemoryTenantExecutionTracker();
-        var lease = await tracker.AcquireExecutionSlotAsync("tenant-a", 1);
-
+        Assert.True(tracker.TryAcquireExecutionSlot("tenant-a", 1, out var lease));
+        lease!.Dispose();
         lease.Dispose();
-        lease.Dispose();
-
         Assert.Equal(0, tracker.GetCounts("tenant-a").Running);
     }
 }
@@ -318,11 +299,11 @@ public class TenantExecutionLimitMiddlewareTests
         await middleware.InvokeAsync(context);
 
         Assert.True(ran);
-        Assert.Equal(new TenantExecutionCounts(0, 0, 0), tracker.GetCounts("tenant-a"));
+        Assert.Equal(new TenantExecutionCounts(0, 0), tracker.GetCounts("tenant-a"));
     }
 
     [Fact]
-    public async Task Invoke_ConcurrencyLimitReached_WaitsForSlot_OtherTenantRuns()
+    public async Task Invoke_ConcurrencyLimitReached_RejectsImmediately_OtherTenantRuns_InstanceNotCancelled()
     {
         var options = new TenantExecutionLimitOptions
         {
@@ -339,12 +320,19 @@ public class TenantExecutionLimitMiddlewareTests
         }).InvokeAsync(await CreateContextAsync("tenant-a")).AsTask();
         await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+        // Same tenant at its limit: rejected straight away, never queued behind the running execution,
+        // and the instance is left untouched so the execution can be retried.
+        var secondContext = await CreateContextAsync("tenant-a");
         var secondRan = false;
-        var second = CreateMiddleware(options, tracker, _ =>
-        {
-            secondRan = true;
-            return ValueTask.CompletedTask;
-        }).InvokeAsync(await CreateContextAsync("tenant-a")).AsTask();
+        var fault = await Assert.ThrowsAsync<Elsa.Workflows.Exceptions.FaultException>(() =>
+            CreateMiddleware(options, tracker, _ =>
+            {
+                secondRan = true;
+                return ValueTask.CompletedTask;
+            }).InvokeAsync(secondContext).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(RuntimeFaultCodes.TenantExecutionLimitExceeded, fault.Code);
+        Assert.False(secondRan);
+        Assert.NotEqual(WorkflowSubStatus.Cancelled, secondContext.SubStatus);
 
         var otherTenantRan = false;
         await CreateMiddleware(options, tracker, _ =>
@@ -352,19 +340,15 @@ public class TenantExecutionLimitMiddlewareTests
             otherTenantRan = true;
             return ValueTask.CompletedTask;
         }).InvokeAsync(await CreateContextAsync("tenant-b"));
-
         Assert.True(otherTenantRan);
-        Assert.False(secondRan);
-        Assert.False(second.IsCompleted);
 
         releaseFirst.SetResult();
-        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(secondRan);
-        Assert.Equal(new TenantExecutionCounts(0, 0, 0), tracker.GetCounts("tenant-a"));
+        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new TenantExecutionCounts(0, 0), tracker.GetCounts("tenant-a"));
     }
 
     [Fact]
-    public async Task Invoke_NestedSameTenant_DoesNotWaitForOwnSlot()
+    public async Task Invoke_NestedSameTenant_DoesNotRejectAgainstOwnSlot()
     {
         var options = new TenantExecutionLimitOptions
         {
@@ -386,7 +370,7 @@ public class TenantExecutionLimitMiddlewareTests
         await middleware.InvokeAsync(await CreateContextAsync("tenant-a")).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(nestedRan);
-        Assert.Equal(new TenantExecutionCounts(0, 0, 0), tracker.GetCounts("tenant-a"));
+        Assert.Equal(new TenantExecutionCounts(0, 0), tracker.GetCounts("tenant-a"));
     }
 
     [Fact]
@@ -409,7 +393,7 @@ public class TenantExecutionLimitMiddlewareTests
         await middleware.InvokeAsync(context).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(WorkflowSubStatus.Cancelled, context.SubStatus);
-        Assert.Equal(new TenantExecutionCounts(0, 0, 0), tracker.GetCounts("tenant-a"));
+        Assert.Equal(new TenantExecutionCounts(0, 0), tracker.GetCounts("tenant-a"));
     }
 
     private static TenantExecutionLimitMiddleware CreateMiddleware(
@@ -425,6 +409,30 @@ public class TenantExecutionLimitMiddlewareTests
         var context = (await new ActivityTestFixture(new WriteLine("test")).BuildAsync()).WorkflowExecutionContext;
         context.TenantId = tenantId;
         return context;
+    }
+}
+
+public class ValidateTenantExecutionLimitOptionsTests
+{
+    [Theory]
+    [InlineData(0, null, null)]
+    [InlineData(null, -1, null)]
+    [InlineData(null, null, 0)]
+    public void Validate_InvalidLimit_Fails(int? maxConcurrent, int? maxQueue, int? maxSeconds)
+    {
+        var options = new TenantExecutionLimitOptions
+        {
+            Tenants = { ["tenant-a"] = new TenantExecutionLimits { MaxConcurrentInstances = maxConcurrent, MaxQueueDepth = maxQueue, MaxExecutionTime = maxSeconds == null ? null : TimeSpan.FromSeconds(maxSeconds.Value) } }
+        };
+        var result = new Elsa.Extensions.ValidateTenantExecutionLimitOptions().Validate(null, options);
+        Assert.True(result.Failed);
+    }
+
+    [Fact]
+    public void Validate_ValidAndUnset_Succeeds()
+    {
+        var options = new TenantExecutionLimitOptions { Default = new TenantExecutionLimits { MaxConcurrentInstances = 2, MaxExecutionTime = TimeSpan.FromDays(1) } };
+        Assert.True(new Elsa.Extensions.ValidateTenantExecutionLimitOptions().Validate(null, options).Succeeded);
     }
 }
 

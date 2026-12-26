@@ -71,8 +71,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
     {
         var decoratedService = sp.GetRequiredKeyedService<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner);
         var transactionalService = ActivatorUtilities.CreateInstance<TransactionalWorkflowDispatcher>(sp, decoratedService);
-        var tenantLimitingService = ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, transactionalService);
-        return ActivatorUtilities.CreateInstance<ValidatingWorkflowDispatcher>(sp, tenantLimitingService);
+        return ActivatorUtilities.CreateInstance<ValidatingWorkflowDispatcher>(sp, transactionalService);
     };
 
     /// <summary>
@@ -265,7 +264,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddScoped<IWorkflowHostFactory, WorkflowHostFactory>()
             .AddScoped<IBackgroundActivityInvoker, BackgroundActivityInvoker>()
             .AddScoped(WorkflowRuntime)
-            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) => InnerWorkflowDispatcher(sp))
+            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) => ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, InnerWorkflowDispatcher(sp)))
             .AddScoped(WorkflowDispatcher)
             .AddScoped(StimulusDispatcher)
             .AddScoped(WorkflowCancellationDispatcher)
@@ -290,6 +289,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddScoped<IWorkflowMatcher, WorkflowMatcher>()
             .AddScoped<IWorkflowInvoker, WorkflowInvoker>()
             .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
+            .AddSingleton<Microsoft.Extensions.Options.IValidateOptions<Options.TenantExecutionLimitOptions>, Elsa.Extensions.ValidateTenantExecutionLimitOptions>()
             .AddSingleton<ITenantExecutionTracker, InMemoryTenantExecutionTracker>()
             .AddScoped<IStimulusSender, StimulusSender>()
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()

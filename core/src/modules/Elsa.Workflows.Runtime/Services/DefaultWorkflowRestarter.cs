@@ -13,6 +13,6 @@ public class DefaultWorkflowRestarter(IWorkflowDispatcher workflowDispatcher, IL
         var options = new DispatchWorkflowOptions();
         
         logger.LogInformation("Restarting workflow {WorkflowInstanceId}", workflowInstanceId);
-        await workflowDispatcher.DispatchAsync(request, options, cancellationToken);
+        (await workflowDispatcher.DispatchAsync(request, options, cancellationToken)).ThrowIfFailed();
     }
 }

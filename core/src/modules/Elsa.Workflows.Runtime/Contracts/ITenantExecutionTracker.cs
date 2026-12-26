@@ -17,26 +17,22 @@ public interface ITenantExecutionTracker
 
     /// <summary>
     /// Releases one queue slot of the tenant, for example because the dispatch command was picked up or the
-    /// dispatch failed.
-    /// Releasing when nothing is queued is a no-op, so executions that did not come through the dispatcher
-    /// cannot drive the count negative.
+    /// dispatch failed. Releasing when nothing is queued is a no-op.
     /// </summary>
     void ReleaseQueueSlot(string tenantId);
 
     /// <summary>
-    /// Acquires an execution slot for the tenant, waiting until fewer than
-    /// <paramref name="maxConcurrentInstances"/> instances of the tenant are executing. A <see langword="null"/>
-    /// limit never waits. Dispose the returned lease when execution ends to free the slot.
+    /// Tries to acquire an execution slot for the tenant without waiting. Returns <see langword="false"/> when
+    /// <paramref name="maxConcurrentInstances"/> instances of the tenant are already executing; the caller must
+    /// reject or defer the execution instead of blocking a shared worker. A <see langword="null"/> limit always
+    /// succeeds and is still counted, so enabling a limit at runtime accounts for work already in flight.
+    /// Dispose the lease when execution ends to free the slot.
     /// </summary>
-    ValueTask<IDisposable> AcquireExecutionSlotAsync(string tenantId, int? maxConcurrentInstances, CancellationToken cancellationToken = default);
+    bool TryAcquireExecutionSlot(string tenantId, int? maxConcurrentInstances, out IDisposable? lease);
 
-    /// <summary>
-    /// Gets a snapshot of the tenant's current counts, for diagnostics and tests.
-    /// </summary>
+    /// <summary>Gets a snapshot of the tenant's current counts, for diagnostics and tests.</summary>
     TenantExecutionCounts GetCounts(string tenantId);
 }
 
-/// <summary>
-/// A snapshot of one tenant's queued, executing and slot-waiting workflow counts.
-/// </summary>
-public record TenantExecutionCounts(int Queued, int Running, int Waiting);
+/// <summary>A snapshot of one tenant's queued and executing workflow counts.</summary>
+public record TenantExecutionCounts(int Queued, int Running);

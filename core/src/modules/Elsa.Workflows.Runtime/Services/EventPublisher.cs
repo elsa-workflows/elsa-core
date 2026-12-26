@@ -27,13 +27,13 @@ public class EventPublisher(IStimulusSender stimulusSender, IWorkflowDispatcher 
 
         if (asynchronous)
         {
-            await workflowDispatcher.DispatchAsync(new DispatchTriggerWorkflowsRequest(triggerName, stimulus)
+            (await workflowDispatcher.DispatchAsync(new DispatchTriggerWorkflowsRequest(triggerName, stimulus)
             {
                 CorrelationId = correlationId,
                 WorkflowInstanceId = workflowInstanceId,
                 ActivityInstanceId = activityInstanceId,
                 Input = workflowInput
-            }, options: null, cancellationToken);
+            }, options: null, cancellationToken)).ThrowIfFailed();
             return;
         }
 

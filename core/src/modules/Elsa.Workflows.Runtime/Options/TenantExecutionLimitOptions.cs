@@ -30,7 +30,8 @@ public class TenantExecutionLimits
 {
     /// <summary>
     /// Maximum number of workflow instances of the tenant executing concurrently in this process. Executions beyond
-    /// the limit wait until a slot frees up; they are not rejected. Nested synchronous executions of the same tenant
+    /// the limit are rejected immediately with a tenant-execution-limit-exceeded fault, without cancelling the
+    /// instance, so they can be retried; they never wait on a shared worker. Nested synchronous executions of the same tenant
     /// (for example a child workflow invoked inline by a running workflow) count as part of the outer execution so
     /// they cannot deadlock against the outer execution's slot.
     /// </summary>
@@ -46,8 +47,8 @@ public class TenantExecutionLimits
     public int? MaxQueueDepth { get; set; }
 
     /// <summary>
-    /// Maximum wall-clock time a single execution cycle of the tenant may take, including time spent waiting for a
-    /// concurrency slot. When the limit is exceeded the workflow execution is cancelled, which ends the instance as
+    /// Maximum wall-clock time a single execution cycle of the tenant may take. Must be positive and at most
+    /// 24 days when set. When the limit is exceeded the workflow execution is cancelled, which ends the instance as
     /// cancelled. Time a workflow spends suspended at a bookmark does not count, because each execution cycle is
     /// measured separately.
     /// </summary>

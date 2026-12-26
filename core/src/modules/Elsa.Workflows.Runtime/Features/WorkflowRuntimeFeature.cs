@@ -71,8 +71,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     {
         var decoratedService = sp.GetRequiredKeyedService<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner);
         var transactionalService = ActivatorUtilities.CreateInstance<TransactionalWorkflowDispatcher>(sp, decoratedService);
-        var tenantLimitingService = ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, transactionalService);
-        return ActivatorUtilities.CreateInstance<ValidatingWorkflowDispatcher>(sp, tenantLimitingService);
+        return ActivatorUtilities.CreateInstance<ValidatingWorkflowDispatcher>(sp, transactionalService);
     };
     
     /// <summary>
@@ -376,7 +375,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IWorkflowHostFactory, WorkflowHostFactory>()
             .AddScoped<IBackgroundActivityInvoker, BackgroundActivityInvoker>()
             .AddScoped(WorkflowRuntime)
-            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) => InnerWorkflowDispatcher(sp))
+            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) => ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, InnerWorkflowDispatcher(sp)))
             .AddScoped(WorkflowDispatcher)
             .AddScoped(StimulusDispatcher)
             .AddScoped(WorkflowCancellationDispatcher)
@@ -402,6 +401,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IWorkflowInvoker, WorkflowInvoker>()
             .AddScoped<IStimulusSender, StimulusSender>()
             .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
+            .AddSingleton<IValidateOptions<TenantExecutionLimitOptions>, Elsa.Extensions.ValidateTenantExecutionLimitOptions>()
             .AddSingleton<ITenantExecutionTracker, InMemoryTenantExecutionTracker>()
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()
             .AddScoped<IBookmarkBoundWorkflowService, BookmarkBoundWorkflowService>()

@@ -30,8 +30,8 @@ public class TenantExecutionLimitResolver(IOptionsMonitor<TenantExecutionLimitOp
         Validate(normalizedTenantId, nameof(TenantExecutionLimits.MaxConcurrentInstances), limits.MaxConcurrentInstances);
         Validate(normalizedTenantId, nameof(TenantExecutionLimits.MaxQueueDepth), limits.MaxQueueDepth);
 
-        if (limits.MaxExecutionTime is { } maxExecutionTime && maxExecutionTime <= TimeSpan.Zero)
-            throw new InvalidOperationException($"Tenant execution limit {nameof(TenantExecutionLimits.MaxExecutionTime)} for tenant '{normalizedTenantId}' must be positive when set, but was {maxExecutionTime}. Leave it unset for no limit.");
+        if (limits.MaxExecutionTime is { } maxExecutionTime && (maxExecutionTime <= TimeSpan.Zero || maxExecutionTime > TimeSpan.FromDays(24)))
+            throw new InvalidOperationException($"Tenant execution limit {nameof(TenantExecutionLimits.MaxExecutionTime)} for tenant '{normalizedTenantId}' must be positive and at most 24 days when set, but was {maxExecutionTime}. Leave it unset for no limit.");
 
         return limits;
     }

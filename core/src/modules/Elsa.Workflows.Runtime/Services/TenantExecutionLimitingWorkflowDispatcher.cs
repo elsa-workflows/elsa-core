@@ -12,6 +12,9 @@ namespace Elsa.Workflows.Runtime;
 /// affect dispatches of other tenants. When no queue depth limit is configured this decorator only counts.
 /// </summary>
 /// <remarks>
+/// This decorator wraps only the in-process inner dispatcher, so acquire and release belong to the same delivery
+/// path: the transactional outbox acquires when it delivers through the inner dispatcher (not when the item is
+/// written), and transports that replace the dispatcher chain (MassTransit, Rebus) are not queue-depth limited.
 /// A successfully dispatched request keeps its queue slot until the dispatch command is picked up by
 /// <c>DispatchWorkflowCommandHandler</c>, which releases it before doing any work, so commands that end without
 /// executing cannot leak slots. Requests that are dispatched but never picked up in this process (for example
