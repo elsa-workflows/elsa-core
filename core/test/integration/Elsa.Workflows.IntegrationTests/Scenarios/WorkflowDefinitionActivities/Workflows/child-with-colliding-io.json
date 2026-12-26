@@ -1,0 +1,136 @@
+{
+  "$schema": "https://elsaworkflows.io/schemas/workflow-definition/v3.0.0/schema.json",
+  "id": "child-with-colliding-io-v1",
+  "definitionId": "child-with-colliding-io",
+  "name": "ChildWithCollidingIO",
+  "createdAt": "2026-12-26T01:00:00+00:00",
+  "version": 1,
+  "toolVersion": "3.6.0.0",
+  "variables": [],
+  "inputs": [
+    {
+      "uiHint": "singleline",
+      "storageDriverType": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core",
+      "type": "String",
+      "name": "Data",
+      "displayName": "Data",
+      "description": "The data to process",
+      "category": "Primitives"
+    }
+  ],
+  "outputs": [
+    {
+      "type": "String",
+      "name": "Data",
+      "displayName": "Data",
+      "description": "The processed data",
+      "category": "Primitives"
+    }
+  ],
+  "outcomes": [],
+  "customProperties": {},
+  "isReadonly": false,
+  "isSystem": false,
+  "isLatest": true,
+  "isPublished": true,
+  "options": {
+    "usableAsActivity": true,
+    "autoUpdateConsumingWorkflows": false
+  },
+  "root": {
+    "id": "Flowchart1",
+    "nodeId": "Workflow1:Flowchart1",
+    "name": "Flowchart1",
+    "type": "Elsa.Flowchart",
+    "version": 1,
+    "customProperties": {
+      "notFoundConnections": [],
+      "canStartWorkflow": false,
+      "runAsynchronously": false
+    },
+    "metadata": {},
+    "activities": [
+      {
+        "text": {
+          "typeName": "String",
+          "expression": {
+            "type": "JavaScript",
+            "value": "`Child got: ${getData()}`"
+          }
+        },
+        "id": "WriteLine1",
+        "nodeId": "Workflow1:Flowchart1:WriteLine1",
+        "name": "WriteLine1",
+        "type": "Elsa.WriteLine",
+        "version": 1,
+        "customProperties": {
+          "canStartWorkflow": false,
+          "runAsynchronously": false
+        },
+        "metadata": {
+          "designer": {
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "size": {
+              "width": 160,
+              "height": 68
+            }
+          }
+        }
+      },
+      {
+        "outputName": {
+          "typeName": "String",
+          "expression": {
+            "type": "Literal",
+            "value": "Data"
+          }
+        },
+        "outputValue": {
+          "typeName": "Object",
+          "expression": {
+            "type": "JavaScript",
+            "value": "`${getData()} processed`"
+          }
+        },
+        "id": "SetOutput1",
+        "nodeId": "Workflow1:Flowchart1:SetOutput1",
+        "name": "SetOutput1",
+        "type": "Elsa.SetOutput",
+        "version": 1,
+        "customProperties": {
+          "canStartWorkflow": false,
+          "runAsynchronously": false
+        },
+        "metadata": {
+          "designer": {
+            "position": {
+              "x": 200,
+              "y": 0
+            },
+            "size": {
+              "width": 132,
+              "height": 68
+            }
+          }
+        }
+      }
+    ],
+    "variables": [],
+    "connections": [
+      {
+        "source": {
+          "activity": "WriteLine1",
+          "port": "Done"
+        },
+        "target": {
+          "activity": "SetOutput1",
+          "port": "In"
+        },
+        "vertices": []
+      }
+    ]
+  }
+}
