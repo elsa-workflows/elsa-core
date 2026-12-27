@@ -319,7 +319,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure(DistributedLockingOptions);
         Services.Configure(WorkflowInboxCleanupOptions);
         Services.Configure(WorkflowDispatcherOptions);
-        Services.Configure(TenantExecutionLimitOptions);
+        Services.AddOptions<TenantExecutionLimitOptions>().Configure(TenantExecutionLimitOptions).ValidateOnStart();
         Services.Configure(BookmarkQueuePurgeOptions);
         // Execution log recording: the configuration section provides the base values, the feature delegate and the
         // Disable* methods made in code are applied after it, so explicit code always wins over appsettings. The delegate
@@ -375,7 +375,16 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IWorkflowHostFactory, WorkflowHostFactory>()
             .AddScoped<IBackgroundActivityInvoker, BackgroundActivityInvoker>()
             .AddScoped(WorkflowRuntime)
-            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) => ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, InnerWorkflowDispatcher(sp)))
+            // Queue-depth limiting only wraps the in-process background dispatcher, whose pickup releases the
+            // slot. A transport inner dispatcher (e.g. MassTransit) consumes elsewhere and never releases, so
+            // wrapping it would retain slots forever; those transports stay outside queue-depth enforcement.
+            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) =>
+            {
+                var inner = InnerWorkflowDispatcher(sp);
+                return inner is BackgroundWorkflowDispatcher
+                    ? ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, inner)
+                    : inner;
+            })
             .AddScoped(WorkflowDispatcher)
             .AddScoped(StimulusDispatcher)
             .AddScoped(WorkflowCancellationDispatcher)

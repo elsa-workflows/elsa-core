@@ -25,6 +25,7 @@ public class TenantExecutionLimitMiddleware(
     ITenantExecutionTracker executionTracker) : WorkflowExecutionMiddleware(next)
 {
     private static readonly AsyncLocal<HashSet<string>?> ExecutingTenants = new();
+    private static readonly AsyncLocal<TimeoutScope?> CurrentTimeoutScope = new();
 
     /// <inheritdoc />
     public override async ValueTask InvokeAsync(WorkflowExecutionContext context)
@@ -34,7 +35,18 @@ public class TenantExecutionLimitMiddleware(
 
         if (ExecutingTenants.Value?.Contains(tenantId) == true)
         {
-            await InvokeNextAsync(context, tenantId);
+            // Inline child of an execution already holding a slot. It shares the outer execution-time budget:
+            // when that budget expires, the outer Cancel() also cancels this child, and the resulting
+            // OperationCanceledException must end here so the child runner can commit its cancelled state
+            // instead of stranding the child in its start snapshot. Genuine caller cancellation propagates.
+            var parentScope = CurrentTimeoutScope.Value;
+            try
+            {
+                await InvokeNextAsync(context, tenantId);
+            }
+            catch (OperationCanceledException) when (parentScope?.TimeoutFired == true)
+            {
+            }
             return;
         }
 
@@ -51,17 +63,39 @@ public class TenantExecutionLimitMiddleware(
         using (var timeoutSource = limits.MaxExecutionTime is { } maxExecutionTime ? new CancellationTokenSource(maxExecutionTime) : null)
         using (timeoutSource?.Token.Register(context.Cancel))
         {
+            var parentScope = CurrentTimeoutScope.Value;
+            var scope = new TimeoutScope(timeoutSource, parentScope, parentScope?.RootCallerToken ?? context.CancellationToken);
+            CurrentTimeoutScope.Value = scope;
             try
             {
                 await InvokeNextAsync(context, tenantId);
             }
-            catch (OperationCanceledException) when (timeoutSource?.IsCancellationRequested == true && !context.CancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (scope.TimeoutFired)
             {
-                // The execution time budget expired and Cancel() ended the instance as cancelled; an activity
-                // observing its token surfaces that as OperationCanceledException. That is the intended timeout
-                // outcome, not a fault to propagate. A cancelled caller token still propagates.
+                // The execution time budget expired (here or in an enclosing execution) and Cancel() ended the
+                // instance as cancelled; an activity observing its token surfaces that as
+                // OperationCanceledException. That is the intended timeout outcome, not a fault to propagate,
+                // so the runner can commit the cancelled state. A cancelled root caller token still propagates.
+            }
+            finally
+            {
+                CurrentTimeoutScope.Value = parentScope;
             }
         }
+    }
+
+    /// <summary>
+    /// One execution's time budget, linked to the enclosing execution's budget for inline children. A timeout
+    /// counts as fired only when some budget in the chain expired and the root caller's token did not, which
+    /// distinguishes a tenant execution-time timeout from genuine caller cancellation.
+    /// </summary>
+    private sealed class TimeoutScope(CancellationTokenSource? source, TimeoutScope? parent, CancellationToken rootCallerToken)
+    {
+        public CancellationToken RootCallerToken { get; } = rootCallerToken;
+
+        public bool TimeoutFired =>
+            !RootCallerToken.IsCancellationRequested &&
+            (source?.IsCancellationRequested == true || parent?.TimeoutFired == true);
     }
 
     private async ValueTask InvokeNextAsync(WorkflowExecutionContext context, string tenantId)

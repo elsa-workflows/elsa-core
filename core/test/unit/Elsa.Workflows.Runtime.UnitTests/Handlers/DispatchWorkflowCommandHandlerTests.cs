@@ -5,6 +5,8 @@ using Elsa.Workflows.Runtime.Commands;
 using Elsa.Workflows.Runtime.Handlers;
 using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.Runtime.Notifications;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
 namespace Elsa.Workflows.Runtime.UnitTests.Handlers;
@@ -21,7 +23,7 @@ public class DispatchWorkflowCommandHandlerTests
     {
         var tenantAccessor = Substitute.For<ITenantAccessor>();
         tenantAccessor.TenantId.Returns("");
-        _handler = new(_stimulusSender, _workflowRuntime, _notificationSender, tenantAccessor, Substitute.For<ITenantExecutionTracker>());
+        _handler = new(_stimulusSender, _workflowRuntime, _notificationSender, tenantAccessor, Substitute.For<ITenantExecutionTracker>(), Substitute.For<IServiceScopeFactory>(), NullLogger<DispatchWorkflowCommandHandler>.Instance, TimeProvider.System);
         _workflowRuntime.CreateClientAsync("child-1", Arg.Any<CancellationToken>()).Returns(new ValueTask<IWorkflowClient>(_workflowClient));
         _workflowClient.CreateAndRunInstanceAsync(Arg.Any<CreateAndRunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>())
             .Returns(new RunWorkflowInstanceResponse());

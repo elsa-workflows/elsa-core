@@ -160,6 +160,12 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
     public Func<IServiceProvider, IBookmarkQueueWorker> BookmarkQueueWorker { get; set; } = sp => sp.GetRequiredService<BookmarkQueueWorker>();
 
     /// <summary>
+    /// A delegate to configure the <see cref="TenantExecutionLimitOptions"/>: opt-in per-tenant limits on concurrent
+    /// instances, queued dispatches and execution time. Unset limits are unlimited.
+    /// </summary>
+    public Action<TenantExecutionLimitOptions> TenantExecutionLimitOptions { get; set; } = _ => { };
+
+    /// <summary>
     /// Callback that tunes the graceful-shutdown machinery (drain deadline, per-source pause timeout, stimulus-queue back-pressure,
     /// pause-persistence policy). Applied when <see cref="ConfigureServices"/> binds <see cref="GracefulShutdownOptions"/>.
     /// </summary>
@@ -215,6 +221,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
     {
         // Options.
         services.Configure<SerializationTypeOptions>(RegisterWorkflowTypeAliases);
+        services.AddOptions<TenantExecutionLimitOptions>().Configure(TenantExecutionLimitOptions).ValidateOnStart();
         services.Configure<RuntimeOptions>(options => { options.Workflows = Workflows; });
         services.Configure<WorkflowDispatcherOptions>(options =>
         {
@@ -257,6 +264,9 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddSingleton<IAllTenantsActivatedEvent, Handlers.RecoverInterruptedWorkflowsOnAllTenantsActivated>()
             .AddSingleton<IIngressSource, IngressSources.InternalBookmarkQueueIngressSource>()
             .AddTransient<CShells.Lifecycle.IShellInitializer, Lifecycle.InitializePauseStateShellInitializer>()
+            // ValidateOnStart only fires on generic-host startup; force options resolution on every shell
+            // activation so invalid tenant limits fail before the shell accepts work.
+            .AddTransient<CShells.Lifecycle.IShellInitializer, Lifecycle.ValidateTenantExecutionLimitOptionsShellInitializer>()
             
             // Core.
             .AddScoped<ITriggerIndexer, TriggerIndexer>()
@@ -264,7 +274,16 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddScoped<IWorkflowHostFactory, WorkflowHostFactory>()
             .AddScoped<IBackgroundActivityInvoker, BackgroundActivityInvoker>()
             .AddScoped(WorkflowRuntime)
-            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) => ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, InnerWorkflowDispatcher(sp)))
+            // Queue-depth limiting only wraps the in-process background dispatcher, whose pickup releases the
+            // slot. A transport inner dispatcher (e.g. MassTransit) consumes elsewhere and never releases, so
+            // wrapping it would retain slots forever; those transports stay outside queue-depth enforcement.
+            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) =>
+            {
+                var inner = InnerWorkflowDispatcher(sp);
+                return inner is BackgroundWorkflowDispatcher
+                    ? ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, inner)
+                    : inner;
+            })
             .AddScoped(WorkflowDispatcher)
             .AddScoped(StimulusDispatcher)
             .AddScoped(WorkflowCancellationDispatcher)

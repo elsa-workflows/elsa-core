@@ -1,4 +1,6 @@
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using Elsa.Common.Entities;
 using Elsa.Common.Models;
 using Elsa.Expressions.Contracts;
@@ -134,9 +136,11 @@ public class BulkDispatchWorkflows : Activity
         var items = await context.GetItemSource<object>(Items).ToListAsync(context.CancellationToken);
         var count = items.Count;
 
-        // Dispatch the child workflows.
-        foreach (var item in items)
-            await DispatchChildWorkflowAsync(context, item, waitForCompletion, startNewTrace, count);
+        // Dispatch the child workflows. Child instance IDs are stable per item (see below), so retrying this
+        // activity after a partial dispatch (e.g. a later child rejected at the tenant queue-depth limit)
+        // re-dispatches the same IDs and already accepted children are skipped instead of duplicated.
+        for (var index = 0; index < items.Count; index++)
+            await DispatchChildWorkflowAsync(context, items[index], index, waitForCompletion, startNewTrace, count);
 
         // Store the number of dispatched instances for tracking.
         context.SetProperty(DispatchedInstancesCountKey, count);
@@ -169,7 +173,7 @@ public class BulkDispatchWorkflows : Activity
         }
     }
 
-    private async ValueTask<string> DispatchChildWorkflowAsync(ActivityExecutionContext context, object item, bool waitForCompletion, bool startNewTrace, int scheduledInstancesCount)
+    private async ValueTask<string> DispatchChildWorkflowAsync(ActivityExecutionContext context, object item, int itemIndex, bool waitForCompletion, bool startNewTrace, int scheduledInstancesCount)
     {
         var workflowDefinitionId = WorkflowDefinitionId.Get(context);
         var workflowDefinitionService = context.GetRequiredService<IWorkflowDefinitionService>();
@@ -221,17 +225,20 @@ public class BulkDispatchWorkflows : Activity
         input.Merge(inputDictionary);
 
         var workflowDispatcher = context.GetRequiredService<IWorkflowDispatcher>();
-        var identityGenerator = context.GetRequiredService<IIdentityGenerator>();
         var evaluator = context.GetRequiredService<IExpressionEvaluator>();
         var correlationId = CorrelationIdFunction != null ? await evaluator.EvaluateAsync<string>(CorrelationIdFunction!, context.ExpressionExecutionContext, evaluatorOptions) : null;
-        var instanceId = identityGenerator.GenerateId();
+        // Stable per-item child ID derived from the parent instance, this activity execution and the item
+        // index: an operator retry of this activity reproduces the same IDs, and SkipIfInstanceExists below
+        // makes re-dispatching an already accepted child a no-op instead of running it twice.
+        var instanceId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{parentInstanceId}|{context.Id}|{itemIndex}")))[..32].ToLowerInvariant();
         var request = new DispatchWorkflowDefinitionRequest(workflowGraph.Workflow.Identity.Id)
         {
             ParentWorkflowInstanceId = parentInstanceId,
             Input = input,
             Properties = properties,
             CorrelationId = correlationId,
-            InstanceId = instanceId
+            InstanceId = instanceId,
+            SkipIfInstanceExists = true
         };
         var options = new DispatchWorkflowOptions
         {

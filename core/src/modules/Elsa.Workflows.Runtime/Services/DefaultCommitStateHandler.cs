@@ -28,8 +28,10 @@ public class DefaultCommitStateHandler(
 
     public async Task CommitAsync(WorkflowExecutionContext workflowExecutionContext, WorkflowState workflowState, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
+        // No cancellation check here: the state being committed is already extracted, and a cancelled
+        // execution token (e.g. a tenant execution-time timeout cancelling an inline child) must not strand
+        // the instance in its pre-execution snapshot. Persisting the terminal state is the commit's job;
+        // abandoning it halfway is what strands instances.
         WorkflowInstance? workflowInstance = null;
         using var notificationScope = workflowCommitNotificationBuffer.Begin();
         // A partial commit strands the instance (e.g. bookmarks deleted but state not saved), so once started the commit runs to completion.
@@ -49,7 +51,7 @@ public class DefaultCommitStateHandler(
         ExceptionDispatchInfo? flushException = null;
         try
         {
-            await notificationScope.FlushAsync(cancellationToken);
+            await notificationScope.FlushAsync(CancellationToken.None);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
         {
@@ -57,7 +59,7 @@ public class DefaultCommitStateHandler(
         }
 
         await workflowExecutionContext.ExecuteDeferredTasksAsync();
-        await notificationSender.SendAsync(new WorkflowStateCommitted(workflowExecutionContext, workflowState, workflowInstance!), cancellationToken);
+        await notificationSender.SendAsync(new WorkflowStateCommitted(workflowExecutionContext, workflowState, workflowInstance!), CancellationToken.None);
         flushException?.Throw();
     }
 

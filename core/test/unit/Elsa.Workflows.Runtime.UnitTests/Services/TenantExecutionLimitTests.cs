@@ -11,6 +11,8 @@ using Elsa.Workflows.Runtime.Results;
 using Elsa.Workflows.Runtime.Options;
 using Elsa.Workflows.Runtime.Requests;
 using Elsa.Workflows.Runtime.Responses;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 
@@ -396,6 +398,35 @@ public class TenantExecutionLimitMiddlewareTests
         Assert.Equal(new TenantExecutionCounts(0, 0), tracker.GetCounts("tenant-a"));
     }
 
+    [Fact]
+    public async Task Invoke_NestedChild_OuterTimeoutCancelsChild_WithoutPropagating()
+    {
+        var options = new TenantExecutionLimitOptions
+        {
+            Default = new TenantExecutionLimits { MaxConcurrentInstances = 1, MaxExecutionTime = TimeSpan.FromMilliseconds(50) }
+        };
+        var tracker = new InMemoryTenantExecutionTracker();
+        var childContext = await CreateContextAsync("tenant-a");
+
+        var middleware = CreateMiddleware(options, tracker, async ctx =>
+        {
+            // Inline child sharing the outer slot and time budget; it only stops when the outer timeout
+            // cancels the outer execution, which cancels the child's token too.
+            var nested = CreateMiddleware(options, tracker, async _ =>
+            {
+                while (ctx.SubStatus != WorkflowSubStatus.Cancelled)
+                    await Task.Delay(10);
+                throw new OperationCanceledException(new CancellationToken(true));
+            });
+            await nested.InvokeAsync(childContext);
+        });
+
+        // Neither the child nor the outer execution surfaces the timeout as an exception, so both runners
+        // can commit their cancelled state.
+        await middleware.InvokeAsync(await CreateContextAsync("tenant-a")).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new TenantExecutionCounts(0, 0), tracker.GetCounts("tenant-a"));
+    }
+
     private static TenantExecutionLimitMiddleware CreateMiddleware(
         TenantExecutionLimitOptions options, InMemoryTenantExecutionTracker tracker, WorkflowMiddlewareDelegate next)
     {
@@ -454,11 +485,64 @@ public class DispatchWorkflowCommandHandlerQueueSlotTests
             Substitute.For<IWorkflowRuntime>(),
             Substitute.For<INotificationSender>(),
             tenantAccessor,
-            tracker);
+            tracker,
+            Substitute.For<IServiceScopeFactory>(),
+            NullLogger<DispatchWorkflowCommandHandler>.Instance,
+            TimeProvider.System);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             handler.HandleAsync(new DispatchTriggerWorkflowsCommand("TestActivity", new object()), CancellationToken.None));
 
         Assert.Equal(0, tracker.GetCounts("tenant-a").Queued);
+    }
+}
+
+public class DispatchWorkflowCommandHandlerRequeueTests
+{
+    [Fact]
+    public async Task Handle_ConcurrencyLimitFault_RequeuesAcceptedCommand()
+    {
+        var tracker = new InMemoryTenantExecutionTracker();
+        var stimulusSender = Substitute.For<IStimulusSender>();
+        stimulusSender.SendAsync(Arg.Any<string>(), Arg.Any<object>(), Arg.Any<StimulusMetadata>(), Arg.Any<CancellationToken>())
+            .Returns<Task<SendStimulusResult>>(_ => throw new Elsa.Workflows.Exceptions.FaultException(
+                RuntimeFaultCodes.TenantExecutionLimitExceeded, RuntimeFaultCategories.Dispatch, DefaultFaultTypes.System, "at limit"));
+        var tenantAccessor = Substitute.For<ITenantAccessor>();
+        tenantAccessor.TenantId.Returns("tenant-a");
+
+        var commandSender = Substitute.For<ICommandSender>();
+        var resent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        commandSender.SendAsync(Arg.Any<DispatchTriggerWorkflowsCommand>(), Arg.Any<ICommandStrategy>(), Arg.Any<IDictionary<object, object>>(), Arg.Any<CancellationToken>())
+            .Returns(_ => { resent.TrySetResult(); return Task.CompletedTask; });
+        var services = new ServiceCollection();
+        services.AddSingleton(commandSender);
+        await using var provider = services.BuildServiceProvider();
+
+        var handler = new DispatchWorkflowCommandHandler(
+            stimulusSender,
+            Substitute.For<IWorkflowRuntime>(),
+            Substitute.For<INotificationSender>(),
+            tenantAccessor,
+            tracker,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<DispatchWorkflowCommandHandler>.Instance,
+            new ImmediateTimeProvider());
+
+        var command = new DispatchTriggerWorkflowsCommand("TestActivity", new object());
+        await handler.HandleAsync(command, CancellationToken.None);
+
+        // The accepted command is preserved and re-queued in the background instead of being dropped.
+        await resent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await commandSender.Received(1).SendAsync(command, Arg.Any<ICommandStrategy>(), Arg.Any<IDictionary<object, object>>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>Time provider whose timers fire immediately, so the requeue delay does not slow the test.</summary>
+    private sealed class ImmediateTimeProvider : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            callback(state);
+            return Substitute.For<ITimer>();
+        }
     }
 }
