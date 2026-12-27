@@ -388,7 +388,9 @@ class PinEntryTests(unittest.TestCase):
                 verify.validate_pin_entry("3.10.1", {**GOOD_ENTRY, **change})
 
     def test_unknown_and_malformed_versions_are_rejected(self):
-        for version in ("9.9.9", "", "3.10", "latest", "3.10.1; rm -rf /", "../3.10.1",
+        with self.assertRaisesRegex(SystemExit, "No candidate pin for version 9.9.9"):
+            verify.load_pin("9.9.9")
+        for version in ("", "3.10", "latest", "3.10.1; rm -rf /", "../3.10.1",
                         "3.10.1-preview.1", "3.11.0-preview.1", "3.12.0-preview.0",
                         "3.12.0-preview.01", "3.12.0-rc1", "3.13.0-preview.1"):
             with self.subTest(version=version), self.assertRaisesRegex(SystemExit, "is not a version such as"):
