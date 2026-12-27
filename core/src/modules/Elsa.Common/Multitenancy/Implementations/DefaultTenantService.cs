@@ -264,7 +264,7 @@ public class DefaultTenantService(
             catch
             {
                 foreach (var pendingTenant in pendingTenants)
-                    await pendingTenant.Scope.DisposeAsync();
+                    await DisposePendingScopeAsync(pendingTenant);
 
                 throw;
             }
@@ -327,14 +327,7 @@ public class DefaultTenantService(
                         _tenantsDictionary!.TryRemove(tenantId, out _);
                     }
 
-                    try
-                    {
-                        await pendingTenant.Scope.DisposeAsync();
-                    }
-                    catch (Exception e)
-                    {
-                        _serviceScope.ServiceProvider.GetService<ILogger<DefaultTenantService>>()?.LogError(e, "Failed to dispose the scope of tenant {TenantId} after activation failed.", pendingTenant.Tenant.Id);
-                    }
+                    await DisposePendingScopeAsync(pendingTenant);
                 }
             }
             finally
@@ -400,6 +393,19 @@ public class DefaultTenantService(
         if (isReplaced)
         {
             await DisposeReplacedScopeAsync(tenant, scope);
+        }
+    }
+
+    // A scope that fails to dispose must not stop the cleanup of the others, or hide the failure that caused the cleanup.
+    private async Task DisposePendingScopeAsync(PendingTenant pendingTenant)
+    {
+        try
+        {
+            await pendingTenant.Scope.DisposeAsync();
+        }
+        catch (Exception e)
+        {
+            _serviceScope.ServiceProvider.GetService<ILogger<DefaultTenantService>>()?.LogError(e, "Failed to dispose the scope of tenant {TenantId} after its registration or activation failed.", pendingTenant.Tenant.Id);
         }
     }
 

@@ -842,6 +842,43 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
+    public async Task ListAsync_WhenScopeCreationAndCleanupFail_ThrowsTheCreationErrorDisposesEveryScopeAndRetries()
+    {
+        var tenants = CreateTenants(3);
+        var fail = true;
+        var disposeAttempts = 0;
+        var (tenantService, serviceProvider) = await CreateTenantServiceAsync(tenants, scopeFactoryFactory: (accessor, scopes) =>
+        {
+            var disposeFailingFactory = new DisposeCallbackTenantScopeFactory(() =>
+            {
+                disposeAttempts++;
+                return fail ? throw new InvalidOperationException("The scope failed to dispose.") : Task.CompletedTask;
+            }, accessor, scopes);
+            var tenantScopeFactory = Substitute.For<ITenantScopeFactory>();
+            tenantScopeFactory.CreateScope(Arg.Any<Tenant?>()).Returns(call =>
+                fail && call.Arg<Tenant?>() == tenants[2]
+                    ? throw new InvalidOperationException("The scope could not be created.")
+                    : disposeFailingFactory.CreateScope(call.Arg<Tenant?>()));
+            return tenantScopeFactory;
+        });
+
+        try
+        {
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => tenantService.ListAsync().WaitAsync(SafetyTimeout));
+
+            Assert.Equal("The scope could not be created.", exception.Message);
+            Assert.Equal(2, disposeAttempts);
+            fail = false;
+            Assert.Equal(3, (await tenantService.ListAsync().WaitAsync(SafetyTimeout)).Count());
+        }
+        finally
+        {
+            fail = false;
+            await DisposeAsync(tenantService, serviceProvider);
+        }
+    }
+
+    [Fact]
     public async Task ListAsync_WhenFailedTenantScopeDisposalLooksUpTenant_CompletesAndRetries()
     {
         var tenant = CreateTenants(1).Single();
