@@ -310,6 +310,8 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
             .AddSingleton<Microsoft.Extensions.Options.IValidateOptions<Options.TenantExecutionLimitOptions>, Elsa.Extensions.ValidateTenantExecutionLimitOptions>()
             .AddSingleton<ITenantExecutionTracker, InMemoryTenantExecutionTracker>()
+            .AddSingleton<TenantExecutionAdmission>()
+            .AddSingleton<IWorkflowExecutionAdmission>(sp => sp.GetRequiredService<TenantExecutionAdmission>())
             .AddScoped<IStimulusSender, StimulusSender>()
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()
             .AddScoped<IBookmarkBoundWorkflowService, BookmarkBoundWorkflowService>()

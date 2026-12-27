@@ -281,6 +281,13 @@ public class WorkflowRunner(
         var workflow = workflowExecutionContext.Workflow;
         var cancellationToken = workflowExecutionContext.CancellationToken;
 
+        // Admission is decided before a new instance is persisted, so a rejected start leaves no row
+        // behind that could run later or block a retry with the same instance ID. The lease is held for
+        // the whole execution and released when this method returns or throws.
+        var admission = serviceProvider.GetService(typeof(IWorkflowExecutionAdmission)) as IWorkflowExecutionAdmission
+                        ?? workflowExecutionContext.GetService<IWorkflowExecutionAdmission>();
+        using var admissionLease = admission?.Acquire(workflowExecutionContext);
+
         if (requireNewInstance)
         {
             if (workflowExecutionContext.SubStatus != WorkflowSubStatus.Pending)

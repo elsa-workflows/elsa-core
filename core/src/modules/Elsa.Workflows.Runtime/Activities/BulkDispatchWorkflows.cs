@@ -45,6 +45,7 @@ public class BulkDispatchWorkflows : Activity
     private const string DispatchedInstancesCountKey = nameof(DispatchedInstancesCountKey);
     private const string CompletedInstancesCountKey = nameof(CompletedInstancesCountKey);
     private const string WaitsForChildrenKey = "WaitsForChildren";
+    private const string DispatchGenerationKeyPrefix = "BulkDispatchGeneration:";
     private const int ChildPageSize = 100;
     private const int MaxConsecutiveReadFailures = 3;
 
@@ -136,11 +137,17 @@ public class BulkDispatchWorkflows : Activity
         var items = await context.GetItemSource<object>(Items).ToListAsync(context.CancellationToken);
         var count = items.Count;
 
-        // Dispatch the child workflows. Child instance IDs are stable per item (see below), so retrying this
-        // activity after a partial dispatch (e.g. a later child rejected at the tenant queue-depth limit)
-        // re-dispatches the same IDs and already accepted children are skipped instead of duplicated.
+        // Dispatch the child workflows. Child instance IDs are stable per item within one dispatch
+        // generation (see below), so retrying this activity after a partial dispatch (e.g. a later child
+        // rejected at the tenant queue-depth limit) re-dispatches the same IDs and already accepted
+        // children are skipped instead of duplicated. The generation only advances once every child has
+        // been dispatched, so an operator retry that schedules a fresh activity execution still derives
+        // the same IDs, while the next loop iteration derives new ones.
+        var generationKey = DispatchGenerationKeyPrefix + context.NodeId;
+        var generation = context.WorkflowExecutionContext.GetProperty<long>(generationKey);
         for (var index = 0; index < items.Count; index++)
-            await DispatchChildWorkflowAsync(context, items[index], index, waitForCompletion, startNewTrace, count);
+            await DispatchChildWorkflowAsync(context, items[index], index, generation, waitForCompletion, startNewTrace, count);
+        context.WorkflowExecutionContext.SetProperty(generationKey, generation + 1);
 
         // Store the number of dispatched instances for tracking.
         context.SetProperty(DispatchedInstancesCountKey, count);
@@ -173,7 +180,7 @@ public class BulkDispatchWorkflows : Activity
         }
     }
 
-    private async ValueTask<string> DispatchChildWorkflowAsync(ActivityExecutionContext context, object item, int itemIndex, bool waitForCompletion, bool startNewTrace, int scheduledInstancesCount)
+    private async ValueTask<string> DispatchChildWorkflowAsync(ActivityExecutionContext context, object item, int itemIndex, long generation, bool waitForCompletion, bool startNewTrace, int scheduledInstancesCount)
     {
         var workflowDefinitionId = WorkflowDefinitionId.Get(context);
         var workflowDefinitionService = context.GetRequiredService<IWorkflowDefinitionService>();
@@ -227,10 +234,12 @@ public class BulkDispatchWorkflows : Activity
         var workflowDispatcher = context.GetRequiredService<IWorkflowDispatcher>();
         var evaluator = context.GetRequiredService<IExpressionEvaluator>();
         var correlationId = CorrelationIdFunction != null ? await evaluator.EvaluateAsync<string>(CorrelationIdFunction!, context.ExpressionExecutionContext, evaluatorOptions) : null;
-        // Stable per-item child ID derived from the parent instance, this activity execution and the item
-        // index: an operator retry of this activity reproduces the same IDs, and SkipIfInstanceExists below
-        // makes re-dispatching an already accepted child a no-op instead of running it twice.
-        var instanceId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{parentInstanceId}|{context.Id}|{itemIndex}")))[..32].ToLowerInvariant();
+        // Stable per-item child ID derived from the parent instance, this activity node, the dispatch
+        // generation and the item index. It deliberately does not use the activity execution ID: an
+        // operator retry by activity ID schedules a fresh execution with a new ID, which must still
+        // reproduce these child IDs so SkipIfInstanceExists below makes re-dispatching an already
+        // accepted child a no-op instead of running it twice.
+        var instanceId = ComputeChildInstanceId(parentInstanceId, context.NodeId, generation, itemIndex);
         var request = new DispatchWorkflowDefinitionRequest(workflowGraph.Workflow.Identity.Id)
         {
             ParentWorkflowInstanceId = parentInstanceId,
@@ -248,6 +257,9 @@ public class BulkDispatchWorkflows : Activity
         (await workflowDispatcher.DispatchAsync(request, options, context.CancellationToken)).ThrowIfFailed();
         return instanceId;
     }
+
+    internal static string ComputeChildInstanceId(string parentInstanceId, string nodeId, long generation, int itemIndex) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{parentInstanceId}|{nodeId}|{generation}|{itemIndex}")))[..32].ToLowerInvariant();
 
     private async ValueTask OnChildWorkflowCompletedAsync(ActivityExecutionContext context)
     {

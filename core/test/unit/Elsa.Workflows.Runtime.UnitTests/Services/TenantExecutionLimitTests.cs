@@ -13,6 +13,7 @@ using Elsa.Workflows.Runtime.Requests;
 using Elsa.Workflows.Runtime.Responses;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Medallion.Threading;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 
@@ -359,6 +360,7 @@ public class TenantExecutionLimitMiddlewareTests
         var tracker = new InMemoryTenantExecutionTracker();
         var nestedRan = false;
 
+        var outerContext = await CreateContextAsync("tenant-a");
         var middleware = CreateMiddleware(options, tracker, async _ =>
         {
             var nested = CreateMiddleware(options, tracker, _ =>
@@ -366,10 +368,12 @@ public class TenantExecutionLimitMiddlewareTests
                 nestedRan = true;
                 return ValueTask.CompletedTask;
             });
-            await nested.InvokeAsync(await CreateContextAsync("tenant-a"));
+            var childContext = await CreateContextAsync("tenant-a");
+            childContext.ParentWorkflowInstanceId = outerContext.Id;
+            await nested.InvokeAsync(childContext);
         });
 
-        await middleware.InvokeAsync(await CreateContextAsync("tenant-a")).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        await middleware.InvokeAsync(outerContext).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(nestedRan);
         Assert.Equal(new TenantExecutionCounts(0, 0), tracker.GetCounts("tenant-a"));
@@ -407,6 +411,8 @@ public class TenantExecutionLimitMiddlewareTests
         };
         var tracker = new InMemoryTenantExecutionTracker();
         var childContext = await CreateContextAsync("tenant-a");
+        var outerContext = await CreateContextAsync("tenant-a");
+        childContext.ParentWorkflowInstanceId = outerContext.Id;
 
         var middleware = CreateMiddleware(options, tracker, async ctx =>
         {
@@ -423,7 +429,7 @@ public class TenantExecutionLimitMiddlewareTests
 
         // Neither the child nor the outer execution surfaces the timeout as an exception, so both runners
         // can commit their cancelled state.
-        await middleware.InvokeAsync(await CreateContextAsync("tenant-a")).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        await middleware.InvokeAsync(outerContext).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(new TenantExecutionCounts(0, 0), tracker.GetCounts("tenant-a"));
     }
 
@@ -432,7 +438,8 @@ public class TenantExecutionLimitMiddlewareTests
     {
         var monitor = Substitute.For<IOptionsMonitor<TenantExecutionLimitOptions>>();
         monitor.CurrentValue.Returns(options);
-        return new TenantExecutionLimitMiddleware(next, new TenantExecutionLimitResolver(monitor), tracker);
+        var resolver = new TenantExecutionLimitResolver(monitor);
+        return new TenantExecutionLimitMiddleware(next, resolver, new TenantExecutionAdmission(resolver, tracker));
     }
 
     private static async Task<WorkflowExecutionContext> CreateContextAsync(string tenantId)
@@ -544,5 +551,183 @@ public class DispatchWorkflowCommandHandlerRequeueTests
             callback(state);
             return Substitute.For<ITimer>();
         }
+    }
+}
+
+public class TenantExecutionAdmissionTests
+{
+    [Fact]
+    public async Task Acquire_InlineChildOfAdmittedInstance_HoldsNoSecondSlot_UnrelatedWorkRejected()
+    {
+        var options = new TenantExecutionLimitOptions
+        {
+            Default = new TenantExecutionLimits { MaxConcurrentInstances = 1 }
+        };
+        var tracker = new InMemoryTenantExecutionTracker();
+        var monitor = Substitute.For<IOptionsMonitor<TenantExecutionLimitOptions>>();
+        monitor.CurrentValue.Returns(options);
+        var admission = new TenantExecutionAdmission(new TenantExecutionLimitResolver(monitor), tracker);
+
+        var parent = await CreateContextAsync("tenant-a");
+        using var parentLease = admission.Acquire(parent);
+        Assert.Equal(1, tracker.GetCounts("tenant-a").Running);
+
+        // Inline child of the admitted instance: no second slot, no rejection against its own parent.
+        var child = await CreateContextAsync("tenant-a");
+        child.ParentWorkflowInstanceId = parent.Id;
+        using var childLease = admission.Acquire(child);
+        Assert.Equal(1, tracker.GetCounts("tenant-a").Running);
+
+        // Unrelated work started from inside the parent (e.g. Task.Run) still needs its own slot.
+        var unrelated = await CreateContextAsync("tenant-a");
+        var fault = Assert.Throws<Elsa.Workflows.Exceptions.FaultException>(() => admission.Acquire(unrelated));
+        Assert.Equal(RuntimeFaultCodes.TenantExecutionLimitExceeded, fault.Code);
+    }
+
+    private static async Task<WorkflowExecutionContext> CreateContextAsync(string tenantId)
+    {
+        var context = (await new ActivityTestFixture(new WriteLine("test")).BuildAsync()).WorkflowExecutionContext;
+        context.TenantId = tenantId;
+        return context;
+    }
+}
+
+public class BulkDispatchChildInstanceIdTests
+{
+    [Fact]
+    public void ComputeChildInstanceId_StableWithinGeneration_DiffersAcrossGenerationsAndItems()
+    {
+        // An operator retry schedules a fresh activity execution, but the generation has not advanced
+        // (the first attempt faulted partway), so the same child IDs are derived and accepted children
+        // are skipped instead of duplicated.
+        var first = Elsa.Workflows.Runtime.Activities.BulkDispatchWorkflows.ComputeChildInstanceId("parent-1", "node-1", 0, 0);
+        var retry = Elsa.Workflows.Runtime.Activities.BulkDispatchWorkflows.ComputeChildInstanceId("parent-1", "node-1", 0, 0);
+        var nextItem = Elsa.Workflows.Runtime.Activities.BulkDispatchWorkflows.ComputeChildInstanceId("parent-1", "node-1", 0, 1);
+        var nextLoopIteration = Elsa.Workflows.Runtime.Activities.BulkDispatchWorkflows.ComputeChildInstanceId("parent-1", "node-1", 1, 0);
+
+        Assert.Equal(first, retry);
+        Assert.NotEqual(first, nextItem);
+        Assert.NotEqual(first, nextLoopIteration);
+    }
+}
+
+public class WorkflowResumerTenantLimitTests
+{
+    [Fact]
+    public async Task Resume_FanOutLaterMatchRejected_DefersOnlyThatBookmark_EarlierMatchNotReplayed()
+    {
+        var tracker = new InMemoryTenantExecutionTracker();
+        var bookmarkStore = Substitute.For<IBookmarkStore>();
+        bookmarkStore.FindManyAsync(Arg.Any<Elsa.Workflows.Runtime.Filters.BookmarkFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IEnumerable<Elsa.Workflows.Runtime.Entities.StoredBookmark>>(
+            [
+                new() { Id = "bookmark-1", WorkflowInstanceId = "instance-1", Hash = "hash" },
+                new() { Id = "bookmark-2", WorkflowInstanceId = "instance-2", Hash = "hash" }
+            ]));
+
+        var client1 = Substitute.For<IWorkflowClient>();
+        client1.RunInstanceAsync(Arg.Any<Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceResponse { WorkflowInstanceId = "instance-1", Status = WorkflowStatus.Running });
+        var client2 = Substitute.For<IWorkflowClient>();
+        client2.RunInstanceAsync(Arg.Any<Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>())
+            .Returns<Task<Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceResponse>>(_ => throw new Elsa.Workflows.Exceptions.FaultException(
+                RuntimeFaultCodes.TenantExecutionLimitExceeded, RuntimeFaultCategories.Dispatch, DefaultFaultTypes.System, "at limit"));
+
+        var workflowRuntime = Substitute.For<IWorkflowRuntime>();
+        workflowRuntime.CreateClientAsync("instance-1", Arg.Any<CancellationToken>()).Returns(new ValueTask<IWorkflowClient>(client1));
+        workflowRuntime.CreateClientAsync("instance-2", Arg.Any<CancellationToken>()).Returns(new ValueTask<IWorkflowClient>(client2));
+
+        var lockProvider = Substitute.For<Medallion.Threading.IDistributedLockProvider>();
+        lockProvider.AcquireLockAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<Medallion.Threading.IDistributedSynchronizationHandle>(Substitute.For<Medallion.Threading.IDistributedSynchronizationHandle>()));
+
+        var tenantAccessor = Substitute.For<ITenantAccessor>();
+        tenantAccessor.TenantId.Returns("tenant-a");
+
+        var commandSender = Substitute.For<ICommandSender>();
+        var deferred = new TaskCompletionSource<DispatchWorkflowInstanceCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
+        commandSender.SendAsync(Arg.Any<DispatchWorkflowInstanceCommand>(), Arg.Any<ICommandStrategy>(), Arg.Any<IDictionary<object, object>>(), Arg.Any<CancellationToken>())
+            .Returns(call => { deferred.TrySetResult(call.Arg<DispatchWorkflowInstanceCommand>()); return Task.CompletedTask; });
+        var services = new ServiceCollection();
+        services.AddSingleton(commandSender);
+        await using var provider = services.BuildServiceProvider();
+
+        var resumer = new WorkflowResumer(
+            workflowRuntime,
+            bookmarkStore,
+            Substitute.For<IStimulusHasher>(),
+            lockProvider,
+            Microsoft.Extensions.Options.Options.Create(new Elsa.Common.DistributedHosting.DistributedLockingOptions()),
+            NullLogger<WorkflowResumer>.Instance,
+            tenantAccessor,
+            tracker,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new ImmediateTimeProvider());
+
+        var responses = (await resumer.ResumeAsync(new Elsa.Workflows.Runtime.Filters.BookmarkFilter { Hash = "hash" })).ToList();
+
+        // Both matches are accounted for: the first resumed, the second deferred as its own unit of
+        // work instead of replaying the whole stimulus or being dropped.
+        Assert.Equal(2, responses.Count);
+        var deferredCommand = await deferred.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("instance-2", deferredCommand.InstanceId);
+        Assert.Equal("bookmark-2", deferredCommand.BookmarkId);
+        await client1.Received(1).RunInstanceAsync(Arg.Any<Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    private sealed class ImmediateTimeProvider : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            callback(state);
+            return Substitute.For<ITimer>();
+        }
+    }
+}
+
+public class BookmarkQueueProcessorTenantLimitTests
+{
+    [Fact]
+    public async Task Process_TenantLimitFault_RetainsItemWithoutConsumingDeliveryAttempt()
+    {
+        var item = new Elsa.Workflows.Runtime.Entities.BookmarkQueueItem
+        {
+            Id = "item-1",
+            WorkflowInstanceId = "instance-1",
+            StimulusHash = "hash",
+            DeliveryAttempts = 2
+        };
+        var store = Substitute.For<IBookmarkQueueStore>();
+        store.FindManyAsync(
+                Arg.Any<Elsa.Workflows.Runtime.Filters.BookmarkQueueFilter>(),
+                Arg.Any<Elsa.Workflows.Runtime.OrderDefinitions.BookmarkQueueItemOrder<DateTimeOffset>>(),
+                Arg.Any<Elsa.Common.Models.PageArgs>(),
+                Arg.Any<CancellationToken>())
+            .Returns([item]);
+
+        var workflowResumer = Substitute.For<IWorkflowResumer>();
+        workflowResumer.ResumeAsync(
+                Arg.Any<Elsa.Workflows.Runtime.Filters.BookmarkFilter>(),
+                Arg.Any<ResumeBookmarkOptions>(),
+                Arg.Any<CancellationToken>())
+            .Returns<Task<IEnumerable<Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceResponse>>>(_ =>
+                throw new Elsa.Workflows.Exceptions.FaultException(
+                    RuntimeFaultCodes.TenantExecutionLimitExceeded, RuntimeFaultCategories.Dispatch, DefaultFaultTypes.System, "at limit"));
+
+        var processor = new BookmarkQueueProcessor(
+            store,
+            Substitute.For<IBookmarkQueueDeadLetterManager>(),
+            workflowResumer,
+            Substitute.For<Elsa.Common.ISystemClock>(),
+            Microsoft.Extensions.Options.Options.Create(new Elsa.Workflows.Runtime.Options.BookmarkQueuePurgeOptions { MaxDeliveryAttempts = 3 }),
+            NullLogger<BookmarkQueueProcessor>.Instance);
+
+        await processor.ProcessAsync();
+
+        // Congestion is not a failed delivery: the item stays queued with its attempts untouched and
+        // is neither saved as a failure nor dead-lettered.
+        Assert.Equal(2, item.DeliveryAttempts);
+        await store.DidNotReceiveWithAnyArgs().SaveAsync(default!, default);
+        await store.DidNotReceiveWithAnyArgs().DeleteAsync(default(Elsa.Workflows.Runtime.Filters.BookmarkQueueFilter)!, default);
     }
 }

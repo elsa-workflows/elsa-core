@@ -1,10 +1,14 @@
 using Elsa.Common.DistributedHosting;
+using Elsa.Common.Multitenancy;
+using Elsa.Workflows.Exceptions;
 using Elsa.Workflows.Helpers;
+using Elsa.Workflows.Runtime.Commands;
 using Elsa.Workflows.Runtime.Exceptions;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.Runtime.Options;
 using Medallion.Threading;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -17,7 +21,11 @@ public class WorkflowResumer(
     IStimulusHasher stimulusHasher,
     IDistributedLockProvider distributedLockProvider,
     IOptions<DistributedLockingOptions> distributedLockingOptions,
-    ILogger<WorkflowResumer> logger) : IWorkflowResumer
+    ILogger<WorkflowResumer> logger,
+    ITenantAccessor? tenantAccessor = null,
+    ITenantExecutionTracker? tenantExecutionTracker = null,
+    IServiceScopeFactory? serviceScopeFactory = null,
+    TimeProvider? timeProvider = null) : IWorkflowResumer
 {
     /// <inheritdoc />
     public Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync<TActivity>(object stimulus, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default) where TActivity : IActivity
@@ -127,6 +135,29 @@ public class WorkflowResumer(
                 {
                     // The workflow instance does not (yet) exist in the DB.
                     logger.LogDebug("No workflow instance with ID {WorkflowInstanceId} found for bookmark {BookmarkId} at this time.", bookmark.WorkflowInstanceId, bookmark.Id);
+                }
+                catch (FaultException e) when (e.Code == RuntimeFaultCodes.TenantExecutionLimitExceeded && tenantAccessor != null && tenantExecutionTracker != null && serviceScopeFactory != null)
+                {
+                    // Defer only this bookmark's resume and keep going with the rest of the fan-out:
+                    // replaying the whole stimulus would resume the earlier matches a second time, and
+                    // dropping this one would silently lose an accepted event. The deferred response
+                    // tells callers (for example the bookmark queue) the work was preserved, not lost.
+                    var tenantId = tenantAccessor.TenantId.NormalizeTenantId();
+                    logger.LogDebug(e, "Tenant {TenantId} is at its concurrency limit; deferring resume of workflow instance {WorkflowInstanceId} bookmark {BookmarkId}", tenantId, bookmark.WorkflowInstanceId, bookmark.Id);
+                    TenantLimitDeferredDispatch.Defer(
+                        new DispatchWorkflowInstanceCommand(bookmark.WorkflowInstanceId)
+                        {
+                            BookmarkId = bookmark.Id,
+                            Input = options?.Input,
+                            Properties = options?.Properties
+                        },
+                        tenantId, serviceScopeFactory, tenantExecutionTracker, logger, timeProvider ?? TimeProvider.System);
+                    responses.Add(new RunWorkflowInstanceResponse
+                    {
+                        WorkflowInstanceId = bookmark.WorkflowInstanceId,
+                        Status = WorkflowStatus.Running,
+                        SubStatus = WorkflowSubStatus.Suspended
+                    });
                 }
             }
 

@@ -2,22 +2,23 @@ using Elsa.Common.Multitenancy;
 using Elsa.Mediator;
 using Elsa.Mediator.Contracts;
 using Elsa.Mediator.Models;
+using Elsa.Tenants.Mediator;
+using Elsa.Workflows.Exceptions;
 using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Commands;
 using Elsa.Workflows.Runtime.Messages;
-using Elsa.Workflows.Exceptions;
 using Elsa.Workflows.Runtime.Notifications;
-using Elsa.Tenants.Mediator;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Elsa.Workflows.Runtime.Handlers;
 
 // ReSharper disable once UnusedType.Global
 [UsedImplicitly]
-internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IWorkflowRuntime workflowRuntime, INotificationSender notificationSender, ITenantAccessor tenantAccessor, ITenantExecutionTracker tenantExecutionTracker, IServiceScopeFactory serviceScopeFactory, ILogger<DispatchWorkflowCommandHandler> logger, TimeProvider timeProvider) :
+internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IWorkflowRuntime workflowRuntime, INotificationSender notificationSender, ITenantAccessor tenantAccessor, ITenantExecutionTracker tenantExecutionTracker, IServiceScopeFactory serviceScopeFactory, ILogger<DispatchWorkflowCommandHandler> logger, TimeProvider timeProvider, IHostApplicationLifetime? hostApplicationLifetime = null) :
     ICommandHandler<DispatchTriggerWorkflowsCommand>,
     ICommandHandler<DispatchWorkflowDefinitionCommand>,
     ICommandHandler<DispatchWorkflowInstanceCommand>,
@@ -146,31 +147,13 @@ internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IW
         {
             var tenantId = tenantAccessor.TenantId.NormalizeTenantId();
             logger.LogDebug(e, "Tenant {TenantId} is at its concurrency limit; re-queuing the accepted dispatch command for a later attempt", tenantId);
-            // The re-queued command counts as queued again (bypassing the queue-depth cap: it was already
-            // accepted) so its next pickup releases a slot it actually owns.
-            tenantExecutionTracker.TryAcquireQueueSlot(tenantId, null);
-            _ = RequeueAsync(command, tenantId);
+            if (hostApplicationLifetime?.ApplicationStopping.IsCancellationRequested == true)
+                logger.LogWarning("Host is stopping; the dispatch command deferred by the tenant concurrency limit for tenant {TenantId} may not be re-queued", tenantId);
+            TenantLimitDeferredDispatch.Defer(command, tenantId, serviceScopeFactory, tenantExecutionTracker, logger, timeProvider);
             return Unit.Instance;
         }
     }
 
-    private async Task RequeueAsync<TCommand>(TCommand command, string tenantId) where TCommand : ICommand<Unit>
-    {
-        try
-        {
-            await Task.Delay(RequeueDelay, timeProvider);
-            using var scope = serviceScopeFactory.CreateScope();
-            var commandSender = scope.ServiceProvider.GetRequiredService<ICommandSender>();
-            await commandSender.SendAsync(command, CommandStrategy.Background, TenantHeaders.CreateHeaders(tenantId), CancellationToken.None);
-        }
-        catch (Exception e)
-        {
-            tenantExecutionTracker.ReleaseQueueSlot(tenantId);
-            logger.LogError(e, "Failed to re-queue a dispatch command deferred by the tenant concurrency limit for tenant {TenantId}", tenantId);
-        }
-    }
-
-    private static readonly TimeSpan RequeueDelay = TimeSpan.FromSeconds(5);
 
     // The dispatch command has been picked up, so it is no longer queued. Releasing here, rather than when
     // execution starts, also covers commands that end without executing (for example an instance that already
