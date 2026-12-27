@@ -35,6 +35,8 @@ def select_suites(routes, event, branch, paths=(), suite=None):
         if suite not in routes or not routes[suite]["manual"]:
             raise ValueError(f"Unknown manual CI suite: {suite}")
         return {key: key == suite for key in routes}
+    if event == "schedule":
+        return {key: route.get("nightly", False) for key, route in routes.items()}
 
     ci_patterns = [pattern_regex(glob) for glob in CI_PATHS]
     ci_changed = paths is None or any(pattern.fullmatch(path) for path in paths for pattern in ci_patterns)
@@ -70,7 +72,7 @@ def main():
     event = os.environ["GITHUB_EVENT_NAME"]
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     branch = payload["pull_request"]["base"]["ref"] if event == "pull_request" else os.environ["GITHUB_REF_NAME"]
-    paths = () if event == "workflow_dispatch" else changed_paths(event, payload)
+    paths = () if event in ("workflow_dispatch", "schedule") else changed_paths(event, payload)
     routes = json.loads(ROUTES.read_bytes())
     suites = select_suites(routes, event, branch, paths, os.environ.get("CI_SUITE"))
     print("Selected CI suites:", ", ".join(key for key, enabled in suites.items() if enabled) or "none")

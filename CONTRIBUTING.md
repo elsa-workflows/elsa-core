@@ -58,7 +58,7 @@ Templates retains the independent `Elsa.Templates` 3.9.0 pack identity and versi
 
 ### CI and release workflows
 
-[PR checks](.github/workflows/pr.yml) runs the .NET solution build through NUKE and selects additional suites from the complete Git diff using [the suite path filters](scripts/ci/pr-paths.json). Update those filters when a suite takes on new inputs. Changes to the workflow or filters exercise all eligible PR suites. On pushes to `main`, only the package publication checks and Docker smoke tests are eligible, and both still use their input paths.
+[PR checks](.github/workflows/pr.yml) runs the .NET solution build through NUKE and selects additional suites from the complete Git diff using [the suite path filters](scripts/ci/pr-paths.json). Update those filters when a suite takes on new inputs. Changes to the workflow or filters exercise all eligible PR suites. The package and migration proofs (`nightly` in the filters) run every night on `main`; a pull request runs them only when it changes the proof itself. A failed nightly run files the issue `Nightly proofs fail on main`. On pushes to `main`, only the package publication checks and Docker smoke tests are eligible, and both still use their input paths.
 
 Maintainers can run an individual suite from **Actions → PR checks → Run workflow**. The `persisted-upgrade` suite suspends workflows using released 3.8.4 and 3.9.0 packages and resumes and verifies them using released 3.10.2 packages across .NET 8, 9, and 10. The checked-in fixture uses public NuGet packages pinned to their source commits.
 
