@@ -978,6 +978,39 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
+    public async Task FindAsync_WhileProviderIsLoadingTenants_WaitsForInitializedDictionary()
+    {
+        var providerStarted = NewGate();
+        var releaseProvider = NewGate();
+        var (tenantService, serviceProvider) = await CreateTenantServiceAsync([]);
+        var tenantsProvider = serviceProvider.GetRequiredService<ITenantsProvider>();
+        tenantsProvider.ListAsync(Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            providerStarted.SetResult();
+            await releaseProvider.Task;
+            return [];
+        });
+
+        try
+        {
+            var initialization = tenantService.ListAsync();
+            await providerStarted.Task.WaitAsync(SafetyTimeout);
+
+            var lookup = tenantService.FindAsync(Tenant.DefaultTenantId);
+
+            Assert.False(lookup.IsCompleted);
+            releaseProvider.SetResult();
+            await Task.WhenAll(initialization, lookup).WaitAsync(SafetyTimeout);
+            Assert.Same(Tenant.Default, await lookup);
+        }
+        finally
+        {
+            releaseProvider.TrySetResult();
+            await DisposeAsync(tenantService, serviceProvider);
+        }
+    }
+
+    [Fact]
     public async Task ActivateTenantsAsync_WhileInitializationIsRunning_WaitsForInitialization()
     {
         var tenants = CreateTenants(2);
