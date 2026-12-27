@@ -43,6 +43,17 @@ class SelectPrSuitesTests(unittest.TestCase):
         self.assertEqual(set(self.routes), self.selected(".github/workflows/pr.yml"))
         self.assertEqual({"docker-smoke", "package-gates"}, self.selected("scripts/ci/pr-paths.json", event="push"))
 
+    def test_proof_suites_run_nightly_and_when_the_proof_itself_changes(self):
+        proofs = {"admission-proof", "execution-cycle-proof", "import-rehearsal", "consolidated-package-proof",
+                  "studio-package-provenance", "slack-package-proof"}
+        self.assertEqual(proofs, self.selected(event="schedule"))
+        product_change = self.selected("core/src/modules/Elsa.Workflows.Core/Elsa.Workflows.Core.csproj",
+                                       "Directory.Packages.props", "studio/src/framework/Elsa.Studio.Core/Feature.cs")
+        self.assertIn("compile", product_change)
+        self.assertEqual(set(), proofs & product_change)
+        self.assertLessEqual({"admission-proof", "import-rehearsal"},
+                             self.selected("scripts/integration-program/run_admission_proof.py"))
+
     def test_unavailable_push_base_selects_both_suites(self):
         self.assertEqual({"docker-smoke", "package-gates"}, {
             key for key, enabled in select_suites(self.routes, "push", "main", None).items() if enabled
