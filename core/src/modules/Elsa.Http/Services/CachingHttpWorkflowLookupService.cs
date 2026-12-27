@@ -31,6 +31,7 @@ public class CachingHttpWorkflowLookupService(
 
             // Taken before the lookup, so that a trigger change during the lookup expires a "not found" result.
             var triggerChangeToken = cache.GetToken(CachingTriggerStore.CacheInvalidationTokenKey);
+            var sharedChangeToken = cache.GetToken(HttpWorkflowsCacheManager.SharedChangeTokenKey);
             var result = await decoratedService.FindWorkflowAsync(bookmarkHash, cancellationToken);
 
             // A tenant finds no workflow while it overrides the tenant-agnostic workflow of the route; any trigger change can end that.
@@ -49,7 +50,7 @@ public class CachingHttpWorkflowLookupService(
             entry.AddExpirationToken(changeToken);
 
             if (workflowGraph.Workflow.Identity.TenantId == Tenant.AgnosticTenantId)
-                entry.AddExpirationToken(cache.GetToken(HttpWorkflowsCacheManager.SharedChangeTokenKey));
+                entry.AddExpirationToken(sharedChangeToken);
 
             return result;
         });

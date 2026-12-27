@@ -2,11 +2,12 @@ using Elsa.Caching;
 using Elsa.Common.Multitenancy;
 using Elsa.Http.Bookmarks;
 using Elsa.Workflows;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Http.Services;
 
 /// <inheritdoc />
-public class HttpWorkflowsCacheManager(ICacheManager cache, IHasher bookmarkHasher, ITenantAccessor tenantAccessor, ITenantsProvider? tenantsProvider = null) : IHttpWorkflowsCacheManager
+public class HttpWorkflowsCacheManager(ICacheManager cache, IHasher bookmarkHasher, ITenantAccessor tenantAccessor, IServiceScopeFactory? serviceScopeFactory = null) : IHttpWorkflowsCacheManager
 {
     public static readonly string SharedChangeTokenKey = $"{typeof(HttpWorkflowsCacheManager).FullName}:shared:changeToken";
 
@@ -46,13 +47,15 @@ public class HttpWorkflowsCacheManager(ICacheManager cache, IHasher bookmarkHash
     {
         await cache.TriggerTokenAsync(SharedChangeTokenKey, cancellationToken);
 
-        if (!string.IsNullOrEmpty(tenantAccessor.TenantId) || tenantsProvider == null)
+        if (tenantAccessor.Tenant != null || serviceScopeFactory == null)
         {
             await cache.TriggerTokenAsync(changeTokenKey, cancellationToken);
             return;
         }
 
         await cache.TriggerTokenAsync(changeTokenKey, cancellationToken);
+        using var scope = serviceScopeFactory.CreateScope();
+        var tenantsProvider = scope.ServiceProvider.GetRequiredService<ITenantsProvider>();
         var tenantIds = (await tenantsProvider.ListAsync(cancellationToken)).Select(x => x.Id.NormalizeTenantId()).Append(Tenant.DefaultTenantId).Distinct();
         foreach (var tenantId in tenantIds)
             await cache.TriggerTokenAsync(TenantPrefix(tenantId) + changeTokenKey, cancellationToken);

@@ -7,6 +7,7 @@ using Elsa.Workflows;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Models;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
 namespace Elsa.Http.UnitTests.Services;
@@ -23,7 +24,8 @@ public class HttpWorkflowsCacheManagerTests
 
     public HttpWorkflowsCacheManagerTests()
     {
-        _manager = new(_cache, Substitute.For<IHasher>(), _tenantAccessor, _tenantsProvider);
+        var services = new ServiceCollection().AddScoped(_ => _tenantsProvider).BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        _manager = new(_cache, Substitute.For<IHasher>(), _tenantAccessor, services.GetRequiredService<IServiceScopeFactory>());
     }
 
     [Fact]
@@ -72,6 +74,20 @@ public class HttpWorkflowsCacheManagerTests
     }
 
     [Fact]
+    public async Task Eviction_WithDefaultTenant_DoesNotInvalidateOtherPrivateTokens()
+    {
+        _tenantAccessor.TenantId.Returns("tenant-a");
+        var tenantAToken = _cache.GetToken(_manager.GetWorkflowChangeTokenKey("definition"));
+
+        _tenantAccessor.Tenant.Returns(Tenant.Default);
+        _tenantAccessor.TenantId.Returns(Tenant.DefaultTenantId);
+        await _manager.EvictWorkflowAsync("definition");
+
+        Assert.False(tenantAToken.HasChanged);
+        await _tenantsProvider.DidNotReceive().ListAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task SharedWorkflowLookup_IsInvalidatedAcrossTenants()
     {
         var workflow = new Workflow
@@ -82,14 +98,57 @@ public class HttpWorkflowsCacheManagerTests
         var decorated = Substitute.For<IHttpWorkflowLookupService>();
         decorated.FindWorkflowAsync("bookmark").Returns(new HttpWorkflowLookupResult(graph, []));
         var lookup = new CachingHttpWorkflowLookupService(decorated, _manager, _tenantAccessor);
-        _tenantAccessor.TenantId.Returns("tenant-a");
-        _tenantAccessor.Tenant.Returns(new Tenant { Id = "tenant-a" });
+        _tenantAccessor.TenantId.Returns("tenant-b");
+        _tenantAccessor.Tenant.Returns(new Tenant { Id = "tenant-b" });
 
         await lookup.FindWorkflowAsync("bookmark");
+        await lookup.FindWorkflowAsync("bookmark");
+        await decorated.Received(1).FindWorkflowAsync("bookmark");
+
+        _tenantAccessor.TenantId.Returns("tenant-a");
+        _tenantAccessor.Tenant.Returns(new Tenant { Id = "tenant-a" });
         await _manager.EvictWorkflowAsync("definition");
+
+        _tenantAccessor.TenantId.Returns("tenant-b");
+        _tenantAccessor.Tenant.Returns(new Tenant { Id = "tenant-b" });
         await lookup.FindWorkflowAsync("bookmark");
 
         await decorated.Received(2).FindWorkflowAsync("bookmark");
+    }
+
+    [Fact]
+    public async Task SharedWorkflowLookup_EvictedDuringLookup_DoesNotCacheStaleResult()
+    {
+        var workflow = new Workflow
+        {
+            Identity = new("definition", 1, "version", Tenant.AgnosticTenantId)
+        };
+        var graph = new WorkflowGraph(workflow, new ActivityNode(workflow, string.Empty), []);
+        var lookupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var decorated = Substitute.For<IHttpWorkflowLookupService>();
+#pragma warning disable CS8620 // NSubstitute's Returns overload drops the interface's nullable result annotation for async callbacks.
+        decorated.FindWorkflowAsync("bookmark").Returns(_ => LookupAsync());
+#pragma warning restore CS8620
+        var lookup = new CachingHttpWorkflowLookupService(decorated, _manager, _tenantAccessor);
+        _tenantAccessor.Tenant.Returns(Tenant.Default);
+        _tenantAccessor.TenantId.Returns(Tenant.DefaultTenantId);
+
+        var pendingLookup = lookup.FindWorkflowAsync("bookmark");
+        await lookupStarted.Task;
+        await _manager.EvictWorkflowAsync("definition");
+        releaseLookup.SetResult();
+        await pendingLookup;
+        await lookup.FindWorkflowAsync("bookmark");
+
+        await decorated.Received(2).FindWorkflowAsync("bookmark");
+
+        async Task<HttpWorkflowLookupResult> LookupAsync()
+        {
+            lookupStarted.TrySetResult();
+            await releaseLookup.Task;
+            return new(graph, []);
+        }
     }
 
     [Fact]
