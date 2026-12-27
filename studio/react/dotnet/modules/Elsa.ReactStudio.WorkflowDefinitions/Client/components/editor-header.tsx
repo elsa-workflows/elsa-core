@@ -262,7 +262,7 @@ export function EditorHeader(p: EditorHeaderProps) {
                 >
                   {_t("Auto-save")}</DropdownMenuCheckboxItem>
                 <DropdownMenuItem onClick={p.onSaveAs}>
-                  <Copy /> {_t("Save a copy…")}</DropdownMenuItem>
+                  <Copy /> {_t("Save as…")}</DropdownMenuItem>
               </>
             )}
             {p.canRetract && definition.isPublished && !p.viewingOldVersion && (
