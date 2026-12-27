@@ -433,6 +433,40 @@ public class TenantExecutionLimitMiddlewareTests
         Assert.Equal(new TenantExecutionCounts(0, 0), tracker.GetCounts("tenant-a"));
     }
 
+    [Fact]
+    public async Task Invoke_UnrelatedRunnerInsideOtherPipeline_KeepsOwnExecutionTimeout()
+    {
+        var options = new TenantExecutionLimitOptions
+        {
+            Tenants = { ["tenant-b"] = new TenantExecutionLimits { MaxExecutionTime = TimeSpan.FromMilliseconds(50) } }
+        };
+        var tracker = new InMemoryTenantExecutionTracker();
+        var outerContext = await CreateContextAsync("tenant-a");
+        var innerContext = await CreateContextAsync("tenant-b");
+
+        var middleware = CreateMiddleware(options, tracker, async _ =>
+        {
+            // Simulate the runner acquiring admission for an unrelated tenant-b instance from inside
+            // tenant-a's pipeline. Admission looks nested by instance id, but there is no parent chain,
+            // so tenant-b must still get its own timeout instead of sharing tenant-a's unset budget.
+            var monitor = Substitute.For<IOptionsMonitor<TenantExecutionLimitOptions>>();
+            monitor.CurrentValue.Returns(options);
+            var admission = new TenantExecutionAdmission(new TenantExecutionLimitResolver(monitor), tracker);
+            using var runnerLease = admission.Acquire(innerContext);
+            var inner = CreateMiddleware(options, tracker, async ctx =>
+            {
+                while (ctx.SubStatus != WorkflowSubStatus.Cancelled)
+                    await Task.Delay(10);
+            });
+            await inner.InvokeAsync(innerContext);
+        });
+
+        await middleware.InvokeAsync(outerContext).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(WorkflowSubStatus.Cancelled, innerContext.SubStatus);
+        Assert.NotEqual(WorkflowSubStatus.Cancelled, outerContext.SubStatus);
+    }
+
     private static TenantExecutionLimitMiddleware CreateMiddleware(
         TenantExecutionLimitOptions options, InMemoryTenantExecutionTracker tracker, WorkflowMiddlewareDelegate next)
     {
@@ -608,6 +642,12 @@ public class BulkDispatchChildInstanceIdTests
         Assert.Equal(first, retry);
         Assert.NotEqual(first, nextItem);
         Assert.NotEqual(first, nextLoopIteration);
+
+        // The waiting bookmark identity is stable for the same generation too, so a reused child
+        // completes the retried activity execution instead of targeting the faulted one.
+        var waiting = Elsa.Workflows.Runtime.Activities.BulkDispatchWorkflows.ComputeWaitingBookmarkId("parent-1", "node-1", 0);
+        Assert.Equal(waiting, Elsa.Workflows.Runtime.Activities.BulkDispatchWorkflows.ComputeWaitingBookmarkId("parent-1", "node-1", 0));
+        Assert.NotEqual(waiting, Elsa.Workflows.Runtime.Activities.BulkDispatchWorkflows.ComputeWaitingBookmarkId("parent-1", "node-1", 1));
     }
 }
 
@@ -644,12 +684,10 @@ public class WorkflowResumerTenantLimitTests
         var tenantAccessor = Substitute.For<ITenantAccessor>();
         tenantAccessor.TenantId.Returns("tenant-a");
 
-        var commandSender = Substitute.For<ICommandSender>();
-        var deferred = new TaskCompletionSource<DispatchWorkflowInstanceCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
-        commandSender.SendAsync(Arg.Any<DispatchWorkflowInstanceCommand>(), Arg.Any<ICommandStrategy>(), Arg.Any<IDictionary<object, object>>(), Arg.Any<CancellationToken>())
-            .Returns(call => { deferred.TrySetResult(call.Arg<DispatchWorkflowInstanceCommand>()); return Task.CompletedTask; });
+        var bookmarkQueue = Substitute.For<IBookmarkQueue>();
+        NewBookmarkQueueItem? enqueuedItem = null;
+        await bookmarkQueue.EnqueueAsync(Arg.Do<NewBookmarkQueueItem>(item => enqueuedItem = item), Arg.Any<CancellationToken>());
         var services = new ServiceCollection();
-        services.AddSingleton(commandSender);
         await using var provider = services.BuildServiceProvider();
 
         var resumer = new WorkflowResumer(
@@ -662,17 +700,29 @@ public class WorkflowResumerTenantLimitTests
             tenantAccessor,
             tracker,
             provider.GetRequiredService<IServiceScopeFactory>(),
-            new ImmediateTimeProvider());
+            new ImmediateTimeProvider(),
+            bookmarkQueue);
 
         var responses = (await resumer.ResumeAsync(new Elsa.Workflows.Runtime.Filters.BookmarkFilter { Hash = "hash" })).ToList();
 
-        // Both matches are accounted for: the first resumed, the second deferred as its own unit of
-        // work instead of replaying the whole stimulus or being dropped.
+        // Both matches are accounted for: the first resumed, the second persisted as an exact-bookmark
+        // queue item before success is reported, instead of replaying the whole stimulus or being lost
+        // with an in-memory deferred task if the process stops.
         Assert.Equal(2, responses.Count);
-        var deferredCommand = await deferred.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("instance-2", deferredCommand.InstanceId);
-        Assert.Equal("bookmark-2", deferredCommand.BookmarkId);
+        Assert.NotNull(enqueuedItem);
+        Assert.Equal("instance-2", enqueuedItem.WorkflowInstanceId);
+        Assert.Equal("bookmark-2", enqueuedItem.BookmarkId);
+        Assert.Equal("bookmark-2", enqueuedItem.Options!.Properties![WorkflowResumer.TenantLimitDeferredBookmarkProperty]);
         await client1.Received(1).RunInstanceAsync(Arg.Any<Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>());
+
+        // Processing that exact queued item while still at the limit rethrows, so the queue processor
+        // retains the same durable item rather than enqueueing a replacement on every pass.
+        var fault = await Assert.ThrowsAsync<Elsa.Workflows.Exceptions.FaultException>(() =>
+            resumer.ResumeAsync(
+                new Elsa.Workflows.Runtime.Filters.BookmarkFilter { BookmarkId = "bookmark-2" },
+                enqueuedItem.Options));
+        Assert.Equal(RuntimeFaultCodes.TenantExecutionLimitExceeded, fault.Code);
+        await bookmarkQueue.Received(1).EnqueueAsync(Arg.Any<NewBookmarkQueueItem>(), Arg.Any<CancellationToken>());
     }
 
     private sealed class ImmediateTimeProvider : TimeProvider
@@ -682,6 +732,26 @@ public class WorkflowResumerTenantLimitTests
             callback(state);
             return Substitute.For<ITimer>();
         }
+    }
+}
+
+public class PublicConstructorCompatibilityTests
+{
+    [Fact]
+    public void OriginalSixArgumentConstructors_ArePreserved()
+    {
+        Assert.NotNull(typeof(StimulusSender).GetConstructor(
+        [
+            typeof(IStimulusHasher), typeof(ITriggerBoundWorkflowService), typeof(IWorkflowResumer),
+            typeof(IBookmarkQueue), typeof(ITriggerInvoker), typeof(Microsoft.Extensions.Logging.ILogger<StimulusSender>)
+        ]));
+        Assert.NotNull(typeof(WorkflowResumer).GetConstructor(
+        [
+            typeof(IWorkflowRuntime), typeof(IBookmarkStore), typeof(IStimulusHasher),
+            typeof(Medallion.Threading.IDistributedLockProvider),
+            typeof(Microsoft.Extensions.Options.IOptions<Elsa.Common.DistributedHosting.DistributedLockingOptions>),
+            typeof(Microsoft.Extensions.Logging.ILogger<WorkflowResumer>)
+        ]));
     }
 }
 

@@ -124,6 +124,25 @@ public class ResumeBulkDispatchWorkflowActivityTests
     }
 
     [Fact]
+    public async Task HandleAsync_FinishedChildNamesWaitingBookmark_QueuesResumeForStableBookmark()
+    {
+        var bookmarkQueue = Substitute.For<IBookmarkQueue>();
+        NewBookmarkQueueItem? enqueuedItem = null;
+        await bookmarkQueue.EnqueueAsync(Arg.Do<NewBookmarkQueueItem>(item => enqueuedItem = item), Arg.Any<CancellationToken>());
+        var stimulusHasher = Substitute.For<IStimulusHasher>();
+        stimulusHasher.Hash(Arg.Any<string>(), Arg.Is<BulkDispatchWorkflowsStimulus>(stimulus => stimulus.ParentInstanceId == "parent-1"), Arg.Any<string?>()).Returns("parent-1-hash");
+        var handler = new ResumeBulkDispatchWorkflowActivity(bookmarkQueue, stimulusHasher, Substitute.For<IStimulusSender>());
+        var child = FinishedWaitedForChild("child-1", "parent-1", "bulk-activity-1");
+        child.Properties[WorkflowDispatchProperties.WaitingBookmarkId] = "bulk-wait-stable";
+
+        await handler.HandleAsync(await ExecutedAsync(child), CancellationToken.None);
+
+        Assert.NotNull(enqueuedItem);
+        Assert.Equal("bulk-wait-stable", enqueuedItem.BookmarkId);
+        Assert.Null(enqueuedItem.ActivityInstanceId);
+    }
+
+    [Fact]
     public async Task HandleAsync_FinishedChildWithoutWaitingActivity_QueuesHashOnlyResume()
     {
         var bookmarkQueue = Substitute.For<IBookmarkQueue>();

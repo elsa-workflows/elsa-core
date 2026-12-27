@@ -28,7 +28,7 @@ internal class ResumeBulkDispatchWorkflowActivity(IBookmarkQueue bookmarkQueue, 
         // The stimulus hash is the parent instance id only, so every waiting bulk activity of that parent shares it.
         // Name the activity the child was waiting on when it recorded one. A child dispatched before that id was stored
         // resumes by the hash alone, which is what a parent suspended at upgrade is still bookmarked with.
-        ResumeParentAsync(notification.WorkflowState, WaitingActivityInstanceId(notification.WorkflowState), cancellationToken);
+        ResumeParentAsync(notification.WorkflowState, WaitingActivityInstanceId(notification.WorkflowState), WaitingBookmarkId(notification.WorkflowState), cancellationToken);
 
     public Task HandleAsync(WorkflowCancelled notification, CancellationToken cancellationToken) =>
         // Cancelling a workflow that had already finished or faulted leaves its sub-status as it was, and its completion
@@ -36,11 +36,11 @@ internal class ResumeBulkDispatchWorkflowActivity(IBookmarkQueue bookmarkQueue, 
         // stimulus, so the resume targets the activity instance the child names: cancelling one bulk activity cancels its
         // children, and those must not count toward a sibling bulk activity, nor may a child that no bulk activity dispatched.
         notification.WorkflowState is { SubStatus: WorkflowSubStatus.Cancelled } workflowState
-        && WaitingActivityInstanceId(workflowState) is { } waitingActivityInstanceId
-            ? ResumeParentAsync(workflowState, waitingActivityInstanceId, cancellationToken)
+        && (WaitingActivityInstanceId(workflowState) != null || WaitingBookmarkId(workflowState) != null)
+            ? ResumeParentAsync(workflowState, WaitingActivityInstanceId(workflowState), WaitingBookmarkId(workflowState), cancellationToken)
             : Task.CompletedTask;
 
-    private async Task ResumeParentAsync(WorkflowState workflowState, string? waitingActivityInstanceId, CancellationToken cancellationToken)
+    private async Task ResumeParentAsync(WorkflowState workflowState, string? waitingActivityInstanceId, string? waitingBookmarkId, CancellationToken cancellationToken)
     {
         if (workflowState.Status != WorkflowStatus.Finished)
             return;
@@ -75,7 +75,10 @@ internal class ResumeBulkDispatchWorkflowActivity(IBookmarkQueue bookmarkQueue, 
             WorkflowInstanceId = parentInstanceId,
             ActivityTypeName = activityTypeName,
             StimulusHash = stimulusHash,
-            ActivityInstanceId = waitingActivityInstanceId,
+            // A stable waiting bookmark id survives an operator retry that creates a fresh activity
+            // execution; prefer it over the original activity instance id carried by a reused child.
+            BookmarkId = waitingBookmarkId,
+            ActivityInstanceId = waitingBookmarkId == null ? waitingActivityInstanceId : null,
             Options = resumeBookmarkOptions
         };
         await bookmarkQueue.EnqueueAsync(bookmarkQueueItem, cancellationToken);
@@ -99,7 +102,8 @@ internal class ResumeBulkDispatchWorkflowActivity(IBookmarkQueue bookmarkQueue, 
             WorkflowInstanceId = notification.ParentWorkflowInstanceId,
             // Same shared hash as child completion. Name the waiting activity when the dispatch recorded one, and
             // leave it unset when it did not, so a denial queued before the upgrade still resumes by hash.
-            ActivityInstanceId = string.IsNullOrWhiteSpace(notification.ActivityInstanceId) ? null : notification.ActivityInstanceId,
+            BookmarkId = string.IsNullOrWhiteSpace(notification.BookmarkId) ? null : notification.BookmarkId,
+            ActivityInstanceId = string.IsNullOrWhiteSpace(notification.BookmarkId) && !string.IsNullOrWhiteSpace(notification.ActivityInstanceId) ? notification.ActivityInstanceId : null,
             Input = input
         }, cancellationToken);
     }
@@ -111,5 +115,11 @@ internal class ResumeBulkDispatchWorkflowActivity(IBookmarkQueue bookmarkQueue, 
         workflowState.Properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingActivityInstanceId, out var waitingActivityInstanceId)
         && !string.IsNullOrWhiteSpace(waitingActivityInstanceId)
             ? waitingActivityInstanceId
+            : null;
+
+    private static string? WaitingBookmarkId(WorkflowState workflowState) =>
+        workflowState.Properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingBookmarkId, out var waitingBookmarkId)
+        && !string.IsNullOrWhiteSpace(waitingBookmarkId)
+            ? waitingBookmarkId
             : null;
 }

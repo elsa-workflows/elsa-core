@@ -14,7 +14,8 @@ internal sealed record DispatchWorkflowActivationDenied(
     string WorkflowInstanceId,
     string ActivityTypeName,
     string StimulusHash,
-    string? ActivityInstanceId = null) : INotification;
+    string? ActivityInstanceId = null,
+    string? BookmarkId = null) : INotification;
 
 /// <summary>
 /// Carries an internal bookmark-resume route through queued definition dispatch without persisting it on a child instance.
@@ -36,7 +37,7 @@ internal static class DispatchWorkflowActivationDeniedRoute
         && value is string recorded
         && recorded == activityTypeName;
 
-    public static IDictionary<string, object>? SanitizeAndRead(IDictionary<string, object>? properties, out (string ActivityTypeName, string StimulusHash, string? ActivityInstanceId)? route)
+    public static IDictionary<string, object>? SanitizeAndRead(IDictionary<string, object>? properties, out (string ActivityTypeName, string StimulusHash, string? ActivityInstanceId, string? BookmarkId)? route)
     {
         route = null;
 
@@ -52,7 +53,7 @@ internal static class DispatchWorkflowActivationDeniedRoute
         var hasStimulusHash = sanitizedProperties.Remove(StimulusHashKey, out var stimulusHashValue);
 
         if (hasActivityTypeName && hasStimulusHash && activityTypeNameValue is string activityTypeName && !string.IsNullOrWhiteSpace(activityTypeName) && stimulusHashValue is string stimulusHash && !string.IsNullOrWhiteSpace(stimulusHash))
-            route = (activityTypeName, stimulusHash, WaitingActivityInstanceId(properties));
+            route = (activityTypeName, stimulusHash, WaitingActivityInstanceId(properties), WaitingBookmarkId(properties));
 
         return sanitizedProperties;
     }
@@ -66,5 +67,11 @@ internal static class DispatchWorkflowActivationDeniedRoute
         properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingActivityInstanceId, out var waitingActivityInstanceId)
         && !string.IsNullOrWhiteSpace(waitingActivityInstanceId)
             ? waitingActivityInstanceId
+            : null;
+
+    private static string? WaitingBookmarkId(IDictionary<string, object> properties) =>
+        properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingBookmarkId, out var waitingBookmarkId)
+        && !string.IsNullOrWhiteSpace(waitingBookmarkId)
+            ? waitingBookmarkId
             : null;
 }

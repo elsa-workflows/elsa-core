@@ -33,10 +33,14 @@ public class TenantExecutionLimitMiddleware(
         // no second slot. Direct pipeline executions acquire their slot here instead.
         using var lease = (TenantExecutionAdmission.AdmissionLease)admission.Acquire(context);
 
-        // The runner acquiring admission for this same instance also looks nested; only an instance whose
-        // pipeline was already entered (or a child of one) shares the outer time budget.
+        // The runner acquiring admission for this same instance also looks nested. Only re-entering an
+        // entered pipeline, or an inline child of an entered instance, shares the outer time budget.
+        // An unrelated runner invocation from inside another pipeline has its own admission and must
+        // keep its own execution-time budget even though an enclosing pipeline exists.
         var entered = PipelineInstanceIds.Value;
-        var isNested = lease.IsNested && entered is { Count: > 0 };
+        var isNested = lease.IsNested && entered != null &&
+                       (entered.Contains(context.Id) ||
+                        (context.ParentWorkflowInstanceId != null && entered.Contains(context.ParentWorkflowInstanceId)));
         var previousEntered = entered;
         PipelineInstanceIds.Value = entered == null ? [context.Id] : [.. entered, context.Id];
         try

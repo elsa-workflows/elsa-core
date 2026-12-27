@@ -23,6 +23,18 @@ public class StimulusSender(
     IServiceScopeFactory? serviceScopeFactory = null,
     TimeProvider? timeProvider = null) : IStimulusSender
 {
+    /// <summary>Preserves the original public constructor for compiled consumers.</summary>
+    public StimulusSender(
+        IStimulusHasher stimulusHasher,
+        ITriggerBoundWorkflowService triggerBoundWorkflowService,
+        IWorkflowResumer workflowResumer,
+        IBookmarkQueue bookmarkQueue,
+        ITriggerInvoker triggerInvoker,
+        ILogger<StimulusSender> logger)
+        : this(stimulusHasher, triggerBoundWorkflowService, workflowResumer, bookmarkQueue, triggerInvoker, logger, null, null, null, null)
+    {
+    }
+
     /// <inheritdoc />
     public Task<SendStimulusResult> SendAsync(string activityTypeName, object stimulus, StimulusMetadata? metadata = null, CancellationToken cancellationToken = default)
     {

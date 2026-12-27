@@ -45,6 +45,7 @@ public class BulkDispatchWorkflows : Activity
     private const string DispatchedInstancesCountKey = nameof(DispatchedInstancesCountKey);
     private const string CompletedInstancesCountKey = nameof(CompletedInstancesCountKey);
     private const string WaitsForChildrenKey = "WaitsForChildren";
+    private const string WaitingBookmarkIdKey = "WaitingBookmarkId";
     private const string DispatchGenerationKeyPrefix = "BulkDispatchGeneration:";
     private const int ChildPageSize = 100;
     private const int MaxConsecutiveReadFailures = 3;
@@ -159,8 +160,14 @@ public class BulkDispatchWorkflows : Activity
             context.SetProperty(WaitsForChildrenKey, true);
 
             var workflowInstanceId = context.WorkflowExecutionContext.Id;
+            var waitingBookmarkId = ComputeWaitingBookmarkId(workflowInstanceId, context.NodeId, generation);
+            context.SetProperty(WaitingBookmarkIdKey, waitingBookmarkId);
             var bookmarkOptions = new CreateBookmarkArgs
             {
+                // Stable across an operator retry of this dispatch generation: reused children carry
+                // this bookmark id, so their completions resume the retried activity execution even
+                // though it has a new activity instance id.
+                BookmarkId = waitingBookmarkId,
                 Callback = OnChildWorkflowCompletedAsync,
                 Stimulus = new BulkDispatchWorkflowsStimulus(workflowInstanceId)
                 {
@@ -207,6 +214,7 @@ public class BulkDispatchWorkflows : Activity
             // Children carry the waiting activity instance id rather than this activity storing their IDs, so a large
             // batch does not grow the activity's state.
             properties[WorkflowDispatchProperties.WaitingActivityInstanceId] = context.Id;
+            properties[WorkflowDispatchProperties.WaitingBookmarkId] = ComputeWaitingBookmarkId(parentInstanceId, context.NodeId, generation);
 
             var activityTypeName = ActivityTypeNameHelper.GenerateTypeName<BulkDispatchWorkflows>();
             var stimulus = new BulkDispatchWorkflowsStimulus(parentInstanceId)
@@ -260,6 +268,9 @@ public class BulkDispatchWorkflows : Activity
 
     internal static string ComputeChildInstanceId(string parentInstanceId, string nodeId, long generation, int itemIndex) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{parentInstanceId}|{nodeId}|{generation}|{itemIndex}")))[..32].ToLowerInvariant();
+
+    internal static string ComputeWaitingBookmarkId(string parentInstanceId, string nodeId, long generation) =>
+        "bulk-wait-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"bulk-wait|{parentInstanceId}|{nodeId}|{generation}")))[..32].ToLowerInvariant();
 
     private async ValueTask OnChildWorkflowCompletedAsync(ActivityExecutionContext context)
     {
@@ -420,8 +431,9 @@ public class BulkDispatchWorkflows : Activity
 
                 try
                 {
+                    var waitingBookmarkId = context.GetProperty<string>(WaitingBookmarkIdKey);
                     var waitedChildIds = page.Items
-                        .Where(x => x.Status == WorkflowStatus.Running && IsWaitedForBy(x.WorkflowState, context.Id))
+                        .Where(x => x.Status == WorkflowStatus.Running && IsWaitedForBy(x.WorkflowState, context.Id, waitingBookmarkId))
                         .Select(x => x.Id)
                         .ToList();
 
@@ -461,6 +473,9 @@ public class BulkDispatchWorkflows : Activity
     private static bool IsCallerCancellation(Exception exception, CancellationToken cancellationToken) =>
         exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
 
-    private static bool IsWaitedForBy(WorkflowState child, string activityInstanceId) =>
-        child.Properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingActivityInstanceId, out var waitingActivityInstanceId) && waitingActivityInstanceId == activityInstanceId;
+    private static bool IsWaitedForBy(WorkflowState child, string activityInstanceId, string? waitingBookmarkId) =>
+        (child.Properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingActivityInstanceId, out var waitingActivityInstanceId) && waitingActivityInstanceId == activityInstanceId) ||
+        (!string.IsNullOrWhiteSpace(waitingBookmarkId) &&
+         child.Properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingBookmarkId, out var childWaitingBookmarkId) &&
+         childWaitingBookmarkId == waitingBookmarkId);
 }
