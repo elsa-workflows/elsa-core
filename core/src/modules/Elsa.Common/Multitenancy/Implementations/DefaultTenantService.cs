@@ -301,6 +301,9 @@ public class DefaultTenantService(
         {
             // A failure does not cancel in-flight activations, and Parallel.ForEachAsync waits for them, so nothing is still running here.
             // Keep the tenants that failed or never started unregistered, so the next refresh retries them.
+            // Lookups by ID must stop resolving them before their scopes are disposed.
+            _initializingTenants = null;
+
             foreach (var pendingTenant in pendingTenants.Where(x => !activatedTenants.Contains(x.Tenant)))
             {
                 var tenantId = pendingTenant.Tenant.Id.EmptyIfNull();

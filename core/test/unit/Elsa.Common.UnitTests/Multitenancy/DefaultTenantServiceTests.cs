@@ -1053,6 +1053,39 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
+    public async Task ListAsync_WhenActivationFails_DoesNotResolveTheFailedTenantWhileItsScopeIsDisposed()
+    {
+        var tenant = CreateTenants(1).Single();
+        var fail = true;
+        ITenantService? service = null;
+        var disposalLookups = new List<Tenant?>();
+        var handler = new DelegateActivationHandler(_ => fail ? throw new InvalidOperationException("Activation failed") : Task.CompletedTask);
+        var (tenantService, serviceProvider) = await CreateTenantServiceAsync([tenant], activatedEvent: handler, scopeFactoryFactory: (accessor, scopes) =>
+        {
+            var factory = Substitute.For<ITenantScopeFactory>();
+            factory.CreateScope(Arg.Any<Tenant?>()).Returns(call => new TenantScope(new LookupOnDisposeServiceScope(scopes.CreateAsyncScope(), async () =>
+            {
+                if (fail)
+                    disposalLookups.Add(await service!.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
+            }), accessor, call.Arg<Tenant?>()));
+            return factory;
+        });
+        service = tenantService;
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tenantService.ListAsync().WaitAsync(SafetyTimeout));
+
+            Assert.Null(Assert.Single(disposalLookups));
+        }
+        finally
+        {
+            fail = false;
+            await DisposeAsync(tenantService, serviceProvider);
+        }
+    }
+
+    [Fact]
     public async Task ListAsync_WhenActivationFails_RemovesTheFailedTenantFromBothViewsAndRetries()
     {
         var tenants = CreateTenants(3);
@@ -1516,6 +1549,19 @@ public class DefaultTenantServiceTests
             var serviceScope = serviceScopeFactory.CreateAsyncScope();
             return new(tenant?.Id == tenantId ? new ThrowingOnDisposeServiceScope(serviceScope) : serviceScope, tenantAccessor, tenant);
         }
+    }
+
+    private sealed class LookupOnDisposeServiceScope(AsyncServiceScope inner, Func<Task> lookup) : IServiceScope, IAsyncDisposable
+    {
+        public IServiceProvider ServiceProvider => inner.ServiceProvider;
+
+        public async ValueTask DisposeAsync()
+        {
+            await lookup();
+            await inner.DisposeAsync();
+        }
+
+        public void Dispose() => inner.Dispose();
     }
 
     private sealed class ThrowingOnDisposeServiceScope(AsyncServiceScope inner) : IServiceScope, IAsyncDisposable
