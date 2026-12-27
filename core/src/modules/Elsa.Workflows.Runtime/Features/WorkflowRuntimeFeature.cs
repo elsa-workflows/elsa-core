@@ -187,6 +187,11 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     public Action<BookmarkQueuePurgeOptions> BookmarkQueuePurgeOptions { get; set; } = _ => { };
 
     /// <summary>
+    /// A delegate to configure the <see cref="BookmarkQueueWorkerOptions"/>.
+    /// </summary>
+    public Action<BookmarkQueueWorkerOptions> BookmarkQueueWorkerOptions { get; set; } = _ => { };
+
+    /// <summary>
     /// A delegate to configure the <see cref="ExecutionLogRecordingOptions"/>.
     /// </summary>
     public Action<ExecutionLogRecordingOptions> ExecutionLogRecordingOptions { get; set; } = _ => { };
@@ -321,6 +326,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure(WorkflowDispatcherOptions);
         Services.AddOptions<TenantExecutionLimitOptions>().Configure(TenantExecutionLimitOptions).ValidateOnStart();
         Services.Configure(BookmarkQueuePurgeOptions);
+        Services.Configure(BookmarkQueueWorkerOptions);
         // Execution log recording: the configuration section provides the base values, the feature delegate and the
         // Disable* methods made in code are applied after it, so explicit code always wins over appsettings. The delegate
         // is read when the options resolve, so Disable* calls made after AddElsa returns still apply.

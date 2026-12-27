@@ -169,6 +169,8 @@ Bookmark queue processing is handled by:
 - [BookmarkQueueWorker](../../src/modules/Elsa.Workflows.Runtime/Services/BookmarkQueueWorker.cs)
 - [BookmarkQueueSignaler](../../src/modules/Elsa.Workflows.Runtime/Services/BookmarkQueueSignaler.cs)
 
+The worker runs the processor at most once per `BookmarkQueueWorkerOptions.ProcessThrottle` (default 500 ms). Signals that arrive in between are combined into the next run. A lower value resumes queued stimuli sooner, at the cost of more processor runs, each of which reads a page of the queue; zero runs the processor on every signal. Set it with `elsa.UseWorkflowRuntime(runtime => runtime.BookmarkQueueWorkerOptions = options => options.ProcessThrottle = TimeSpan.FromMilliseconds(50))` or `services.Configure<BookmarkQueueWorkerOptions>(...)`; `DistributedBookmarkQueueWorker` reads the same option.
+
 Queue pages use the requested order with ascending item ID to break ties. Enqueuing a stimulus, saving a bookmark explicitly, or committing workflow state with newly added bookmarks signals the queue. Custom commit handlers can publish `WorkflowBookmarksPersisted` after saving the state and new bookmarks, or signal the queue at that point.
 
 Expired bookmark queue items are moved to the dead-letter store before they are removed from the active queue. Processing failures increment `DeliveryAttempts`; when `BookmarkQueuePurgeOptions.MaxDeliveryAttempts` is reached, the queue item is dead-lettered with the last exception type and message. `BookmarkQueuePurgeOptions.Ttl` controls active queue expiry, and `BookmarkQueuePurgeOptions.DeadLetterTtl` controls how long dead-letter records are retained before the purger deletes them.
