@@ -388,9 +388,53 @@ class PinEntryTests(unittest.TestCase):
                 verify.validate_pin_entry("3.10.1", {**GOOD_ENTRY, **change})
 
     def test_unknown_and_malformed_versions_are_rejected(self):
-        for version in ("9.9.9", "", "3.10", "latest", "3.10.1; rm -rf /", "../3.10.1"):
-            with self.subTest(version=version), self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(SystemExit, "No candidate pin for version 9.9.9"):
+            verify.load_pin("9.9.9")
+        for version in ("", "3.10", "latest", "3.10.1; rm -rf /", "../3.10.1",
+                        "3.10.1-preview.1", "3.11.0-preview.1", "3.12.0-preview.0",
+                        "3.12.0-preview.01", "3.12.0-rc1", "3.13.0-preview.1"):
+            with self.subTest(version=version), self.assertRaisesRegex(SystemExit, "is not a version such as"):
                 verify.load_pin(version)
+
+    def test_supported_stable_and_preview_pins_are_accepted(self):
+        entry = {
+            **GOOD_ENTRY,
+            "ancestry_branch": "release/3.12.0",
+            "tooling_sha": "d" * 40,
+            "feedz_count": 256,
+            "nuget_count": 256,
+            "exclude_ids": [],
+        }
+        entry.pop("predates_index_attestation")
+        with tempfile.TemporaryDirectory() as temp:
+            pin_file = Path(temp) / "pins.json"
+            pin_file.write_text(json.dumps({"3.12.0": entry, "3.12.0-preview.1": entry}))
+            for version in ("3.12.0", "3.12.0-preview.1"):
+                with self.subTest(version=version):
+                    self.assertEqual(version, verify.load_pin(version, pin_file).version)
+
+    def test_312_pins_bind_tooling_branch_and_inventory(self):
+        entry = {
+            **GOOD_ENTRY,
+            "ancestry_branch": "release/3.12.0",
+            "tooling_sha": "d" * 40,
+            "feedz_count": 256,
+            "nuget_count": 255,
+            "exclude_ids": ["Elsa.Platform.Integration"],
+        }
+        entry.pop("predates_index_attestation")
+        pin = verify.validate_pin_entry("3.12.0-preview.1", entry)
+        self.assertEqual("d" * 40, pin.tooling_sha)
+        without_tooling = {key: value for key, value in entry.items() if key != "tooling_sha"}
+        for invalid in (
+            without_tooling,
+            {**entry, "tooling_sha": ""},
+            {**entry, "ancestry_branch": "release/3.11.0"},
+            {**entry, "feedz_count": 251, "nuget_count": 250},
+            {**entry, "nuget_count": 255, "exclude_ids": ["Elsa"]},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                verify.validate_pin_entry("3.12.0", invalid)
 
     def test_pin_file_problems_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
