@@ -1011,6 +1011,41 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
+    public async Task FindAsync_WhileTenantActivationIsRunning_WaitsExceptForReentrantActivationLookup()
+    {
+        var tenant = CreateTenants(1).Single();
+        var activationStarted = NewGate();
+        var releaseActivation = NewGate();
+        ITenantService? tenantService = null;
+        var handler = new DelegateActivationHandler(async _ =>
+        {
+            activationStarted.SetResult();
+            Assert.Same(tenant, await tenantService!.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
+            await releaseActivation.Task;
+        });
+        ServiceProvider serviceProvider;
+        (tenantService, serviceProvider) = await CreateTenantServiceAsync([tenant], activatedEvent: handler);
+
+        try
+        {
+            var initialization = tenantService.ListAsync();
+            await activationStarted.Task.WaitAsync(SafetyTimeout);
+
+            var externalLookup = tenantService.FindAsync(tenant.Id);
+
+            Assert.False(externalLookup.IsCompleted);
+            releaseActivation.SetResult();
+            await Task.WhenAll(initialization, externalLookup).WaitAsync(SafetyTimeout);
+            Assert.Same(tenant, await externalLookup);
+        }
+        finally
+        {
+            releaseActivation.TrySetResult();
+            await DisposeAsync(tenantService, serviceProvider);
+        }
+    }
+
+    [Fact]
     public async Task ActivateTenantsAsync_WhileInitializationIsRunning_WaitsForInitialization()
     {
         var tenants = CreateTenants(2);
@@ -1235,7 +1270,7 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
-    public async Task RefreshAndDeactivate_WhenLookupAlreadySeesPublishedDictionary_WaitForInitialization()
+    public async Task RefreshDeactivateAndExternalLookup_WhileActivationIsRunning_WaitForInitialization()
     {
         var tenants = CreateTenants(2);
         var secondStarted = NewGate();
@@ -1257,19 +1292,20 @@ public class DefaultTenantServiceTests
             var initialization = tenantService.ListAsync();
             await secondStarted.Task.WaitAsync(SafetyTimeout);
 
-            Assert.Same(tenants[0], await tenantService.FindAsync(tenants[0].Id).WaitAsync(SafetyTimeout));
-
+            var lookup = tenantService.FindAsync(tenants[0].Id);
             var activation = tenantService.ActivateTenantsAsync();
             var deactivation = tenantService.DeactivateTenantsAsync();
 
             await Task.Delay(100);
+            Assert.False(lookup.IsCompleted);
             Assert.False(activation.IsCompleted);
             Assert.False(deactivation.IsCompleted);
             Assert.Empty(deactivated.Deactivated);
             await allTenantsActivatedEvent.DidNotReceive().AllTenantsActivatedAsync(Arg.Any<CancellationToken>());
 
             gate.SetResult();
-            await Task.WhenAll(initialization, activation, deactivation).WaitAsync(SafetyTimeout);
+            await Task.WhenAll(initialization, lookup, activation, deactivation).WaitAsync(SafetyTimeout);
+            Assert.Same(tenants[0], await lookup);
 
             await allTenantsActivatedEvent.Received(1).AllTenantsActivatedAsync(Arg.Any<CancellationToken>());
         }

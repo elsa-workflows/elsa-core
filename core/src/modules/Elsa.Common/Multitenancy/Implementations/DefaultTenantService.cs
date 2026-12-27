@@ -17,6 +17,7 @@ public class DefaultTenantService(
     private readonly AsyncServiceScope _serviceScope = scopeFactory.CreateAsyncScope();
     private readonly SemaphoreSlim _initializationLock = new(1, 1);
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly AsyncLocal<bool> _isActivatingTenant = new();
     private volatile ConcurrentDictionary<string, Tenant>? _tenantsDictionary;
     private volatile ConcurrentDictionary<Tenant, TenantScope>? _tenantScopesDictionary;
     private volatile bool _initialized;
@@ -147,13 +148,13 @@ public class DefaultTenantService(
     {
         var existingDictionary = _tenantsDictionary;
 
-        if (existingDictionary != null)
+        if (existingDictionary != null && (_initialized || _isActivatingTenant.Value))
             return existingDictionary;
 
         return await InitializeAsync(cancellationToken);
     }
 
-    // Lookups read the published dictionary while initialization is still activating; refresh and deactivation must not.
+    // Only activation handlers may read the early-published dictionary. Other lookups, refresh and deactivation wait for initialization.
     private async Task<ConcurrentDictionary<string, Tenant>> GetInitializedTenantsDictionaryAsync(CancellationToken cancellationToken)
     {
         if (_initialized)
@@ -311,7 +312,17 @@ public class DefaultTenantService(
         _tenantsDictionary![pendingTenant.Tenant.Id.EmptyIfNull()] = pendingTenant.Tenant;
 
         using (tenantAccessor.PushContext(pendingTenant.Tenant))
-            await tenantEvents.TenantActivatedAsync(new(pendingTenant.Tenant, pendingTenant.Scope, cancellationToken));
+        {
+            _isActivatingTenant.Value = true;
+            try
+            {
+                await tenantEvents.TenantActivatedAsync(new(pendingTenant.Tenant, pendingTenant.Scope, cancellationToken));
+            }
+            finally
+            {
+                _isActivatingTenant.Value = false;
+            }
+        }
 
         activatedTenants.Add(pendingTenant.Tenant);
     }
