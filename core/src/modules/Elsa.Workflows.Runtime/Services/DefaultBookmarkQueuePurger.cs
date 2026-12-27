@@ -157,6 +157,14 @@ public class DefaultBookmarkQueuePurger(
 
     private async Task<int> PurgeBatchAsync(List<BookmarkQueueItem> items, CancellationToken cancellationToken)
     {
+        // Resumes deferred by the tenant concurrency limit are accepted work waiting for a slot, not
+        // stale stimulus: they survive the purge however long the tenant stays at its limit. They are
+        // removed by the queue processor once delivered, or dead-lettered by failed deliveries.
+        var deferredCount = items.RemoveAll(x =>
+            x.Options?.Properties?.ContainsKey(WorkflowResumer.TenantLimitDeferredBookmarkProperty) == true);
+        if (items.Count == 0)
+            return deferredCount;
+
         var itemIds = items.Select(x => x.Id).ToList();
         var activeItemIds = (await store.FindManyAsync(new BookmarkQueueFilter
         {
@@ -185,7 +193,7 @@ public class DefaultBookmarkQueuePurger(
             deadLetters.Count,
             deletedCount);
 
-        return (int)Math.Max(0, activeItemIds.Count - deletedCount);
+        return deferredCount + (int)Math.Max(0, activeItemIds.Count - deletedCount);
     }
 
     private async Task PurgeDeadLettersAsync(DateTimeOffset now, Dictionary<string, Tenant?> tenants, CancellationToken cancellationToken)

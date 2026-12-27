@@ -30,6 +30,13 @@ public class WorkflowRunner(
     : IWorkflowRunner
 {
     /// <summary>
+    /// Marker set by the tenant execution-time limit middleware on an inline child whose caller token
+    /// was cancelled by the parent execution's timeout, so the runner commits its cancelled state.
+    /// Removed before the state is extracted, so it is never persisted.
+    /// </summary>
+    public const string TenantTimeoutCancelledProperty = "__elsa.internal.tenant-timeout-cancelled";
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="WorkflowRunner"/> class without a tenant accessor.
     /// </summary>
     /// <remarks>
@@ -350,19 +357,25 @@ public class WorkflowRunner(
             WorkflowInstrumentation.StopWorkflow(telemetryScope, workflowExecutionContext, workflowExecutionException);
         }
 
+        // An inline child cancelled by its parent execution's tenant timeout has a cancelled caller
+        // token (the parent's execution token), but its cancelled state must still be committed or the
+        // child row stays non-terminal in its start snapshot. Genuine caller cancellation has no marker
+        // and keeps the no-commit rule.
+        var timeoutCancelled = workflowExecutionContext.Properties.Remove(TenantTimeoutCancelledProperty);
+        var commitToken = timeoutCancelled ? CancellationToken.None : cancellationToken;
         var workflowState = workflowStateExtractor.Extract(workflowExecutionContext);
 
         if (workflowState.Status == WorkflowStatus.Finished)
         {
-            await notificationSender.SendAsync(new WorkflowFinished(workflow, workflowState, workflowExecutionContext), cancellationToken);
+            await notificationSender.SendAsync(new WorkflowFinished(workflow, workflowState, workflowExecutionContext), commitToken);
         }
 
         var result = workflow.ResultVariable?.Get(workflowExecutionContext.MemoryRegister);
         var workflowExecutionLogEntries = workflowExecutionContext.ExecutionLog.ToList();
         var activityExecutionContexts = workflowExecutionContext.ActivityExecutionContexts.ToList();
         var journal = new Journal(workflowExecutionLogEntries, activityExecutionContexts);
-        await notificationSender.SendAsync(new WorkflowExecuted(workflow, workflowState, workflowExecutionContext), cancellationToken);
-        await commitStateHandler.CommitAsync(workflowExecutionContext, workflowState, cancellationToken);
+        await notificationSender.SendAsync(new WorkflowExecuted(workflow, workflowState, workflowExecutionContext), commitToken);
+        await commitStateHandler.CommitAsync(workflowExecutionContext, workflowState, commitToken);
         return new(workflowExecutionContext, workflowState, workflowExecutionContext.Workflow, result, journal);
     }
     private async ValueTask PreflightAsync(string? instanceId, CancellationToken cancellationToken)

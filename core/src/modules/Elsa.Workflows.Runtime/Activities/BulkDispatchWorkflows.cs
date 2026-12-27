@@ -146,18 +146,18 @@ public class BulkDispatchWorkflows : Activity
         // the same IDs, while the next loop iteration derives new ones.
         var generationKey = DispatchGenerationKeyPrefix + context.NodeId;
         var generation = context.WorkflowExecutionContext.GetProperty<long>(generationKey);
-        for (var index = 0; index < items.Count; index++)
-            await DispatchChildWorkflowAsync(context, items[index], index, generation, waitForCompletion, startNewTrace, count);
-        context.WorkflowExecutionContext.SetProperty(generationKey, generation + 1);
 
-        // Store the number of dispatched instances for tracking.
-        context.SetProperty(DispatchedInstancesCountKey, count);
-
-        // If we need to wait for the child workflows to complete (if any), create a bookmark.
+        // Create the waiting bookmark BEFORE dispatching any child. If a later child is rejected
+        // (e.g. at the tenant queue-depth limit) this activity faults, but the bookmark is part of
+        // the committed state, so children that were accepted still report their completions to it.
+        // Creating it only after a full dispatch left those completions unmatched in the bookmark
+        // queue, where they expired; an operator retry then skipped the finished children as already
+        // existing and waited forever for completions that would never come again.
         if (waitForCompletion && count > 0)
         {
             // Remember that this activity waits for its children, so cancelling it can cancel them.
             context.SetProperty(WaitsForChildrenKey, true);
+            context.SetProperty(DispatchedInstancesCountKey, count);
 
             var workflowInstanceId = context.WorkflowExecutionContext.Id;
             var waitingBookmarkId = ComputeWaitingBookmarkId(workflowInstanceId, context.NodeId, generation);
@@ -180,7 +180,15 @@ public class BulkDispatchWorkflows : Activity
 
             context.CreateBookmark(bookmarkOptions);
         }
-        else
+
+        for (var index = 0; index < items.Count; index++)
+            await DispatchChildWorkflowAsync(context, items[index], index, generation, waitForCompletion, startNewTrace, count);
+        context.WorkflowExecutionContext.SetProperty(generationKey, generation + 1);
+
+        // Store the number of dispatched instances for tracking.
+        context.SetProperty(DispatchedInstancesCountKey, count);
+
+        if (!waitForCompletion || count == 0)
         {
             // Otherwise, we can complete immediately.
             await context.CompleteActivityWithOutcomesAsync("Done");

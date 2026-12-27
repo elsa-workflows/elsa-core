@@ -22,7 +22,8 @@ internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IW
     ICommandHandler<DispatchTriggerWorkflowsCommand>,
     ICommandHandler<DispatchWorkflowDefinitionCommand>,
     ICommandHandler<DispatchWorkflowInstanceCommand>,
-    ICommandHandler<DispatchResumeWorkflowsCommand>
+    ICommandHandler<DispatchResumeWorkflowsCommand>,
+    ICommandHandler<DispatchCreateAndRunWorkflowCommand>
 {
     public virtual Task<Unit> HandleAsync(DispatchTriggerWorkflowsCommand command, CancellationToken cancellationToken) =>
         ExecuteAsync(command, () => HandleCoreAsync(command, cancellationToken));
@@ -107,6 +108,17 @@ internal class DispatchWorkflowCommandHandler(IStimulusSender stimulusSender, IW
         var client = await workflowRuntime.CreateClientAsync(command.InstanceId, cancellationToken);
         await client.RunInstanceAsync(runRequest, cancellationToken);
 
+        return Unit.Instance;
+    }
+
+    public virtual Task<Unit> HandleAsync(DispatchCreateAndRunWorkflowCommand command, CancellationToken cancellationToken) =>
+        ExecuteAsync(command, () => HandleCoreAsync(command, cancellationToken));
+
+    private async Task<Unit> HandleCoreAsync(DispatchCreateAndRunWorkflowCommand command, CancellationToken cancellationToken)
+    {
+        ReleaseQueueSlot();
+        var client = await workflowRuntime.CreateClientAsync(null, cancellationToken);
+        await client.CreateAndRunInstanceAsync(command.Request, cancellationToken);
         return Unit.Instance;
     }
 

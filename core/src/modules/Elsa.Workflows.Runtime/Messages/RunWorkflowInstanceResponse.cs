@@ -39,4 +39,11 @@ public record RunWorkflowInstanceResponse
     /// No instance was persisted. Other fields are unset.
     /// </summary>
     public bool CannotStart { get; set; }
+
+    /// <summary>
+    /// When <c>true</c>, the resume was deferred by the per-tenant concurrency limit and has not run
+    /// yet; it is preserved and retried until a slot frees up. <see cref="Status"/> and
+    /// <see cref="SubStatus"/> describe the instance as it was left, not a completed resume.
+    /// </summary>
+    public bool DeferredByTenantLimit { get; set; }
 }

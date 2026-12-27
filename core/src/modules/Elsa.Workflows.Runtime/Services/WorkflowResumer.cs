@@ -214,7 +214,8 @@ public class WorkflowResumer(
                     {
                         WorkflowInstanceId = bookmark.WorkflowInstanceId,
                         Status = WorkflowStatus.Running,
-                        SubStatus = WorkflowSubStatus.Suspended
+                        SubStatus = WorkflowSubStatus.Suspended,
+                        DeferredByTenantLimit = true
                     });
                 }
             }

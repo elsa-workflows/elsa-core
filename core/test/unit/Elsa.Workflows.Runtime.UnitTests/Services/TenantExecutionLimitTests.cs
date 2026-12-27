@@ -712,6 +712,8 @@ public class WorkflowResumerTenantLimitTests
         // queue item before success is reported, instead of replaying the whole stimulus or being lost
         // with an in-memory deferred task if the process stops.
         Assert.Equal(2, responses.Count);
+        Assert.False(responses[0].DeferredByTenantLimit);
+        Assert.True(responses[1].DeferredByTenantLimit);
         Assert.NotNull(enqueuedItem);
         Assert.Equal("instance-2", enqueuedItem.WorkflowInstanceId);
         Assert.Equal("bookmark-2", enqueuedItem.BookmarkId);
@@ -787,20 +789,24 @@ public class BookmarkQueueProcessorTenantLimitTests
                 throw new Elsa.Workflows.Exceptions.FaultException(
                     RuntimeFaultCodes.TenantExecutionLimitExceeded, RuntimeFaultCategories.Dispatch, DefaultFaultTypes.System, "at limit"));
 
+        var now = DateTimeOffset.UtcNow;
+        var clock = Substitute.For<Elsa.Common.ISystemClock>();
+        clock.UtcNow.Returns(now);
         var processor = new BookmarkQueueProcessor(
             store,
             Substitute.For<IBookmarkQueueDeadLetterManager>(),
             workflowResumer,
-            Substitute.For<Elsa.Common.ISystemClock>(),
+            clock,
             Microsoft.Extensions.Options.Options.Create(new Elsa.Workflows.Runtime.Options.BookmarkQueuePurgeOptions { MaxDeliveryAttempts = 3 }),
             NullLogger<BookmarkQueueProcessor>.Instance);
 
         await processor.ProcessAsync();
 
         // Congestion is not a failed delivery: the item stays queued with its attempts untouched and
-        // is neither saved as a failure nor dead-lettered.
+        // is not dead-lettered. CreatedAt is refreshed so the purge TTL cannot expire it while held.
         Assert.Equal(2, item.DeliveryAttempts);
-        await store.DidNotReceiveWithAnyArgs().SaveAsync(default!, default);
+        Assert.Equal(now, item.CreatedAt);
+        await store.Received(1).SaveAsync(item, Arg.Any<CancellationToken>());
         await store.DidNotReceiveWithAnyArgs().DeleteAsync(default(Elsa.Workflows.Runtime.Filters.BookmarkQueueFilter)!, default);
     }
 }
