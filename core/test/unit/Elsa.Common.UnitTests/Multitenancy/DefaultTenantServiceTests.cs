@@ -847,6 +847,8 @@ public class DefaultTenantServiceTests
         var tenant = CreateTenants(1).Single();
         var activationAttempts = 0;
         var lookupOnDispose = true;
+        var disposalLookupCompleted = false;
+        Tenant? disposalLookupResult = tenant;
         ITenantService? tenantService = null;
         var handler = new DelegateActivationHandler(_ =>
         {
@@ -860,13 +862,18 @@ public class DefaultTenantServiceTests
             new DisposeCallbackTenantScopeFactory(async () =>
             {
                 if (lookupOnDispose)
-                    Assert.Null(await tenantService!.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
+                {
+                    disposalLookupResult = await tenantService!.FindAsync(tenant.Id).WaitAsync(SafetyTimeout);
+                    disposalLookupCompleted = true;
+                }
             }, accessor, scopes));
 
         try
         {
             await Assert.ThrowsAsync<InvalidOperationException>(() => tenantService.ListAsync().WaitAsync(SafetyTimeout));
 
+            Assert.True(disposalLookupCompleted);
+            Assert.Null(disposalLookupResult);
             lookupOnDispose = false;
             Assert.Same(tenant, await tenantService.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
             Assert.Equal(2, activationAttempts);

@@ -18,7 +18,7 @@ public class DefaultTenantService(
     private readonly SemaphoreSlim _initializationLock = new(1, 1);
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private readonly AsyncLocal<bool> _isActivatingTenant = new();
-    private CancellationTokenSource _initializationRollbackCancellation = new();
+    private RollbackCancellation _initializationRollbackCancellation = new();
     private volatile ConcurrentDictionary<string, Tenant>? _tenantsDictionary;
     private volatile ConcurrentDictionary<Tenant, TenantScope>? _tenantScopesDictionary;
     private volatile bool _initialized;
@@ -35,7 +35,7 @@ public class DefaultTenantService(
     public async ValueTask DisposeAsync()
     {
         await _serviceScope.DisposeAsync();
-        _initializationRollbackCancellation.Dispose();
+        _initializationRollbackCancellation.Source.Dispose();
         _initializationLock.Dispose();
     }
 
@@ -198,7 +198,7 @@ public class DefaultTenantService(
             catch
             {
                 // Release lookups started by tenant tasks before waiting for those tasks during rollback.
-                await _initializationRollbackCancellation.CancelAsync();
+                await _initializationRollbackCancellation.Source.CancelAsync();
 
                 // Don't stay half-started: deactivate the tenants that did activate and let the next call retry from scratch.
                 _isActivatingTenant.Value = true;
@@ -214,7 +214,7 @@ public class DefaultTenantService(
 
                 _tenantsDictionary = null;
                 _tenantScopesDictionary = null;
-                Interlocked.Exchange(ref _initializationRollbackCancellation, new()).Dispose();
+                Interlocked.Exchange(ref _initializationRollbackCancellation, new()).Source.Dispose();
                 throw;
             }
 
@@ -414,6 +414,13 @@ public class DefaultTenantService(
         {
             _serviceScope.ServiceProvider.GetService<ILogger<DefaultTenantService>>()?.LogError(e, "Failed to dispose the scope of replaced tenant {TenantId}.", tenant.Id);
         }
+    }
+
+    private sealed class RollbackCancellation
+    {
+        public RollbackCancellation() => Token = Source.Token;
+        public CancellationTokenSource Source { get; } = new();
+        public CancellationToken Token { get; }
     }
 
     private sealed record PendingTenant(Tenant Tenant, TenantScope Scope);
