@@ -68,7 +68,14 @@ public class TenantExecutionLimitMiddleware(
             }
             catch (OperationCanceledException) when (parentScope?.TimeoutFired == true)
             {
+                // The timeout outcome is handled below; the child runner commits its cancelled state.
+            }
+
+            if (parentScope?.TimeoutFired == true)
+            {
                 // The child's caller token is the parent's execution token, which the timeout cancelled.
+                // That also makes the activity pipeline treat the child's cancellation as a fault and
+                // swallow it, so this cannot rely on an OperationCanceledException reaching here.
                 // Mark the context so the runner commits the cancelled child state instead of treating
                 // this as genuine caller cancellation (which must not commit). See WorkflowRunner.
                 context.Properties[WorkflowRunner.TenantTimeoutCancelledProperty] = true;

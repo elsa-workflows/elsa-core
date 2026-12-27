@@ -24,7 +24,8 @@ public class Tests(ITestOutputHelper testOutputHelper) : IAsyncLifetime
         .AddWorkflow<ExecuteSlowChildWorkflow>()
         .AddActivitiesFrom<SlowActivity>()
         .ConfigureServices(services => services.Configure<TenantExecutionLimitOptions>(options =>
-            options.Default.MaxExecutionTime = TimeSpan.FromMilliseconds(500)))
+            // Long enough for the child to start under CI load; the child activity runs far longer.
+            options.Default.MaxExecutionTime = TimeSpan.FromSeconds(5)))
         .Build();
 
     public async Task InitializeAsync() => await _services.PopulateRegistriesAsync();
@@ -51,6 +52,11 @@ public class Tests(ITestOutputHelper testOutputHelper) : IAsyncLifetime
         Assert.False(child.IsExecuting);
 
         var parent = await ExportStateAsync(parentId);
+        for (var attempt = 0; attempt < 600 && parent.Status != WorkflowStatus.Finished; attempt++)
+        {
+            await Task.Delay(50);
+            parent = await ExportStateAsync(parentId);
+        }
         Assert.Equal(WorkflowStatus.Finished, parent.Status);
         Assert.Equal(WorkflowSubStatus.Cancelled, parent.SubStatus);
     }
@@ -64,7 +70,7 @@ public class Tests(ITestOutputHelper testOutputHelper) : IAsyncLifetime
             ParentWorkflowInstanceIds = [parentId]
         };
 
-        for (var attempt = 0; attempt < 200; attempt++)
+        for (var attempt = 0; attempt < 600; attempt++)
         {
             var children = (await store.FindManyAsync(filter)).ToList();
             if (children.Count == 1 && children[0].WorkflowState.Status == WorkflowStatus.Finished)
