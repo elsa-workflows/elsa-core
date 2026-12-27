@@ -293,21 +293,29 @@ public class DefaultTenantService(
         {
             // A failure does not cancel in-flight activations, and Parallel.ForEachAsync waits for them, so nothing is still running here.
             // Keep the tenants that failed or never started unregistered, so the next refresh retries them.
-            foreach (var pendingTenant in pendingTenants.Where(x => !activatedTenants.Contains(x.Tenant)))
+            _isActivatingTenant.Value = true;
+            try
             {
-                var tenantId = pendingTenant.Tenant.Id.EmptyIfNull();
-                _tenantScopesDictionary!.TryRemove(pendingTenant.Tenant, out _);
-
-                if (replacedTenants != null && replacedTenants.TryGetValue(tenantId, out var oldTenant))
+                foreach (var pendingTenant in pendingTenants.Where(x => !activatedTenants.Contains(x.Tenant)))
                 {
-                    _tenantsDictionary![tenantId] = oldTenant;
-                }
-                else
-                {
-                    _tenantsDictionary!.TryRemove(tenantId, out _);
-                }
+                    var tenantId = pendingTenant.Tenant.Id.EmptyIfNull();
+                    _tenantScopesDictionary!.TryRemove(pendingTenant.Tenant, out _);
 
-                await pendingTenant.Scope.DisposeAsync();
+                    if (replacedTenants != null && replacedTenants.TryGetValue(tenantId, out var oldTenant))
+                    {
+                        _tenantsDictionary![tenantId] = oldTenant;
+                    }
+                    else
+                    {
+                        _tenantsDictionary!.TryRemove(tenantId, out _);
+                    }
+
+                    await pendingTenant.Scope.DisposeAsync();
+                }
+            }
+            finally
+            {
+                _isActivatingTenant.Value = false;
             }
 
             throw;

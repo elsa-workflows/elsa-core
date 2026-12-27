@@ -823,6 +823,43 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
+    public async Task ListAsync_WhenFailedTenantScopeDisposalLooksUpTenant_CompletesAndRetries()
+    {
+        var tenant = CreateTenants(1).Single();
+        var activationAttempts = 0;
+        var lookupOnDispose = true;
+        ITenantService? tenantService = null;
+        var handler = new DelegateActivationHandler(_ =>
+        {
+            if (Interlocked.Increment(ref activationAttempts) == 1)
+                throw new InvalidOperationException("Activation failed");
+
+            return Task.CompletedTask;
+        });
+        ServiceProvider serviceProvider;
+        (tenantService, serviceProvider) = await CreateTenantServiceAsync([tenant], activatedEvent: handler, scopeFactoryFactory: (accessor, scopes) =>
+            new DisposeCallbackTenantScopeFactory(async () =>
+            {
+                if (lookupOnDispose)
+                    Assert.Null(await tenantService!.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
+            }, accessor, scopes));
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tenantService.ListAsync().WaitAsync(SafetyTimeout));
+
+            lookupOnDispose = false;
+            Assert.Same(tenant, await tenantService.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
+            Assert.Equal(2, activationAttempts);
+        }
+        finally
+        {
+            lookupOnDispose = false;
+            await DisposeAsync(tenantService, serviceProvider);
+        }
+    }
+
+    [Fact]
     public async Task RefreshAsync_WhenActivationFailsInParallelPhase_KeepsActivatedTenantsAndRetriesTheRest()
     {
         var tenants = CreateTenants(4);
@@ -1453,6 +1490,28 @@ public class DefaultTenantServiceTests
 
             return new(serviceScopeFactory.CreateAsyncScope(), tenantAccessor, tenant);
         }
+    }
+
+    private sealed class DisposeCallbackTenantScopeFactory(Func<Task> onDispose, ITenantAccessor tenantAccessor, IServiceScopeFactory serviceScopeFactory) : ITenantScopeFactory
+    {
+        public TenantScope CreateScope(Tenant? tenant)
+        {
+            var serviceScope = serviceScopeFactory.CreateAsyncScope();
+            return new(new DisposeCallbackServiceScope(serviceScope, onDispose), tenantAccessor, tenant);
+        }
+    }
+
+    private sealed class DisposeCallbackServiceScope(AsyncServiceScope inner, Func<Task> onDispose) : IServiceScope, IAsyncDisposable
+    {
+        public IServiceProvider ServiceProvider => inner.ServiceProvider;
+
+        public async ValueTask DisposeAsync()
+        {
+            await onDispose();
+            await inner.DisposeAsync();
+        }
+
+        public void Dispose() => inner.Dispose();
     }
 
     private sealed class ThrowingOnDisposeTenantScopeFactory(string tenantId, ITenantAccessor tenantAccessor, IServiceScopeFactory serviceScopeFactory) : ITenantScopeFactory
