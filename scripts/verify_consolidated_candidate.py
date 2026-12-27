@@ -43,6 +43,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from release_trains import candidate_version_pattern
+
 TOKEN_NAMES = ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_READ_TOKEN")
 SEAL_NAME = "preupload-manifest.json"
 PACKAGE_FILE = re.compile(r"(?P<id>.+)\.(?P<version>[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)\.(?P<kind>nupkg|snupkg)")
@@ -67,6 +69,7 @@ PRODUCER_WORKFLOWS = {
 PIN_FIELDS = ("run_id", "artifact_id", "source_sha", "archive_sha256", "manifest_sha256",
               "feedz_count", "nuget_count", "exclude_ids", "ancestry_branch")
 VERSION_KEY = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+CANDIDATE_VERSION_KEY = candidate_version_pattern()
 # Release tags carry no "v" prefix: 3.8.4, 3.8.0-rc2, 3.8.0-preview1.
 RELEASE_TAG = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?")
 HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -158,7 +161,7 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
     if legacy:
         require(predates_sealed_candidates(version),
                 f"Pin {version} cannot use legacy_release_artifact; 3.10 and later require a sealed candidate.")
-    if version.startswith("3.11."):
+    if version.startswith(("3.11.", "3.12.")):
         fields = (*PIN_FIELDS, "tooling_sha")
     elif legacy_dispatch:
         fields = LEGACY_DISPATCH_PIN_FIELDS
@@ -210,6 +213,20 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
                 f"Pin {version} must use the full reviewed 3.11 inventory on Feedz.")
         require(exclude in ([], [NUGET_ONLY_EXCLUSION_311]) and (not exclude or NUGET_ONLY_EXCLUSION_311 in expected),
                 f"Pin {version} may exclude only {NUGET_ONLY_EXCLUSION_311}, from nuget.org, and it must be in the reviewed inventory.")
+    if version.startswith("3.12."):
+        from release_trains import train_rules
+        from validate_packages_id_set import expected_ids_file, load_expected_ids
+        require(train_rules(version) is not None,
+                f"Pin version {version} must be a canonical stable or preview 3.12 version.")
+        require(entry["ancestry_branch"] == "release/3.12.0",
+                f"Pin {version} must name the release/3.12.0 source line.")
+        require(isinstance(entry["tooling_sha"], str) and HEX40.fullmatch(entry["tooling_sha"]),
+                f"Pin {version}.tooling_sha must be 40 lowercase hex characters.")
+        expected = load_expected_ids(expected_ids_file(version))
+        require(entry["feedz_count"] == len(expected),
+                f"Pin {version} must use the full reviewed 3.12 inventory on Feedz.")
+        require(exclude in ([], [NUGET_ONLY_EXCLUSION_311]) and (not exclude or NUGET_ONLY_EXCLUSION_311 in expected),
+                f"Pin {version} may exclude only {NUGET_ONLY_EXCLUSION_311}, from nuget.org, and it must be in the reviewed inventory.")
     if legacy:
         from validate_packages_id_set import expected_ids_file, load_expected_ids
         expected = load_expected_ids(expected_ids_file(version))
@@ -228,18 +245,23 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
                predates_index_attestation=entry.get("predates_index_attestation") is True)
 
 
+def is_version_key(version: object) -> bool:
+    """Accept legacy stable pins and previews explicitly enabled by the release-train policy."""
+    return isinstance(version, str) and bool(VERSION_KEY.fullmatch(version) or CANDIDATE_VERSION_KEY.fullmatch(version))
+
+
 def load_pin_document(pin_file: Path = PIN_FILE) -> dict:
     try:
         document = json.loads(pin_file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise SystemExit(f"Pin file {pin_file} is unreadable: {error}") from None
-    require(isinstance(document, dict) and all(isinstance(key, str) and VERSION_KEY.fullmatch(key) for key in document),
+    require(isinstance(document, dict) and all(is_version_key(key) for key in document),
             "Pin file must be an object keyed only by version.")
     return document
 
 
 def load_pin(version: str, pin_file: Path = PIN_FILE) -> Pin:
-    require(isinstance(version, str) and VERSION_KEY.fullmatch(version), f"{version!r} is not a version such as 3.10.1.")
+    require(is_version_key(version), f"{version!r} is not a version such as 3.10.1.")
     document = load_pin_document(pin_file)
     require(version in document, f"No candidate pin for version {version}; add a reviewed entry to {pin_file.name}.")
     return validate_pin_entry(version, document[version])
