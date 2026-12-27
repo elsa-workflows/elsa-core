@@ -491,9 +491,9 @@ public class WorkflowDefinitionPublisher(
             validationErrors[index] = validationErrors[index] with { IsWarning = true };
     }
 
-    // A published output is exposed to consumers under its synthetic property name. When a new input takes that
-    // property name, the output has to move to a suffixed name and existing bindings would silently point at the
-    // input instead of the output. Reject the new version while the output still exists.
+    // A published output is exposed to consumers under its synthetic property name. When a new input or another
+    // output takes that property name, the output has to move to a suffixed name and existing bindings would
+    // silently point at the other property instead of the output. Reject the new version while the output exists.
     private static void RejectInputsThatTakePublishedOutputPropertyNames(
         Workflow workflow,
         WorkflowDefinition publishedDefinition,
@@ -526,11 +526,22 @@ public class WorkflowDefinitionPublisher(
                 continue;
 
             var inputIndex = currentInputPropertyNames.IndexOf(publishedPropertyName);
-            if (inputIndex < 0)
+            if (inputIndex >= 0)
+            {
+                var inputMessage = $"The input '{currentInputNames[inputIndex]}' uses the property name '{publishedSafeOutputNames[publishedIndex]}' that the published output '{outputName}' was exposed as. Rename the input so existing output bindings keep targeting that output.";
+                validationErrors.Add(new(inputMessage) { Code = ValidateWorkflow.InputTakesPublishedOutputPropertyCode });
+                continue;
+            }
+
+            // A later output can claim the escaped name of an earlier output the same way an input can, which
+            // re-points stored consumer bindings to the new output.
+            var otherOutputIndex = Enumerable.Range(0, currentOutputNames.Count)
+                .FirstOrDefault(i => i != index && currentSafeOutputNames[i].Camelize() == publishedPropertyName, -1);
+            if (otherOutputIndex < 0)
                 continue;
 
-            var message = $"The input '{currentInputNames[inputIndex]}' uses the property name '{publishedSafeOutputNames[publishedIndex]}' that the published output '{outputName}' was exposed as. Rename the input so existing output bindings keep targeting that output.";
-            validationErrors.Add(new(message) { Code = ValidateWorkflow.InputTakesPublishedOutputPropertyCode });
+            var outputMessage = $"The output '{currentOutputNames[otherOutputIndex]}' uses the property name '{publishedSafeOutputNames[publishedIndex]}' that the published output '{outputName}' was exposed as. Rename the output so existing output bindings keep targeting that output.";
+            validationErrors.Add(new(outputMessage) { Code = ValidateWorkflow.OutputTakesPublishedOutputPropertyCode });
         }
     }
 

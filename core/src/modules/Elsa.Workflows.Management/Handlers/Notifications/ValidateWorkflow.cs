@@ -12,6 +12,7 @@ public class ValidateWorkflow : INotificationHandler<WorkflowDefinitionValidatin
 {
     internal const string InputOutputNameCollisionCode = "InputOutputNameCollision";
     internal const string InputTakesPublishedOutputPropertyCode = "InputTakesPublishedOutputProperty";
+    internal const string OutputTakesPublishedOutputPropertyCode = "OutputTakesPublishedOutputProperty";
 
     public Task HandleAsync(WorkflowDefinitionValidating notification, CancellationToken cancellationToken)
     {

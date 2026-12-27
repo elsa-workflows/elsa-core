@@ -59,6 +59,40 @@ public class WorkflowDefinitionPublisherInputOutputCollisionTests
         Assert.Contains("'Data'", error.Message);
     }
 
+    [Fact(DisplayName = "An added output that takes a published escaped output's property name is rejected")]
+    public async Task PublishAsync_WhenAddedOutputTakesPublishedEscapedOutputPropertyName_Then_FailsValidation()
+    {
+        var store = CreateStore();
+        var published = CreateDefinition("consumer-v1", version: 1, isPublished: true, isLatest: true, inputNames: ["Data"], outputNames: ["Data", "DataOutput"]);
+        await store.SaveAsync(published);
+        var draft = CreateDraft(published, "consumer-v2", version: 2);
+        draft.Outputs.Add(new OutputDefinition { Name = "DataOutputOutput", Type = typeof(string) });
+
+        var result = await CreatePublisher(store).PublishAsync(draft);
+
+        Assert.False(result.Succeeded);
+        var error = Assert.Single(result.ValidationErrors, x => !x.IsWarning && x.Code == ValidateWorkflow.OutputTakesPublishedOutputPropertyCode);
+        Assert.Contains("'DataOutputOutput'", error.Message);
+        Assert.Contains("'DataOutput'", error.Message);
+    }
+
+    [Fact(DisplayName = "An added output that does not take a published output's property name still publishes as a warning")]
+    public async Task PublishAsync_WhenAddedOutputDoesNotTakePublishedOutputPropertyName_Then_PublishesWarning()
+    {
+        var store = CreateStore();
+        var published = CreateDefinition("consumer-v1", version: 1, isPublished: true, isLatest: true, inputNames: ["Data"], outputNames: ["Data", "DataOutput"]);
+        await store.SaveAsync(published);
+        var draft = CreateDraft(published, "consumer-v2", version: 2);
+        draft.Outputs.Add(new OutputDefinition { Name = "Extra", Type = typeof(string) });
+
+        var result = await CreatePublisher(store).PublishAsync(draft);
+
+        Assert.True(result.Succeeded, string.Join(" ", result.ValidationErrors.Select(error => error.Message)));
+        var warning = Assert.Single(result.ValidationErrors);
+        Assert.True(warning.IsWarning);
+        Assert.Equal(ValidateWorkflow.InputOutputNameCollisionCode, warning.Code);
+    }
+
     [Fact(DisplayName = "An added input that does not take a published output's property name still publishes as a warning")]
     public async Task PublishAsync_WhenAddedInputDoesNotTakePublishedOutputPropertyName_Then_PublishesWarning()
     {
