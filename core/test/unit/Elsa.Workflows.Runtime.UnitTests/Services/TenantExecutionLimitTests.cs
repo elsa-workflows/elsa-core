@@ -677,9 +677,12 @@ public class WorkflowResumerTenantLimitTests
         workflowRuntime.CreateClientAsync("instance-1", Arg.Any<CancellationToken>()).Returns(new ValueTask<IWorkflowClient>(client1));
         workflowRuntime.CreateClientAsync("instance-2", Arg.Any<CancellationToken>()).Returns(new ValueTask<IWorkflowClient>(client2));
 
-        var lockProvider = Substitute.For<Medallion.Threading.IDistributedLockProvider>();
-        lockProvider.AcquireLockAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+        // AcquireLockAsync is an extension method, so mock the lock it creates instead.
+        var distributedLock = Substitute.For<Medallion.Threading.IDistributedLock>();
+        distributedLock.AcquireAsync(Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<Medallion.Threading.IDistributedSynchronizationHandle>(Substitute.For<Medallion.Threading.IDistributedSynchronizationHandle>()));
+        var lockProvider = Substitute.For<Medallion.Threading.IDistributedLockProvider>();
+        lockProvider.CreateLock(Arg.Any<string>()).Returns(distributedLock);
 
         var tenantAccessor = Substitute.For<ITenantAccessor>();
         tenantAccessor.TenantId.Returns("tenant-a");
