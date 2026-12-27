@@ -13,6 +13,22 @@ internal static class PropertyNameHelper
     }
 
     /// <summary>
+    /// Returns the declared output names that would serialize to the same synthetic property / JSON property name
+    /// as an input. Uses the same safe-name and camel-cased comparison as <see cref="GetSafeOutputPropertyNames"/>.
+    /// </summary>
+    public static List<string> GetCollidingInputOutputNames(Type type, IEnumerable<string> inputNames, IEnumerable<string> outputNames)
+    {
+        var inputPropertyNames = inputNames
+            .Select(x => GetSafePropertyName(type, x).Camelize())
+            .ToHashSet(StringComparer.Ordinal);
+
+        return outputNames
+            .Where(x => inputPropertyNames.Contains(GetSafePropertyName(type, x).Camelize()))
+            .Distinct()
+            .ToList();
+    }
+
+    /// <summary>
     /// Returns a safe property name for every output. A workflow-as-activity can declare an input and an output with the
     /// same name. Because both are stored under their property name in <see cref="IActivity.SyntheticProperties"/> and
     /// written as a JSON property, an output that shares its JSON property name with an input (or with another output)

@@ -84,15 +84,20 @@ public class SetOutput : CodeActivity
     }
 
     // A workflow-as-activity exposes an output under a disambiguated property name when it shares its name with an input.
-    private static OutputDescriptor? FindOutputDescriptor(ActivityExecutionContext context, string outputName)
-    {
-        var activityDescriptor = context.ActivityDescriptor;
-        var outputDescriptor = activityDescriptor.Outputs.FirstOrDefault(x => x.Name == outputName);
-        if (outputDescriptor != null)
-            return outputDescriptor;
+    // For a workflow-as-activity, resolve the declared output name first; another output's descriptor may claim the
+    // same descriptor name after reserved-property prefixing (for example declared outputs "Name" and "_Name").
+    private static OutputDescriptor? FindOutputDescriptor(ActivityExecutionContext context, string outputName) =>
+        FindOutputDescriptor(context.ActivityDescriptor, context.Activity, outputName);
 
-        return context.Activity is WorkflowDefinitionActivityType workflowDefinitionActivity
-            ? workflowDefinitionActivity.FindOutputDescriptor(activityDescriptor, outputName)
-            : null;
+    internal static OutputDescriptor? FindOutputDescriptor(ActivityDescriptor activityDescriptor, IActivity activity, string outputName)
+    {
+        if (activity is WorkflowDefinitionActivityType workflowDefinitionActivity)
+        {
+            var declared = workflowDefinitionActivity.FindOutputDescriptor(activityDescriptor, outputName);
+            if (declared != null)
+                return declared;
+        }
+
+        return activityDescriptor.Outputs.FirstOrDefault(x => x.Name == outputName);
     }
 }

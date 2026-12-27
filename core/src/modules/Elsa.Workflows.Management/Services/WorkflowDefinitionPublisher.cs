@@ -4,9 +4,11 @@ using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Activities;
+using Elsa.Workflows.Management.Activities.WorkflowDefinitionActivity;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Handlers.Notifications;
 using Elsa.Workflows.Management.Materializers;
 using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Management.Notifications;
@@ -415,7 +417,51 @@ public class WorkflowDefinitionPublisher(
     private async Task<List<WorkflowValidationError>> ValidateForPublicationAsync(WorkflowDefinition definition, CancellationToken cancellationToken)
     {
         var graph = await workflowDefinitionService.MaterializeWorkflowAsync(definition, cancellationToken);
-        return (await workflowValidator.ValidateAsync(graph.Workflow, cancellationToken)).ToList();
+        var validationErrors = (await workflowValidator.ValidateAsync(graph.Workflow, cancellationToken)).ToList();
+        await AllowPreviouslyPublishedInputOutputNameCollisionsAsync(definition, graph.Workflow, validationErrors, cancellationToken);
+        return validationErrors;
+    }
+
+    // Workflows published before input/output name collisions were rejected must stay publishable (for example
+    // during automatic dependency updates). Report a previously published collision as a warning instead of an error.
+    private async Task AllowPreviouslyPublishedInputOutputNameCollisionsAsync(
+        WorkflowDefinition definition,
+        Workflow workflow,
+        List<WorkflowValidationError> validationErrors,
+        CancellationToken cancellationToken)
+    {
+        var collisionErrorIndices = validationErrors
+            .Select((error, index) => (error, index))
+            .Where(x => !x.error.IsWarning && x.error.Code == ValidateWorkflow.InputOutputNameCollisionCode)
+            .Select(x => x.index)
+            .ToList();
+
+        if (collisionErrorIndices.Count == 0 || string.IsNullOrWhiteSpace(definition.DefinitionId))
+            return;
+
+        var publishedDefinition = await workflowDefinitionStore.FindAsync(new WorkflowDefinitionFilter
+        {
+            DefinitionId = definition.DefinitionId,
+            VersionOptions = VersionOptions.Published
+        }, cancellationToken);
+
+        if (publishedDefinition == null)
+            return;
+
+        var currentCollisionNames = PropertyNameHelper.GetCollidingInputOutputNames(
+            typeof(WorkflowDefinitionActivity),
+            workflow.Inputs.Select(x => x.Name),
+            workflow.Outputs.Select(x => x.Name));
+        var publishedCollisionNames = PropertyNameHelper.GetCollidingInputOutputNames(
+            typeof(WorkflowDefinitionActivity),
+            publishedDefinition.Inputs.Select(x => x.Name),
+            publishedDefinition.Outputs.Select(x => x.Name));
+
+        if (currentCollisionNames.Any(name => !publishedCollisionNames.Contains(name)))
+            return;
+
+        foreach (var index in collisionErrorIndices)
+            validationErrors[index] = validationErrors[index] with { IsWarning = true };
     }
 
     private WorkflowDefinition Initialize(WorkflowDefinition definition)
