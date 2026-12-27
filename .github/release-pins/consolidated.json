@@ -21,6 +21,42 @@
     "exclude_ids": [],
     "ancestry_branch": "release/3.6.5"
   },
+  "3.7.2": {
+    "run_id": 51082804740,
+    "artifact_id": 17556628782,
+    "source_sha": "265d34412427fd28823cb1a969c989bf19b52bd6",
+    "archive_sha256": "3417c8b32d9837b285264360ec95d945537c3cdcd86ecd677affe6e3e407c95e",
+    "manifest_sha256": "581c66392a72bc95385f1dc5290fbcee702cff1c0fe86867e1f4d828631e9259",
+    "legacy_release_artifact": true,
+    "feedz_count": 45,
+    "nuget_count": 45,
+    "exclude_ids": [],
+    "ancestry_branch": "release/3.7.2"
+  },
+  "3.8.5": {
+    "run_id": 51071683301,
+    "artifact_id": 17553059514,
+    "source_sha": "e8253bbc8c2762aff8ad44e55996e4c7dea2c34f",
+    "archive_sha256": "ae16df693da0e8460c4c2d653be851483f7815a2f6e86f9a4c263a8cf3a00e17",
+    "manifest_sha256": "cc4a3fee84867c3b68853f3781d52a880be5e7ce64aa1af2651ec5a1aca88a37",
+    "legacy_release_artifact": true,
+    "feedz_count": 92,
+    "nuget_count": 92,
+    "exclude_ids": [],
+    "ancestry_branch": "release/3.8.5"
+  },
+  "3.9.1": {
+    "run_id": 51069081413,
+    "artifact_id": 17553225824,
+    "source_sha": "c87a017213d3ecab3a948a7953d3348d2d0885fe",
+    "archive_sha256": "ae35208efa843b55639b113ac631873768ae957513ffc10aa5db90214ca1bb14",
+    "manifest_sha256": "2be310f7a4773630c7f977744172a2c002970788a59e06fb47e4db3c4a30e660",
+    "legacy_release_artifact": true,
+    "feedz_count": 102,
+    "nuget_count": 102,
+    "exclude_ids": [],
+    "ancestry_branch": "release/3.9.0"
+  },
   "3.10.1": {
     "run_id": 43236516383,
     "artifact_id": 13955429317,
@@ -62,6 +98,19 @@
     ],
     "ancestry_branch": "release/3.10.0",
     "predates_index_attestation": true
+  },
+  "3.10.4": {
+    "run_id": 51069086774,
+    "artifact_id": 17554024483,
+    "source_sha": "fffc83bc6fdda42859d109e0b7148d65a71698ee",
+    "archive_sha256": "5415e7a1caa0b981669d2a936d428d39cb4c3ed78c7df8347774e2fa40f88b92",
+    "manifest_sha256": "2a4bc4b555359510a9e0d1a072ea58306042b71ee536acd1b9fb559b4f351b2e",
+    "feedz_count": 231,
+    "nuget_count": 230,
+    "exclude_ids": [
+      "Elsa.Platform.Integration"
+    ],
+    "ancestry_branch": "release/3.10.0"
   },
   "3.11.0": {
     "run_id": 47782656683,
@@ -118,5 +167,19 @@
     ],
     "ancestry_branch": "release/3.11.0",
     "tooling_sha": "a65bf900fc12fb3ffa27bdb11b19e5053e297e47"
+  },
+  "3.11.4": {
+    "run_id": 51069092715,
+    "artifact_id": 17557157078,
+    "source_sha": "f127055f4636d05a2035b92c2efd668e915a4442",
+    "archive_sha256": "16e1fa1cdccc387508aa0444c91efc1ae2b183d50f99ad9b828b84c4b7ec4364",
+    "manifest_sha256": "84219c94f2832a3abd5efd47585496454dd6a76365081604cea8b11c29928519",
+    "feedz_count": 251,
+    "nuget_count": 250,
+    "exclude_ids": [
+      "Elsa.Platform.Integration"
+    ],
+    "ancestry_branch": "release/3.11.0",
+    "tooling_sha": "7340c785f683b96a7e64b401e7ee66fc6d691ff4"
   }
 }
