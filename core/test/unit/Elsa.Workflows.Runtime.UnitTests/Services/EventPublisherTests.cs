@@ -2,6 +2,7 @@ using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Runtime.Activities;
 using Elsa.Workflows.Runtime.Models;
 using Elsa.Workflows.Runtime.Requests;
+using Elsa.Workflows.Runtime.Responses;
 using Elsa.Workflows.Runtime.Stimuli;
 using NSubstitute;
 
@@ -16,6 +17,8 @@ public class EventPublisherTests
     public async Task PublishAsync_WhenAsynchronous_DispatchesThroughWorkflowDispatcher()
     {
         var publisher = CreatePublisher();
+        _workflowDispatcher.DispatchAsync(Arg.Any<DispatchTriggerWorkflowsRequest>(), Arg.Any<DispatchWorkflowOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(DispatchWorkflowResponse.Success());
         const string eventName = "OrderShipped";
         const string correlationId = "corr-1";
         const string workflowInstanceId = "wf-1";
