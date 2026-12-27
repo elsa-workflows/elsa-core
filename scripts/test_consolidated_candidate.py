@@ -391,7 +391,7 @@ class PinEntryTests(unittest.TestCase):
         for version in ("9.9.9", "", "3.10", "latest", "3.10.1; rm -rf /", "../3.10.1",
                         "3.10.1-preview.1", "3.11.0-preview.1", "3.12.0-preview.0",
                         "3.12.0-preview.01", "3.12.0-rc1", "3.13.0-preview.1"):
-            with self.subTest(version=version), self.assertRaises(SystemExit):
+            with self.subTest(version=version), self.assertRaisesRegex(SystemExit, "is not a version such as"):
                 verify.load_pin(version)
 
     def test_supported_stable_and_preview_pins_are_accepted(self):
