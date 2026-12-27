@@ -189,8 +189,16 @@ public class DefaultTenantService(
             catch
             {
                 // Don't stay half-started: deactivate the tenants that did activate and let the next call retry from scratch.
-                foreach (var tenant in tenantsDictionary.Values.ToArray())
-                    await UnregisterTenantAsync(tenant, false, CancellationToken.None);
+                _isActivatingTenant.Value = true;
+                try
+                {
+                    foreach (var tenant in tenantsDictionary.Values.ToArray())
+                        await UnregisterTenantAsync(tenant, false, CancellationToken.None);
+                }
+                finally
+                {
+                    _isActivatingTenant.Value = false;
+                }
 
                 _tenantsDictionary = null;
                 _tenantScopesDictionary = null;

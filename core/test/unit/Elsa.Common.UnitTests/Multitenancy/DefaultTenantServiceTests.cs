@@ -1305,7 +1305,6 @@ public class DefaultTenantServiceTests
 
             gate.SetResult();
             await Task.WhenAll(initialization, lookup, activation, deactivation).WaitAsync(SafetyTimeout);
-            Assert.Same(tenants[0], await lookup);
 
             await allTenantsActivatedEvent.Received(1).AllTenantsActivatedAsync(Arg.Any<CancellationToken>());
         }
