@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Elsa.Api.Client.Options;
 using Elsa.Api.Client.Resources.Identity.Contracts;
 using Elsa.Studio.Authentication.ElsaIdentity.BlazorServer.Extensions;
 using Elsa.Studio.Authentication.ElsaIdentity.HttpMessageHandlers;
@@ -126,12 +127,39 @@ public class AnonymousLoginPipelineTests
         Assert.DoesNotContain(recorder.Requests, request => request.PathAndQuery.Contains("/identity/refresh-token"));
     }
 
+    [Fact]
+    public async Task AnonymousLoginUsesHostTransportConfigurationWithoutAuthenticationHandler()
+    {
+        var recorder = new RecordingBackendHandler(() => JsonResponse(HttpStatusCode.Unauthorized, new { isAuthenticated = false }));
+        var defaultHandler = new RecordingBackendHandler(() => JsonResponse(HttpStatusCode.InternalServerError, new { }));
+        var timeout = TimeSpan.FromMinutes(42);
+        TimeSpan? configuredTimeout = null;
+        using var provider = BuildServices<AuthenticatingApiHttpMessageHandler>(defaultHandler, options =>
+        {
+            options.ConfigureHttpClient = (_, client) => client.Timeout = timeout;
+            options.ConfigureHttpClientBuilder = builder => builder
+                .ConfigurePrimaryHttpMessageHandler(() => recorder)
+                .ConfigureHttpClient(client => configuredTimeout = client.Timeout);
+        });
+        await SeedPreviousSessionAsync(provider);
+        var validator = provider.GetRequiredService<LegacyValidator>();
+
+        var result = await validator.ValidateCredentialsAsync("admin", "wrong-password");
+
+        Assert.False(result.IsAuthenticated);
+        Assert.Equal(timeout, configuredTimeout);
+        Assert.Empty(defaultHandler.Requests);
+        AssertAnonymousSingleLogin(recorder);
+    }
+
     /// <summary>
     /// Builds a service provider from the real production registrations: <see cref="ServiceCollectionExtensions.AddRemoteBackend"/>
     /// (per-API named clients wired with the authentication handler), the real validators and the real refresh services, while a
     /// recording primary handler serves every request so the test never reaches the network.
     /// </summary>
-    private static ServiceProvider BuildServices<TAuthHandler>(RecordingBackendHandler recorder)
+    private static ServiceProvider BuildServices<TAuthHandler>(
+        RecordingBackendHandler recorder,
+        Action<ElsaClientBuilderOptions>? configureClient = null)
         where TAuthHandler : DelegatingHandler
     {
         var services = new ServiceCollection();
@@ -141,7 +169,11 @@ public class AnonymousLoginPipelineTests
         services.AddRemoteBackend(new BackendApiConfig
         {
             ConfigureBackendOptions = options => options.Url = new Uri("https://backend.example/elsa/api/"),
-            ConfigureHttpClientBuilder = options => options.AuthenticationHandler = typeof(TAuthHandler)
+            ConfigureHttpClientBuilder = options =>
+            {
+                options.AuthenticationHandler = typeof(TAuthHandler);
+                configureClient?.Invoke(options);
+            }
         });
         services.AddTransient<TAuthHandler>();
 
