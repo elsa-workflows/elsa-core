@@ -277,6 +277,8 @@ class CandidateContractsTests(unittest.TestCase):
                          "product-layout.json"):
                 shutil.copy2(ROOT / "scripts/integration-program" / name, scripts / name)
             shutil.copy2(ROOT / "scripts/ci/select_pr_suites.py", checkout / "scripts/ci/select_pr_suites.py")
+            for name in ("release_trains.py", "release-trains.json"):
+                shutil.copy2(ROOT / "scripts" / name, checkout / "scripts" / name)
             def execute(command, cwd=checkout, **kwargs):
                 return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True, **kwargs)
             execute(["git", "init", "--quiet"])
@@ -311,6 +313,23 @@ class CandidateContractsTests(unittest.TestCase):
             for version in versions:
                 with self.subTest(mode=mode, version=version), self.assertRaises(ValueError):
                     packages.validate_mode(version, mode)
+
+    def test_workflow_reads_release_train_rules_from_the_tooling_commit(self):
+        workflow = (ROOT / ".github/workflows/prepare-consolidated-release-candidate.yml").read_text()
+        verify = workflow.split("  verify_source:", 1)[1].split("  prepare:", 1)[0]
+        self.assertIn("contents/scripts/release-trains.json?ref=$GITHUB_SHA", verify)
+        self.assertIn("base64 --decode", verify)
+        self.assertIn("$train.allow_preview == true", verify)
+        self.assertIn("(?<preview>-preview\\\\.[1-9][0-9]*)?", verify)
+        self.assertNotIn("^3\\.(10|11)", workflow)
+        shape = r"^[0-9]+\.[0-9]+\.(0|[1-9][0-9]*)(-preview\.[1-9][0-9]*)?$"
+        sections = {
+            "prepare": workflow.split("  prepare:", 1)[1].split("  retrieve:", 1)[0],
+            "retrieve": workflow.split("  retrieve:", 1)[1].split("  consumers:", 1)[0],
+        }
+        for job, section in sections.items():
+            with self.subTest(job=job):
+                self.assertIn(shape, section)
 
     def test_evaluator_sets_common_version_configuration_and_distinct_flags(self):
         for mode in ("candidate", "proof"):

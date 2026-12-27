@@ -113,7 +113,6 @@ public class AgentActivityProvider : IActivityProvider
             var activity = result.Activity;
             activity.Type = activityTypeName;
             activity.AgentName = agentConfig.Name;
-            activity.RunAsynchronously = true;
             return result;
         };
 

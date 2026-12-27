@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.Agents;
+using Microsoft.SemanticKernel.Connectors.OpenAI;
 
 #pragma warning disable SKEXP0001
 #pragma warning disable SKEXP0010
@@ -21,12 +22,24 @@ public class AgentFactory(
     public ChatCompletionAgent CreateAgent(AgentConfig agentConfig)
     {
         var kernel = CreateKernel(agentConfig);
-        
+        var executionSettings = agentConfig.ExecutionSettings;
+        var promptExecutionSettings = new OpenAIPromptExecutionSettings
+        {
+            Temperature = executionSettings.Temperature,
+            TopP = executionSettings.TopP,
+            MaxTokens = executionSettings.MaxTokens,
+            PresencePenalty = executionSettings.PresencePenalty,
+            FrequencyPenalty = executionSettings.FrequencyPenalty,
+            ResponseFormat = executionSettings.ResponseFormat,
+            FunctionChoiceBehavior = FunctionChoiceBehavior.Auto()
+        };
+
         return new()
         {
             Name = agentConfig.Name,
             Description = agentConfig.Description,
             Instructions = agentConfig.PromptTemplate,
+            Arguments = new KernelArguments(promptExecutionSettings),
             Kernel = kernel
         };
     }

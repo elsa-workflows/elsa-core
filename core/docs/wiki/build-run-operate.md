@@ -162,6 +162,7 @@ Common runtime-related options in the reference host:
 
 - `RuntimeOptions.InactivityThreshold`
 - `BookmarkQueuePurgeOptions.Ttl`
+- `BookmarkQueueWorkerOptions.ProcessThrottle`
 - `CachingOptions.CacheDuration`
 - `IncidentOptions.DefaultIncidentStrategy`
 - `RecurringTaskOptions.MaxDegreeOfParallelism`
