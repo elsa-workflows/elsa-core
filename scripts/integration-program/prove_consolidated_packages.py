@@ -26,7 +26,12 @@ import zipfile
 
 from source_frameworks import GUARD_ASSET, expected_package_frameworks, manifest_frameworks, required_guard_assets, source_frameworks
 
-_CI = Path(__file__).resolve().parents[1] / "ci"
+_SCRIPTS = Path(__file__).resolve().parents[1]
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+from release_trains import inventory_baseline_name
+
+_CI = _SCRIPTS / "ci"
 if str(_CI) not in sys.path:
     sys.path.insert(0, str(_CI))
 from select_pr_suites import matches_path, pattern_regex
@@ -126,6 +131,10 @@ def validate_mode(version: str, mode: str) -> None:
         require(bool(PROOF_VERSION.fullmatch(version)), "Version must be 3.10.0-proof.<positive run>.<positive attempt>")
     else:
         require(bool(CANDIDATE_VERSION.fullmatch(version)), "Candidate requires a stable 3.10.x or 3.11.x version, or a stable or preview 3.12.x version")
+
+
+def candidate_inventory_baseline(root: Path, version: str) -> Path:
+    return root / "scripts/integration-program" / inventory_baseline_name(version)
 
 
 def mode_properties(mode: str, enabled: bool = True) -> list[str]:
@@ -1175,9 +1184,9 @@ def main(*, mode: str = "proof") -> None:
     args = parser.parse_args()
     validate_mode(args.version, mode)
     root = args.source_root.resolve(strict=True)
-    baseline_name = ("consolidated-3.11-candidate-inventory-baseline.json" if args.version.startswith("3.11.")
-                     else "consolidated-candidate-inventory-baseline.json")
-    baseline = getattr(args, "baseline", None) or root / "scripts/integration-program" / baseline_name
+    baseline = getattr(args, "baseline", None)
+    if baseline is None and mode == "candidate":
+        baseline = candidate_inventory_baseline(root, args.version)
     for name in ("IsPackable", "PackageVersion", "GeneratePackageOnBuild", "TargetFramework", "TargetFrameworks", "Version", "Configuration", "ConsolidatedPackageProof", "ConsolidatedReleaseCandidate"):
         require(name not in os.environ, f"Proof refuses an inherited MSBuild override: {name}")
     output = args.output.resolve()
