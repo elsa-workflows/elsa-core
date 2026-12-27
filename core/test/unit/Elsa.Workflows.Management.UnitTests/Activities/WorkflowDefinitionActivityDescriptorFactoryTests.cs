@@ -66,6 +66,39 @@ public class WorkflowDefinitionActivityDescriptorFactoryTests
     }
 
     [Fact]
+    public void CreateDescriptor_WhenNewVersionDeclaresAnotherOutputsName_Then_ExistingOutputKeepsItsBindingName()
+    {
+        // Arrange: v1 exposes Data as DataOutput and keeps DataOutputOutput as is; the consumer binds dataOutputOutput.
+        var version1 = CreateDefinition(
+            [new InputDefinition { Name = "Data", Type = typeof(object), UIHint = "singleline" }],
+            [
+                new OutputDefinition { Name = "Data", Type = typeof(string) },
+                new OutputDefinition { Name = "DataOutputOutput", Type = typeof(string) }
+            ]);
+        // v2 adds a new output named DataOutput. It must not take the existing DataOutputOutput output's name.
+        var version2 = CreateDefinition(
+            [new InputDefinition { Name = "Data", Type = typeof(object), UIHint = "singleline" }],
+            [
+                new OutputDefinition { Name = "Data", Type = typeof(string) },
+                new OutputDefinition { Name = "DataOutput", Type = typeof(string) },
+                new OutputDefinition { Name = "DataOutputOutput", Type = typeof(string) }
+            ]);
+        version2.Id = "child-v2";
+        version2.Version = 2;
+
+        // Act
+        var descriptor1 = _factory.CreateDescriptor(version1);
+        var descriptor2 = _factory.CreateDescriptor(version2);
+
+        // Assert: the declared Data and DataOutputOutput outputs keep the names they had in v1.
+        Assert.Equal(new[] { "DataOutput", "DataOutputOutput" }, descriptor1.Outputs.Select(x => x.Name));
+        var version2OutputNames = descriptor2.Outputs.Select(x => x.Name).ToList();
+        Assert.Equal("DataOutput", version2OutputNames[0]);
+        Assert.Equal("DataOutputOutput2", version2OutputNames[1]);
+        Assert.Equal("DataOutputOutput", version2OutputNames[2]);
+    }
+
+    [Fact]
     public void CreateDescriptor_WhenLaterOutputUsesTheEscapedName_Then_CollidingOutputKeepsItsName()
     {
         // Arrange

@@ -51,7 +51,19 @@ internal static class PropertyNameHelper
                 safeNames[i] = GetUniquePropertyName(baseNames[i], usedPropertyNames);
         }
 
-        // The remaining outputs keep their own name when it is free, and get a suffix otherwise.
+        // Remaining outputs reserve their own names before any suffix is handed out. Otherwise an earlier output
+        // whose own name was taken could claim the unchanged name of a later output, silently re-pointing that
+        // later output's stored binding to the earlier output.
+        for (var i = 0; i < baseNames.Count; i++)
+        {
+            if (safeNames[i] == null && !usedPropertyNames.Contains(baseNames[i].Camelize()))
+            {
+                safeNames[i] = baseNames[i];
+                usedPropertyNames.Add(baseNames[i].Camelize());
+            }
+        }
+
+        // Outputs whose own name is taken get a suffix.
         for (var i = 0; i < baseNames.Count; i++)
         {
             if (safeNames[i] == null)

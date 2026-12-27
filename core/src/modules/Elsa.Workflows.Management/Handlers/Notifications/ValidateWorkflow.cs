@@ -11,6 +11,7 @@ namespace Elsa.Workflows.Management.Handlers.Notifications;
 public class ValidateWorkflow : INotificationHandler<WorkflowDefinitionValidating>
 {
     internal const string InputOutputNameCollisionCode = "InputOutputNameCollision";
+    internal const string InputTakesPublishedOutputPropertyCode = "InputTakesPublishedOutputProperty";
 
     public Task HandleAsync(WorkflowDefinitionValidating notification, CancellationToken cancellationToken)
     {

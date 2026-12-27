@@ -39,6 +39,60 @@ public class WorkflowDefinitionPublisherInputOutputCollisionTests
         Assert.True(latest.IsPublished);
     }
 
+    [Fact(DisplayName = "An added input that takes a published output's property name is rejected")]
+    public async Task PublishAsync_WhenAddedInputTakesPublishedOutputPropertyName_Then_FailsValidation()
+    {
+        var store = CreateStore();
+        var published = CreateDefinition("consumer-v1", version: 1, isPublished: true, isLatest: true, inputNames: ["Data"], outputNames: ["Data"]);
+        await store.SaveAsync(published);
+        var draft = CreateDraft(published, "consumer-v2", version: 2);
+        draft.Inputs.Add(new InputDefinition { Name = "DataOutput", Type = typeof(string) });
+        draft.Outputs.Clear();
+        draft.Outputs.Add(new OutputDefinition { Name = "Data", Type = typeof(string) });
+
+        var result = await CreatePublisher(store).PublishAsync(draft);
+
+        Assert.False(result.Succeeded);
+        var error = Assert.Single(result.ValidationErrors, x => !x.IsWarning);
+        Assert.Equal(ValidateWorkflow.InputTakesPublishedOutputPropertyCode, error.Code);
+        Assert.Contains("'DataOutput'", error.Message);
+        Assert.Contains("'Data'", error.Message);
+    }
+
+    [Fact(DisplayName = "An added input that does not take a published output's property name still publishes as a warning")]
+    public async Task PublishAsync_WhenAddedInputDoesNotTakePublishedOutputPropertyName_Then_PublishesWarning()
+    {
+        var store = CreateStore();
+        var published = CreateDefinition("consumer-v1", version: 1, isPublished: true, isLatest: true, inputNames: ["Data"], outputNames: ["Data"]);
+        await store.SaveAsync(published);
+        var draft = CreateDraft(published, "consumer-v2", version: 2);
+        draft.Inputs.Add(new InputDefinition { Name = "Extra", Type = typeof(string) });
+
+        var result = await CreatePublisher(store).PublishAsync(draft);
+
+        Assert.True(result.Succeeded);
+        var warning = Assert.Single(result.ValidationErrors);
+        Assert.True(warning.IsWarning);
+        Assert.Equal(ValidateWorkflow.InputOutputNameCollisionCode, warning.Code);
+    }
+
+    [Fact(DisplayName = "An added input that takes the property name of a removed output is allowed")]
+    public async Task PublishAsync_WhenInputTakesPropertyNameOfRemovedOutput_Then_Publishes()
+    {
+        var store = CreateStore();
+        var published = CreateDefinition("consumer-v1", version: 1, isPublished: true, isLatest: true, inputNames: ["Data"], outputNames: ["Data"]);
+        await store.SaveAsync(published);
+        var draft = CreateDraft(published, "consumer-v2", version: 2);
+        draft.Inputs.Add(new InputDefinition { Name = "DataOutput", Type = typeof(string) });
+        draft.Outputs.Clear();
+        draft.Outputs.Add(new OutputDefinition { Name = "Result", Type = typeof(string) });
+
+        var result = await CreatePublisher(store).PublishAsync(draft);
+
+        Assert.True(result.Succeeded, string.Join(" ", result.ValidationErrors.Select(error => error.Message)));
+        Assert.Empty(result.ValidationErrors);
+    }
+
     [Fact(DisplayName = "A new definition with an input/output collision is rejected")]
     public async Task PublishAsync_WhenCollisionIsNew_Then_FailsValidation()
     {
