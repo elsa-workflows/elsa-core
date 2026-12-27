@@ -54,7 +54,7 @@ public class HttpWorkflowsCacheManager(ICacheManager cache, IHasher bookmarkHash
         }
 
         await cache.TriggerTokenAsync(changeTokenKey, cancellationToken);
-        using var scope = serviceScopeFactory.CreateScope();
+        await using var scope = serviceScopeFactory.CreateAsyncScope();
         var tenantsProvider = scope.ServiceProvider.GetRequiredService<ITenantsProvider>();
         var tenantIds = (await tenantsProvider.ListAsync(cancellationToken)).Select(x => x.Id.NormalizeTenantId()).Append(Tenant.DefaultTenantId).Distinct();
         foreach (var tenantId in tenantIds)

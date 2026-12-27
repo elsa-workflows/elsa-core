@@ -41,6 +41,9 @@ public class CachingHttpWorkflowLookupService(
                 return null;
             }
             
+            if (result.Triggers.Any(x => x.TenantId == Tenant.AgnosticTenantId) || result.WorkflowGraph?.Workflow.Identity.TenantId == Tenant.AgnosticTenantId)
+                entry.AddExpirationToken(sharedChangeToken);
+
             if(result.WorkflowGraph == null)
                 return result;
 
@@ -48,9 +51,6 @@ public class CachingHttpWorkflowLookupService(
             var changeTokenKey = cacheManager.GetWorkflowChangeTokenKey(workflowGraph.Workflow.Identity.DefinitionId);
             var changeToken = cache.GetToken(changeTokenKey);
             entry.AddExpirationToken(changeToken);
-
-            if (workflowGraph.Workflow.Identity.TenantId == Tenant.AgnosticTenantId)
-                entry.AddExpirationToken(sharedChangeToken);
 
             return result;
         });

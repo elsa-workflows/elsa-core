@@ -6,6 +6,7 @@ using Elsa.Http.Services;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Models;
+using Elsa.Workflows.Runtime.Entities;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -111,6 +112,28 @@ public class HttpWorkflowsCacheManagerTests
 
         _tenantAccessor.TenantId.Returns("tenant-b");
         _tenantAccessor.Tenant.Returns(new Tenant { Id = "tenant-b" });
+        await lookup.FindWorkflowAsync("bookmark");
+
+        await decorated.Received(2).FindWorkflowAsync("bookmark");
+    }
+
+    [Fact]
+    public async Task SharedTriggerConflictLookup_IsInvalidatedAcrossTenants()
+    {
+        var result = new HttpWorkflowLookupResult(null, [new StoredTrigger { TenantId = Tenant.AgnosticTenantId }]);
+        var decorated = Substitute.For<IHttpWorkflowLookupService>();
+        decorated.FindWorkflowAsync("bookmark").Returns(result);
+        var lookup = new CachingHttpWorkflowLookupService(decorated, _manager, _tenantAccessor);
+        _tenantAccessor.Tenant.Returns(new Tenant { Id = "tenant-b" });
+        _tenantAccessor.TenantId.Returns("tenant-b");
+        await lookup.FindWorkflowAsync("bookmark");
+
+        _tenantAccessor.Tenant.Returns(new Tenant { Id = "tenant-a" });
+        _tenantAccessor.TenantId.Returns("tenant-a");
+        await _manager.EvictTriggerAsync("bookmark");
+
+        _tenantAccessor.Tenant.Returns(new Tenant { Id = "tenant-b" });
+        _tenantAccessor.TenantId.Returns("tenant-b");
         await lookup.FindWorkflowAsync("bookmark");
 
         await decorated.Received(2).FindWorkflowAsync("bookmark");
