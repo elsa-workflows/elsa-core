@@ -1,5 +1,6 @@
 using Elsa.Common;
 using Elsa.Common.Models;
+using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Activities;
@@ -12,6 +13,7 @@ using Elsa.Workflows.Management.Options;
 using Elsa.Workflows.Management.Services;
 using Elsa.Workflows.Management.Stores;
 using Elsa.Workflows.Models;
+using Elsa.Testing.Shared.Multitenancy;
 using NSubstitute;
 
 namespace Elsa.Workflows.Management.UnitTests.Services;
@@ -69,6 +71,32 @@ public class WorkflowDefinitionPublisherInputOutputCollisionTests
         Assert.Contains("Data, Extra", error.Message);
     }
 
+    [Fact(DisplayName = "The compatibility baseline is the publishing tenant's published version, not an older shared one")]
+    public async Task PublishAsync_WhenTenantPublishedCollisionExists_Then_UsesTenantBaselineOverSharedDefinition()
+    {
+        // An older shared "*" definition without a collision is returned first, like the EF store's oldest-first read;
+        // the tenant's own published override has the collision.
+        var shared = CreateDefinition("shared-v1", version: 1, isPublished: true, isLatest: true, inputNames: ["Other"], outputNames: ["Result"]);
+        shared.TenantId = Tenant.AgnosticTenantId;
+        var published = CreateDefinition("consumer-v1", version: 1, isPublished: true, isLatest: true, inputNames: ["Data"], outputNames: ["Data"]);
+        published.TenantId = "tenant-a";
+        var draft = CreateDraft(published, "consumer-v2", version: 2);
+        draft.TenantId = "tenant-a";
+
+        var store = Substitute.For<IWorkflowDefinitionStore>();
+        store.FindManyAsync(Arg.Is<WorkflowDefinitionFilter>(x => x.VersionOptions != null && x.VersionOptions.Value.IsPublished), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IEnumerable<WorkflowDefinition>>([shared, published]));
+        store.FindManyAsync(Arg.Is<WorkflowDefinitionFilter>(x => x.VersionOptions != null && x.VersionOptions.Value.IsLatestOrPublished), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IEnumerable<WorkflowDefinition>>([published]));
+
+        var result = await CreatePublisher(store).PublishAsync(draft);
+
+        Assert.True(result.Succeeded, string.Join(" ", result.ValidationErrors.Select(error => error.Message)));
+        var warning = Assert.Single(result.ValidationErrors);
+        Assert.True(warning.IsWarning);
+        Assert.Equal(ValidateWorkflow.InputOutputNameCollisionCode, warning.Code);
+    }
+
     private static MemoryWorkflowDefinitionStore CreateStore() => new(new MemoryStore<WorkflowDefinition>());
 
     private static WorkflowDefinition CreateDefinition(string id, int version, bool isPublished, bool isLatest, IReadOnlyCollection<string> inputNames, IReadOnlyCollection<string> outputNames)
@@ -105,7 +133,7 @@ public class WorkflowDefinitionPublisherInputOutputCollisionTests
         return draft;
     }
 
-    private static WorkflowDefinitionPublisher CreatePublisher(MemoryWorkflowDefinitionStore store)
+    private static WorkflowDefinitionPublisher CreatePublisher(IWorkflowDefinitionStore store)
     {
         var workflowDefinitionService = Substitute.For<IWorkflowDefinitionService>();
         workflowDefinitionService

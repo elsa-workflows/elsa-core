@@ -66,7 +66,7 @@ public class WorkflowDefinitionActivityDescriptorFactoryTests
     }
 
     [Fact]
-    public void CreateDescriptor_WhenCollidingOutputNameIsAlreadyTakenByAnotherOutput_Then_OutputGetsUniqueName()
+    public void CreateDescriptor_WhenLaterOutputUsesTheEscapedName_Then_CollidingOutputKeepsItsName()
     {
         // Arrange
         var definition = CreateDefinition(
@@ -79,8 +79,9 @@ public class WorkflowDefinitionActivityDescriptorFactoryTests
         // Act
         var descriptor = _factory.CreateDescriptor(definition);
 
-        // Assert
-        Assert.Equal(new[] { "DataOutput2", "DataOutput" }, descriptor.Outputs.Select(x => x.Name));
+        // Assert: the colliding output keeps "DataOutput" as it was before the second output was declared,
+        // so a consumer's stored binding still targets the declared "Data" output.
+        Assert.Equal(new[] { "DataOutput", "DataOutputOutput" }, descriptor.Outputs.Select(x => x.Name));
     }
 
     private static WorkflowDefinition CreateDefinition(ICollection<InputDefinition> inputs, ICollection<OutputDefinition> outputs) => new()

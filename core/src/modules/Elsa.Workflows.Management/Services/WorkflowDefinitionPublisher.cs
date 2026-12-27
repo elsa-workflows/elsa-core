@@ -439,11 +439,17 @@ public class WorkflowDefinitionPublisher(
         if (collisionErrorIndices.Count == 0 || string.IsNullOrWhiteSpace(definition.DefinitionId))
             return;
 
-        var publishedDefinition = await workflowDefinitionStore.FindAsync(new WorkflowDefinitionFilter
+        var writerTenantId = GetWriterTenantId(definition);
+        var publishedCandidates = (await workflowDefinitionStore.FindManyAsync(new WorkflowDefinitionFilter
         {
             DefinitionId = definition.DefinitionId,
             VersionOptions = VersionOptions.Published
-        }, cancellationToken);
+        }, cancellationToken)).ToList();
+
+        // A tenant view can show the tenant's own published version and a shared "*" one; the compatibility baseline
+        // is the row this publisher owns, falling back to the shared one only when there is no owned row.
+        var publishedDefinition = publishedCandidates.FirstOrDefault(x => TenantVisibility.CanReplace(x.TenantId, writerTenantId))
+            ?? publishedCandidates.FirstOrDefault(x => x.TenantId == Tenant.AgnosticTenantId);
 
         if (publishedDefinition == null)
             return;

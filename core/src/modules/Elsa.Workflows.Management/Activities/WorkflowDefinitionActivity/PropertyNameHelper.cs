@@ -31,37 +31,31 @@ internal static class PropertyNameHelper
     /// <summary>
     /// Returns a safe property name for every output. A workflow-as-activity can declare an input and an output with the
     /// same name. Because both are stored under their property name in <see cref="IActivity.SyntheticProperties"/> and
-    /// written as a JSON property, an output that shares its JSON property name with an input (or with another output)
-    /// gets a suffix so that it neither overwrites the input nor produces a duplicate JSON property. Outputs that do not
-    /// collide keep their current name.
+    /// written as a JSON property, an output that collides with an input claims a suffixed name first, derived from the
+    /// input names only, so its name stays stable when a later version declares an output with that name. The remaining
+    /// outputs keep their current name unless it collides with an input or with a name already claimed.
     /// </summary>
     public static List<string> GetSafeOutputPropertyNames(Type type, IReadOnlyList<string> inputNames, IReadOnlyList<string> outputNames)
     {
-        var reservedPropertyNames = inputNames.Select(x => x.Camelize()).ToHashSet(StringComparer.Ordinal);
+        var inputPropertyNames = inputNames.Select(x => GetSafePropertyName(type, x).Camelize()).ToHashSet(StringComparer.Ordinal);
         var baseNames = outputNames.Select(x => GetSafePropertyName(type, x)).ToList();
         var safeNames = new string[outputNames.Count];
+        var usedPropertyNames = new HashSet<string>(inputPropertyNames, StringComparer.Ordinal);
 
-        // Outputs that do not collide keep their own name.
+        // Outputs that collide with an input claim their disambiguated name first. The name is derived from the input
+        // names only, so it stays the same when a later version declares an output that happens to have that name;
+        // that later output is the one that gets a suffix.
         for (var i = 0; i < baseNames.Count; i++)
         {
-            if (reservedPropertyNames.Add(baseNames[i].Camelize()))
-                safeNames[i] = baseNames[i];
+            if (inputPropertyNames.Contains(baseNames[i].Camelize()))
+                safeNames[i] = GetUniquePropertyName(baseNames[i], usedPropertyNames);
         }
 
-        // Colliding outputs get a suffix that avoids the inputs, the kept names and the other colliding names.
+        // The remaining outputs keep their own name when it is free, and get a suffix otherwise.
         for (var i = 0; i < baseNames.Count; i++)
         {
-            if (safeNames[i] != null)
-                continue;
-
-            var baseName = baseNames[i];
-            var safeName = baseName;
-
-            for (var suffix = 1; reservedPropertyNames.Contains(safeName.Camelize()); suffix++)
-                safeName = $"{baseName}{CollisionSuffix}{(suffix == 1 ? "" : suffix.ToString())}";
-
-            reservedPropertyNames.Add(safeName.Camelize());
-            safeNames[i] = safeName;
+            if (safeNames[i] == null)
+                safeNames[i] = GetUniquePropertyName(baseNames[i], usedPropertyNames);
         }
 
         return safeNames.ToList();
@@ -72,6 +66,17 @@ internal static class PropertyNameHelper
         var unsafeName = RemovePropertyNamePrefix(name);
         var isReservedName = IsReservedName(type, unsafeName);
         return isReservedName ? unsafeName : name;
+    }
+
+    private static string GetUniquePropertyName(string baseName, HashSet<string> usedPropertyNames)
+    {
+        var safeName = baseName;
+
+        for (var suffix = 1; usedPropertyNames.Contains(safeName.Camelize()); suffix++)
+            safeName = $"{baseName}{CollisionSuffix}{(suffix == 1 ? "" : suffix.ToString())}";
+
+        usedPropertyNames.Add(safeName.Camelize());
+        return safeName;
     }
 
     private static string PrefixPropertyName(string name) => $"_{name}";
