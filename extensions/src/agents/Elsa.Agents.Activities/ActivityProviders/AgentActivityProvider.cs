@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Expressions.Contracts;
 using Elsa.Expressions.Extensions;
 using Elsa.Extensions;
@@ -12,16 +13,47 @@ namespace Elsa.Agents.Activities.ActivityProviders;
 /// Provides activities for each registered agent.
 /// </summary>
 [UsedImplicitly]
-public class AgentActivityProvider(
-    IKernelConfigProvider kernelConfigProvider,
-    IActivityDescriber activityDescriber,
-    IWellKnownTypeRegistry wellKnownTypeRegistry
-) : IActivityProvider
+public class AgentActivityProvider : IActivityProvider
 {
+    private readonly IKernelConfigProvider _kernelConfigProvider;
+    private readonly IActivityDescriber _activityDescriber;
+    private readonly IWellKnownTypeRegistry _wellKnownTypeRegistry;
+    private readonly ITenantAccessor? _tenantAccessor;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AgentActivityProvider"/> class.
+    /// Descriptors are tenant-agnostic.
+    /// </summary>
+    public AgentActivityProvider(
+        IKernelConfigProvider kernelConfigProvider,
+        IActivityDescriber activityDescriber,
+        IWellKnownTypeRegistry wellKnownTypeRegistry
+    ) : this(kernelConfigProvider, activityDescriber, wellKnownTypeRegistry, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AgentActivityProvider"/> class.
+    /// The <paramref name="tenantAccessor"/> stamps every descriptor with the tenant it was loaded for, so a refresh
+    /// for one tenant only replaces or clears that tenant's agent activities.
+    /// </summary>
+    public AgentActivityProvider(
+        IKernelConfigProvider kernelConfigProvider,
+        IActivityDescriber activityDescriber,
+        IWellKnownTypeRegistry wellKnownTypeRegistry,
+        ITenantAccessor? tenantAccessor
+    )
+    {
+        _kernelConfigProvider = kernelConfigProvider;
+        _activityDescriber = activityDescriber;
+        _wellKnownTypeRegistry = wellKnownTypeRegistry;
+        _tenantAccessor = tenantAccessor;
+    }
+
     /// <inheritdoc />
     public async ValueTask<IEnumerable<ActivityDescriptor>> GetDescriptorsAsync(CancellationToken cancellationToken = default)
     {
-        var kernelConfig = await kernelConfigProvider.GetKernelConfigAsync(cancellationToken);
+        var kernelConfig = await _kernelConfigProvider.GetKernelConfigAsync(cancellationToken);
         var activityDescriptors = new List<ActivityDescriptor>();
 
         // Add descriptors for individual agents
@@ -37,7 +69,8 @@ public class AgentActivityProvider(
 
     private async Task<ActivityDescriptor> CreateAgentActivityDescriptor(AgentConfig agentConfig, CancellationToken cancellationToken)
     {
-        var activityDescriptor = await activityDescriber.DescribeActivityAsync(typeof(AgentActivity), cancellationToken);
+        var activityDescriptor = await _activityDescriber.DescribeActivityAsync(typeof(AgentActivity), cancellationToken);
+        activityDescriptor.TenantId = _tenantAccessor?.TenantId.NormalizeTenantId();
         var functionName = string.IsNullOrWhiteSpace(agentConfig.FunctionName) ? agentConfig.Name : agentConfig.FunctionName;
         var activityTypeName = $"Elsa.Agents.{activityDescriptor.Name.Pascalize()}.{functionName.Pascalize()}";
         activityDescriptor.Name = functionName.Pascalize();
@@ -66,7 +99,7 @@ public class AgentActivityProvider(
         {
             var inputName = inputVariable.Name;
             var inputType = inputVariable.Type == null! ? "object" : inputVariable.Type;
-            var nakedInputType = wellKnownTypeRegistry.GetTypeOrDefault(inputType);
+            var nakedInputType = _wellKnownTypeRegistry.GetTypeOrDefault(inputType);
             var inputDescriptor = new InputDescriptor
             {
                 Name = inputVariable.Name,
@@ -85,7 +118,7 @@ public class AgentActivityProvider(
         activityDescriptor.Outputs.Clear();
         var outputVariable = agentConfig.OutputVariable;
         var outputType = outputVariable.Type == null! ? "object" : outputVariable.Type;
-        var nakedOutputType = wellKnownTypeRegistry.GetTypeOrDefault(outputType);
+        var nakedOutputType = _wellKnownTypeRegistry.GetTypeOrDefault(outputType);
         var outputName = "Output";
         var outputDescriptor = new OutputDescriptor
         {

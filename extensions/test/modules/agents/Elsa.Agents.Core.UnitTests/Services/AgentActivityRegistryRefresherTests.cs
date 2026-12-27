@@ -9,6 +9,7 @@ using Elsa.Expressions.Contracts;
 using Elsa.Workflows;
 using Elsa.Workflows.Models;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
 namespace Elsa.Agents.Core.UnitTests.Services;
@@ -177,7 +178,7 @@ public class AgentActivityRegistryRefresherTests
         services.AddScoped(_ => provider);
         services.AddSingleton(registry);
         services.AddSingleton(Substitute.For<ITenantAccessor>());
-        services.AddScoped<AgentActivityRegistryRefresher>();
+        services.AddSingleton<AgentActivityRegistryRefresher>();
         services.AddScoped<RefreshActivityRegistry>();
         await using var serviceProvider = services.BuildServiceProvider();
         using var scope = serviceProvider.CreateScope();
@@ -200,6 +201,92 @@ public class AgentActivityRegistryRefresherTests
         await handler.HandleAsync(new AgentDefinitionsChanged(), CancellationToken.None);
 
         await registry.Received(1).RefreshDescriptorsAsync(provider, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RefreshAsync_DoesNotRemoveAnotherTenantsAgentDescriptors_WhenCurrentTenantStoreIsEmpty()
+    {
+        var tenantId = "tenant-a";
+        var tenantAccessor = Substitute.For<ITenantAccessor>();
+        tenantAccessor.TenantId.Returns(_ => tenantId);
+
+        var kernelConfigProvider = Substitute.For<IKernelConfigProvider>();
+        kernelConfigProvider.GetKernelConfigAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            var kernelConfig = new KernelConfig();
+            if (tenantId == "tenant-a")
+                kernelConfig.Agents["triage"] = CreateAgentConfig();
+
+            return Task.FromResult(kernelConfig);
+        });
+
+        var describer = CreateDescriber();
+        var provider = new AgentActivityProvider(kernelConfigProvider, describer, Substitute.For<IWellKnownTypeRegistry>(), tenantAccessor);
+        var registry = new ActivityRegistry(describer, [], tenantAccessor, NullLogger<ActivityRegistry>.Instance);
+        var refresher = CreateRefresher(registry, provider, tenantAccessor);
+
+        await refresher.RefreshAsync();
+        const string typeName = "Elsa.Agents.AgentActivity.Triage";
+        Assert.NotNull(registry.Find(typeName));
+
+        tenantId = "tenant-b";
+        await refresher.RefreshAsync();
+
+        tenantId = "tenant-a";
+        Assert.NotNull(registry.Find(typeName));
+    }
+
+    [Fact]
+    public async Task RefreshAsync_RemovesAgentDescriptors_WhenDefaultTenantStoreIsEmpty()
+    {
+        var hasAgents = true;
+        var tenantAccessor = Substitute.For<ITenantAccessor>();
+        tenantAccessor.TenantId.Returns(Tenant.DefaultTenantId);
+
+        var kernelConfigProvider = Substitute.For<IKernelConfigProvider>();
+        kernelConfigProvider.GetKernelConfigAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            var kernelConfig = new KernelConfig();
+            if (hasAgents)
+                kernelConfig.Agents["triage"] = CreateAgentConfig();
+
+            return Task.FromResult(kernelConfig);
+        });
+
+        var describer = CreateDescriber();
+        var provider = new AgentActivityProvider(kernelConfigProvider, describer, Substitute.For<IWellKnownTypeRegistry>(), tenantAccessor);
+        var registry = new ActivityRegistry(describer, [], tenantAccessor, NullLogger<ActivityRegistry>.Instance);
+        var refresher = CreateRefresher(registry, provider, tenantAccessor);
+
+        await refresher.RefreshAsync();
+        const string typeName = "Elsa.Agents.AgentActivity.Triage";
+        Assert.NotNull(registry.Find(typeName));
+
+        hasAgents = false;
+        await refresher.RefreshAsync();
+
+        Assert.Null(registry.Find(typeName));
+    }
+
+    private static AgentConfig CreateAgentConfig() => new()
+    {
+        Name = "triage",
+        FunctionName = "triage",
+        OutputVariable = new OutputVariableConfig { Type = "string" }
+    };
+
+    private static IActivityDescriber CreateDescriber()
+    {
+        var describer = Substitute.For<IActivityDescriber>();
+        describer.DescribeActivityAsync(typeof(AgentActivity), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(new ActivityDescriptor
+            {
+                Name = nameof(AgentActivity),
+                TypeName = typeof(AgentActivity).FullName!,
+                Namespace = typeof(AgentActivity).Namespace!,
+                ClrType = typeof(AgentActivity)
+            }));
+        return describer;
     }
 
     private static AgentActivityRegistryRefresher CreateRefresher(IActivityRegistry registry, KernelConfig kernelConfig)

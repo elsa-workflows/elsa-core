@@ -12,6 +12,7 @@ namespace Elsa.Agents.Activities.Services;
 /// </summary>
 public class AgentActivityRegistryRefresher(IServiceScopeFactory scopeFactory, IActivityRegistry activityRegistry, ITenantAccessor tenantAccessor)
 {
+    // One entry per tenant that has refreshed on this node, so the dictionary is bounded by the tenant count.
     private readonly ConcurrentDictionary<string, TenantRefreshState> _states = new();
 
     /// <summary>
@@ -52,8 +53,10 @@ public class AgentActivityRegistryRefresher(IServiceScopeFactory scopeFactory, I
         var activityProvider = scope.ServiceProvider.GetRequiredService<AgentActivityProvider>();
         var descriptors = (await activityProvider.GetDescriptorsAsync(cancellationToken)).ToList();
 
-        // An empty agent store is authoritative: unlike workflow definitions, there is no transient empty state to preserve.
-        // RefreshDescriptorsAsync ignores an empty result (to keep transient empties from wiping descriptors), so remove the provider's descriptors explicitly.
+        // An empty agent store is authoritative for the current tenant: unlike workflow definitions, there is no transient
+        // empty state to preserve. RefreshDescriptorsAsync ignores an empty result (to keep transient empties from wiping
+        // descriptors), so remove the provider's descriptors explicitly. Agent descriptors carry the tenant they were
+        // loaded for, so clearing only removes the current tenant's entries.
         if (descriptors.Count == 0)
         {
             activityRegistry.ClearProvider(typeof(AgentActivityProvider));
