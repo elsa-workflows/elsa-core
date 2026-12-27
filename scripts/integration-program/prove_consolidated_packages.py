@@ -10,6 +10,8 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import http.client
+import math
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -20,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -978,6 +981,51 @@ def verify_external_document(root: Path, row: dict, framework: str, document: di
             "feed": GENERATOR_FEED, "embedded": True, "remote_fetched": False}
 
 
+TRANSIENT_SOURCE_HTTP_CODES = {429, 502, 503, 504}
+SOURCE_FETCH_ATTEMPTS = 4
+MAX_RETRY_AFTER_SECONDS = 30
+
+
+def source_retry_delay(attempt: int, error: BaseException) -> float:
+    """Exponential backoff (1s, 2s, 4s), or a numeric Retry-After capped at 30s when the server sends one."""
+    delay = float(2 ** attempt)
+    if not isinstance(error, urllib.error.HTTPError) or not error.headers:
+        return delay
+    try:
+        requested = float(error.headers.get('Retry-After'))
+    except (TypeError, ValueError):
+        return delay
+    if not math.isfinite(requested):
+        return delay
+    return min(MAX_RETRY_AFTER_SECONDS, max(0.0, requested))
+
+
+def read_remote_source(open_source, url: str, blob_size: int, reject_redirects: bool, *, sleep=time.sleep) -> bytes:
+    """Fetch a remote SourceLink document, retrying transient HTTP and network failures a bounded number of times.
+
+    The last error is re-raised unchanged once retries are exhausted or the error is not transient.
+    """
+    for attempt in range(SOURCE_FETCH_ATTEMPTS):
+        failure = None
+        try:
+            with open_source(url, timeout=45) as response:
+                require(not reject_redirects or response.geturl() == url, 'Remote source redirected')
+                return response.read(blob_size + 1) if reject_redirects else response.read()
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code not in TRANSIENT_SOURCE_HTTP_CODES or attempt == SOURCE_FETCH_ATTEMPTS - 1:
+                raise
+            failure = error
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+            # URLError and TimeoutError are OSError subclasses; HTTPError is handled above.
+            if attempt == SOURCE_FETCH_ATTEMPTS - 1:
+                raise
+            failure = error
+        delay = source_retry_delay(attempt, failure)
+        print(f'Transient remote source error for {url}; retrying in {delay:g}s', file=sys.stderr, flush=True)
+        sleep(delay)
+
+
 class RejectSourceRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         fp.close()
@@ -1005,9 +1053,7 @@ def verify_tracked_document(root: Path, commit: str, relative: str, document: di
         if remote_key not in cache:
             open_source = (urllib.request.build_opener(RejectSourceRedirects()).open
                            if reject_redirects else urllib.request.urlopen)
-            with open_source(url, timeout=45) as response:
-                require(not reject_redirects or response.geturl() == url, 'Remote source redirected')
-                data = response.read(len(blob_bytes) + 1) if reject_redirects else response.read()
+            data = read_remote_source(open_source, url, len(blob_bytes), reject_redirects)
             cache[remote_key] = data
         require(cache[remote_key] == blob_bytes and hashlib.new(algorithm, cache[remote_key]).hexdigest() == checksum,
                 f'Remote source checksum mismatch: {url}')
