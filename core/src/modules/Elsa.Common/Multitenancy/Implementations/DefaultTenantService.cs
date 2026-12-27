@@ -17,10 +17,9 @@ public class DefaultTenantService(
     private readonly AsyncServiceScope _serviceScope = scopeFactory.CreateAsyncScope();
     private readonly SemaphoreSlim _initializationLock = new(1, 1);
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
-    private readonly AsyncLocal<bool> _isActivatingTenant = new();
-    private RollbackCancellation _initializationRollbackCancellation = new();
     private volatile ConcurrentDictionary<string, Tenant>? _tenantsDictionary;
     private volatile ConcurrentDictionary<Tenant, TenantScope>? _tenantScopesDictionary;
+    private volatile IReadOnlyDictionary<string, Tenant>? _initializingTenants;
     private volatile bool _initialized;
 
     [Obsolete("Use the constructor that accepts TenantActivationOptions instead. Removed in the next major version.")]
@@ -35,14 +34,21 @@ public class DefaultTenantService(
     public async ValueTask DisposeAsync()
     {
         await _serviceScope.DisposeAsync();
-        _initializationRollbackCancellation.Source.Dispose();
         _initializationLock.Dispose();
     }
 
     public async Task<Tenant?> FindAsync(string id, CancellationToken cancellationToken = default)
     {
         var dictionary = await GetTenantsDictionaryAsync(cancellationToken);
-        return dictionary.TryGetValue(id.EmptyIfNull(), out var tenant) ? tenant : null;
+        var key = id.EmptyIfNull();
+
+        // Read before the dictionary is searched: it is cleared only once every tenant is in the dictionary, so a tenant is never missed in between.
+        var initializingTenants = _initializingTenants;
+
+        if (dictionary.TryGetValue(key, out var tenant))
+            return tenant;
+
+        return initializingTenants?.GetValueOrDefault(key);
     }
 
     public async Task<Tenant?> FindAsync(TenantFilter filter, CancellationToken cancellationToken = default)
@@ -53,8 +59,7 @@ public class DefaultTenantService(
 
     public async Task<Tenant> GetAsync(string id, CancellationToken cancellationToken = default)
     {
-        var dictionary = await GetTenantsDictionaryAsync(cancellationToken);
-        return dictionary[id.EmptyIfNull()];
+        return await FindAsync(id, cancellationToken) ?? throw new KeyNotFoundException($"The tenant '{id}' was not found.");
     }
 
     public async Task<Tenant> GetAsync(TenantFilter filter, CancellationToken cancellationToken = default)
@@ -151,19 +156,12 @@ public class DefaultTenantService(
         var existingDictionary = _tenantsDictionary;
 
         if (existingDictionary != null)
-        {
-            if (_initialized || _isActivatingTenant.Value)
-                return existingDictionary;
-
-            // Rollback must be able to stop tenant tasks whose lookups are waiting for initialization.
-            using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _initializationRollbackCancellation.Token);
-            return await InitializeAsync(linkedCancellation.Token);
-        }
+            return existingDictionary;
 
         return await InitializeAsync(cancellationToken);
     }
 
-    // Only activation handlers may read the early-published dictionary. Other lookups, refresh and deactivation wait for initialization.
+    // Lookups read the published dictionary while initialization is still activating; refresh and deactivation must not.
     private async Task<ConcurrentDictionary<string, Tenant>> GetInitializedTenantsDictionaryAsync(CancellationToken cancellationToken)
     {
         if (_initialized)
@@ -185,40 +183,37 @@ public class DefaultTenantService(
                 tenants = [Tenant.Default];
 
             var tenantsDictionary = new ConcurrentDictionary<string, Tenant>();
+            var initializingTenants = new Dictionary<string, Tenant>();
+
+            foreach (var tenant in tenants)
+                initializingTenants[tenant.Id.EmptyIfNull()] = tenant;
 
             // Published before activation so a startup task that looks up a tenant from inside activation does not wait
-            // for the lock its own activation holds. A tenant becomes visible once its own activation starts.
+            // for the lock its own activation holds. Lookups by ID resolve every tenant from here on; enumeration and filter
+            // lookups see a tenant once its own activation starts.
+            _initializingTenants = initializingTenants;
             _tenantScopesDictionary = new ConcurrentDictionary<Tenant, TenantScope>();
             _tenantsDictionary = tenantsDictionary;
 
             try
             {
-                await ActivatePendingTenantsAsync(await RegisterTenantsAsync(tenants), replacedTenants: null, cancellationToken);
+                await ActivatePendingTenantsAsync(tenants.Select(RegisterTenant).ToList(), replacedTenants: null, cancellationToken);
             }
             catch
             {
-                // Release lookups started by tenant tasks before waiting for those tasks during rollback.
-                await _initializationRollbackCancellation.Source.CancelAsync();
+                _initializingTenants = null;
 
                 // Don't stay half-started: deactivate the tenants that did activate and let the next call retry from scratch.
-                _isActivatingTenant.Value = true;
-                try
-                {
-                    foreach (var tenant in tenantsDictionary.Values.ToArray())
-                        await UnregisterTenantAsync(tenant, false, CancellationToken.None);
-                }
-                finally
-                {
-                    _isActivatingTenant.Value = false;
-                }
+                foreach (var tenant in tenantsDictionary.Values.ToArray())
+                    await UnregisterTenantAsync(tenant, false, CancellationToken.None);
 
                 _tenantsDictionary = null;
                 _tenantScopesDictionary = null;
-                Interlocked.Exchange(ref _initializationRollbackCancellation, new()).Source.Dispose();
                 throw;
             }
 
             _initialized = true;
+            _initializingTenants = null;
             return tenantsDictionary;
         }
         finally
@@ -253,25 +248,21 @@ public class DefaultTenantService(
     {
         var pendingTenants = new List<PendingTenant>();
 
-        _isActivatingTenant.Value = true;
         try
         {
-            try
+            foreach (var tenant in tenants)
             {
-                foreach (var tenant in tenants)
-                    pendingTenants.Add(RegisterTenant(tenant));
-            }
-            catch
-            {
-                foreach (var pendingTenant in pendingTenants)
-                    await DisposePendingScopeAsync(pendingTenant);
-
-                throw;
+                pendingTenants.Add(RegisterTenant(tenant));
             }
         }
-        finally
+        catch
         {
-            _isActivatingTenant.Value = false;
+            foreach (var pendingTenant in pendingTenants)
+            {
+                await pendingTenant.Scope.DisposeAsync();
+            }
+
+            throw;
         }
 
         return pendingTenants;
@@ -310,29 +301,21 @@ public class DefaultTenantService(
         {
             // A failure does not cancel in-flight activations, and Parallel.ForEachAsync waits for them, so nothing is still running here.
             // Keep the tenants that failed or never started unregistered, so the next refresh retries them.
-            _isActivatingTenant.Value = true;
-            try
+            foreach (var pendingTenant in pendingTenants.Where(x => !activatedTenants.Contains(x.Tenant)))
             {
-                foreach (var pendingTenant in pendingTenants.Where(x => !activatedTenants.Contains(x.Tenant)))
+                var tenantId = pendingTenant.Tenant.Id.EmptyIfNull();
+                _tenantScopesDictionary!.TryRemove(pendingTenant.Tenant, out _);
+
+                if (replacedTenants != null && replacedTenants.TryGetValue(tenantId, out var oldTenant))
                 {
-                    var tenantId = pendingTenant.Tenant.Id.EmptyIfNull();
-                    _tenantScopesDictionary!.TryRemove(pendingTenant.Tenant, out _);
-
-                    if (replacedTenants != null && replacedTenants.TryGetValue(tenantId, out var oldTenant))
-                    {
-                        _tenantsDictionary![tenantId] = oldTenant;
-                    }
-                    else
-                    {
-                        _tenantsDictionary!.TryRemove(tenantId, out _);
-                    }
-
-                    await DisposePendingScopeAsync(pendingTenant);
+                    _tenantsDictionary![tenantId] = oldTenant;
                 }
-            }
-            finally
-            {
-                _isActivatingTenant.Value = false;
+                else
+                {
+                    _tenantsDictionary!.TryRemove(tenantId, out _);
+                }
+
+                await pendingTenant.Scope.DisposeAsync();
             }
 
             throw;
@@ -345,17 +328,7 @@ public class DefaultTenantService(
         _tenantsDictionary![pendingTenant.Tenant.Id.EmptyIfNull()] = pendingTenant.Tenant;
 
         using (tenantAccessor.PushContext(pendingTenant.Tenant))
-        {
-            _isActivatingTenant.Value = true;
-            try
-            {
-                await tenantEvents.TenantActivatedAsync(new(pendingTenant.Tenant, pendingTenant.Scope, cancellationToken));
-            }
-            finally
-            {
-                _isActivatingTenant.Value = false;
-            }
-        }
+            await tenantEvents.TenantActivatedAsync(new(pendingTenant.Tenant, pendingTenant.Scope, cancellationToken));
 
         activatedTenants.Add(pendingTenant.Tenant);
     }
@@ -396,19 +369,6 @@ public class DefaultTenantService(
         }
     }
 
-    // A scope that fails to dispose must not stop the cleanup of the others, or hide the failure that caused the cleanup.
-    private async Task DisposePendingScopeAsync(PendingTenant pendingTenant)
-    {
-        try
-        {
-            await pendingTenant.Scope.DisposeAsync();
-        }
-        catch (Exception e)
-        {
-            _serviceScope.ServiceProvider.GetService<ILogger<DefaultTenantService>>()?.LogError(e, "Failed to dispose the scope of tenant {TenantId} after its registration or activation failed.", pendingTenant.Tenant.Id);
-        }
-    }
-
     // A scope that fails to dispose must not stop the refresh: the replacement still has to be registered.
     private async Task DisposeReplacedScopeAsync(Tenant tenant, TenantScope scope)
     {
@@ -420,13 +380,6 @@ public class DefaultTenantService(
         {
             _serviceScope.ServiceProvider.GetService<ILogger<DefaultTenantService>>()?.LogError(e, "Failed to dispose the scope of replaced tenant {TenantId}.", tenant.Id);
         }
-    }
-
-    private sealed class RollbackCancellation
-    {
-        public RollbackCancellation() => Token = Source.Token;
-        public CancellationTokenSource Source { get; } = new();
-        public CancellationToken Token { get; }
     }
 
     private sealed record PendingTenant(Tenant Tenant, TenantScope Scope);

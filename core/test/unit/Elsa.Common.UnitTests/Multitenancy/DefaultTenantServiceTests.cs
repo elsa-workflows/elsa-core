@@ -823,148 +823,6 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
-    public async Task ListAsync_WhenTenantScopeFactoryLooksUpTenant_CompletesInitialization()
-    {
-        var tenant = CreateTenants(1).Single();
-        ITenantService? tenantService = null;
-        ServiceProvider serviceProvider;
-        (tenantService, serviceProvider) = await CreateTenantServiceAsync([tenant], scopeFactoryFactory: (accessor, scopes) =>
-            new ScopeCreationCallbackTenantScopeFactory(async () => Assert.Null(await tenantService!.FindAsync(tenant.Id).WaitAsync(SafetyTimeout)), accessor, scopes));
-
-        try
-        {
-            Assert.Same(tenant, await tenantService.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
-        }
-        finally
-        {
-            await DisposeAsync(tenantService, serviceProvider);
-        }
-    }
-
-    [Fact]
-    public async Task ListAsync_WhenScopeCreationAndCleanupFail_ThrowsTheCreationErrorDisposesEveryScopeAndRetries()
-    {
-        var tenants = CreateTenants(3);
-        var fail = true;
-        var disposeAttempts = 0;
-        var (tenantService, serviceProvider) = await CreateTenantServiceAsync(tenants, scopeFactoryFactory: (accessor, scopes) =>
-        {
-            var disposeFailingFactory = new DisposeCallbackTenantScopeFactory(() =>
-            {
-                disposeAttempts++;
-                return fail ? throw new InvalidOperationException("The scope failed to dispose.") : Task.CompletedTask;
-            }, accessor, scopes);
-            var tenantScopeFactory = Substitute.For<ITenantScopeFactory>();
-            tenantScopeFactory.CreateScope(Arg.Any<Tenant?>()).Returns(call =>
-                fail && call.Arg<Tenant?>() == tenants[2]
-                    ? throw new InvalidOperationException("The scope could not be created.")
-                    : disposeFailingFactory.CreateScope(call.Arg<Tenant?>()));
-            return tenantScopeFactory;
-        });
-
-        try
-        {
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => tenantService.ListAsync().WaitAsync(SafetyTimeout));
-
-            Assert.Equal("The scope could not be created.", exception.Message);
-            Assert.Equal(2, disposeAttempts);
-            fail = false;
-            Assert.Equal(3, (await tenantService.ListAsync().WaitAsync(SafetyTimeout)).Count());
-        }
-        finally
-        {
-            fail = false;
-            await DisposeAsync(tenantService, serviceProvider);
-        }
-    }
-
-    [Fact]
-    public async Task ListAsync_WhenFailedTenantScopeDisposalLooksUpTenant_CompletesAndRetries()
-    {
-        var tenant = CreateTenants(1).Single();
-        var activationAttempts = 0;
-        var lookupOnDispose = true;
-        var disposalLookupCompleted = false;
-        Tenant? disposalLookupResult = tenant;
-        ITenantService? tenantService = null;
-        var handler = new DelegateActivationHandler(_ =>
-        {
-            if (Interlocked.Increment(ref activationAttempts) == 1)
-                throw new InvalidOperationException("Activation failed");
-
-            return Task.CompletedTask;
-        });
-        ServiceProvider serviceProvider;
-        (tenantService, serviceProvider) = await CreateTenantServiceAsync([tenant], activatedEvent: handler, scopeFactoryFactory: (accessor, scopes) =>
-            new DisposeCallbackTenantScopeFactory(async () =>
-            {
-                if (lookupOnDispose)
-                {
-                    disposalLookupResult = await tenantService!.FindAsync(tenant.Id).WaitAsync(SafetyTimeout);
-                    disposalLookupCompleted = true;
-                }
-            }, accessor, scopes));
-
-        try
-        {
-            await Assert.ThrowsAsync<InvalidOperationException>(() => tenantService.ListAsync().WaitAsync(SafetyTimeout));
-
-            Assert.True(disposalLookupCompleted);
-            Assert.Null(disposalLookupResult);
-            lookupOnDispose = false;
-            Assert.Same(tenant, await tenantService.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
-            Assert.Equal(2, activationAttempts);
-        }
-        finally
-        {
-            lookupOnDispose = false;
-            await DisposeAsync(tenantService, serviceProvider);
-        }
-    }
-
-    [Fact]
-    public async Task ListAsync_WhenRollbackStarts_CancelsPendingExternalLookupAndRetries()
-    {
-        var tenants = CreateTenants(2);
-        var activationStarted = NewGate();
-        var failActivation = NewGate();
-        var activationAttempts = 0;
-        var handler = new DelegateActivationHandler(async args =>
-        {
-            if (args.Tenant == tenants[0])
-            {
-                activationStarted.TrySetResult();
-                await failActivation.Task;
-                return;
-            }
-
-            await activationStarted.Task;
-            await failActivation.Task;
-            if (Interlocked.Increment(ref activationAttempts) == 1)
-                throw new InvalidOperationException("Activation failed");
-        });
-        var (tenantService, serviceProvider) = await CreateTenantServiceAsync(tenants, activatedEvent: handler, maxDegreeOfParallelism: 2);
-
-        try
-        {
-            var initialization = tenantService.ListAsync();
-            await activationStarted.Task.WaitAsync(SafetyTimeout);
-            var pendingLookup = tenantService.FindAsync(tenants[0].Id);
-
-            failActivation.SetResult();
-
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pendingLookup.WaitAsync(SafetyTimeout));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => initialization.WaitAsync(SafetyTimeout));
-            Assert.Equal(2, (await tenantService.ListAsync().WaitAsync(SafetyTimeout)).Count());
-        }
-        finally
-        {
-            failActivation.TrySetResult();
-            await DisposeAsync(tenantService, serviceProvider);
-        }
-    }
-
-    [Fact]
     public async Task RefreshAsync_WhenActivationFailsInParallelPhase_KeepsActivatedTenantsAndRetriesTheRest()
     {
         var tenants = CreateTenants(4);
@@ -1120,13 +978,12 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
-    public async Task FindAsync_WhileProviderIsLoadingTenants_WaitsForInitializedDictionary()
+    public async Task FindAsync_WhileProviderIsLoadingTenants_WaitsForTheRegistry()
     {
         var providerStarted = NewGate();
         var releaseProvider = NewGate();
         var (tenantService, serviceProvider) = await CreateTenantServiceAsync([]);
-        var tenantsProvider = serviceProvider.GetRequiredService<ITenantsProvider>();
-        tenantsProvider.ListAsync(Arg.Any<CancellationToken>()).Returns(async _ =>
+        serviceProvider.GetRequiredService<ITenantsProvider>().ListAsync(Arg.Any<CancellationToken>()).Returns(async _ =>
         {
             providerStarted.SetResult();
             await releaseProvider.Task;
@@ -1137,13 +994,12 @@ public class DefaultTenantServiceTests
         {
             var initialization = tenantService.ListAsync();
             await providerStarted.Task.WaitAsync(SafetyTimeout);
-
             var lookup = tenantService.FindAsync(Tenant.DefaultTenantId);
 
             Assert.False(lookup.IsCompleted);
             releaseProvider.SetResult();
-            await Task.WhenAll(initialization, lookup).WaitAsync(SafetyTimeout);
-            Assert.Same(Tenant.Default, await lookup);
+            Assert.Same(Tenant.Default, await lookup.WaitAsync(SafetyTimeout));
+            await initialization.WaitAsync(SafetyTimeout);
         }
         finally
         {
@@ -1153,36 +1009,87 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
-    public async Task FindAsync_WhileTenantActivationIsRunning_WaitsExceptForReentrantActivationLookup()
+    public async Task Lookups_WhileAnEarlierActivationIsBlocked_ResolveEveryTenantByIdButEnumerateOnlyStartedOnes()
     {
-        var tenant = CreateTenants(1).Single();
+        List<Tenant> tenants = [.. CreateTenants(2), Tenant.Default];
         var activationStarted = NewGate();
         var releaseActivation = NewGate();
-        ITenantService? tenantService = null;
-        var handler = new DelegateActivationHandler(async _ =>
+        var handler = new DelegateActivationHandler(async args =>
         {
+            if (args.Tenant != tenants[0])
+                return;
+
             activationStarted.SetResult();
-            Assert.Same(tenant, await tenantService!.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
             await releaseActivation.Task;
         });
-        ServiceProvider serviceProvider;
-        (tenantService, serviceProvider) = await CreateTenantServiceAsync([tenant], activatedEvent: handler);
+        var (tenantService, serviceProvider) = await CreateTenantServiceAsync(tenants, activatedEvent: handler, maxDegreeOfParallelism: 1);
 
         try
         {
             var initialization = tenantService.ListAsync();
             await activationStarted.Task.WaitAsync(SafetyTimeout);
 
-            var externalLookup = tenantService.FindAsync(tenant.Id);
+            foreach (var tenant in tenants)
+            {
+                Assert.Same(tenant, await tenantService.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
+                Assert.Same(tenant, await tenantService.GetAsync(tenant.Id).WaitAsync(SafetyTimeout));
+            }
 
-            Assert.False(externalLookup.IsCompleted);
+            var notStarted = new TenantFilter { Id = tenants[1].Id };
+            Assert.Equal([tenants[0]], (await tenantService.ListAsync().WaitAsync(SafetyTimeout)).ToArray());
+            Assert.Null(await tenantService.FindAsync(notStarted).WaitAsync(SafetyTimeout));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tenantService.GetAsync(notStarted).WaitAsync(SafetyTimeout));
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => tenantService.GetAsync("unknown").WaitAsync(SafetyTimeout));
+
             releaseActivation.SetResult();
-            await Task.WhenAll(initialization, externalLookup).WaitAsync(SafetyTimeout);
-            Assert.Same(tenant, await externalLookup);
+            await initialization.WaitAsync(SafetyTimeout);
+            Assert.Equal(3, (await tenantService.ListAsync()).Count());
         }
         finally
         {
             releaseActivation.TrySetResult();
+            await DisposeAsync(tenantService, serviceProvider);
+        }
+    }
+
+    [Fact]
+    public async Task ListAsync_WhenActivationFails_RemovesTheFailedTenantFromBothViewsAndRetries()
+    {
+        var tenants = CreateTenants(3);
+        var fail = true;
+        ITenantService? service = null;
+        var rollbackLookups = new List<Tenant?>();
+        var rollbackLists = new List<Tenant[]>();
+        var handler = new DelegateActivationHandler(args =>
+            fail && args.Tenant == tenants[1] ? throw new InvalidOperationException("Activation failed") : Task.CompletedTask);
+        var deactivatedEvent = Substitute.For<ITenantDeactivatedEvent>();
+        deactivatedEvent.TenantDeactivatedAsync(Arg.Any<TenantDeactivatedEventArgs>()).Returns(async _ =>
+        {
+            if (!fail)
+                return;
+
+            // The tenant that failed, and the one that never started.
+            rollbackLookups.Add(await service!.FindAsync(tenants[1].Id).WaitAsync(SafetyTimeout));
+            rollbackLookups.Add(await service.FindAsync(tenants[2].Id).WaitAsync(SafetyTimeout));
+            rollbackLists.Add((await service.ListAsync().WaitAsync(SafetyTimeout)).ToArray());
+        });
+        var (tenantService, serviceProvider) = await CreateTenantServiceAsync(tenants, activatedEvent: handler, deactivatedEvent: deactivatedEvent, maxDegreeOfParallelism: 1);
+        service = tenantService;
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tenantService.ListAsync().WaitAsync(SafetyTimeout));
+
+            Assert.Equal([null, null], rollbackLookups);
+            Assert.Empty(Assert.Single(rollbackLists));
+
+            fail = false;
+            Assert.Same(tenants[1], await tenantService.FindAsync(tenants[1].Id).WaitAsync(SafetyTimeout));
+            Assert.Equal(3, (await tenantService.ListAsync().WaitAsync(SafetyTimeout)).Count());
+        }
+        finally
+        {
+            fail = false;
             await DisposeAsync(tenantService, serviceProvider);
         }
     }
@@ -1381,18 +1288,22 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
-    public async Task ActivateTenantsAsync_LookupFromInsideActivation_SeesOnlyTenantsWhoseActivationStarted()
+    public async Task ActivateTenantsAsync_LookupFromInsideActivation_FindsLaterTenantsByIdButDoesNotListThem()
     {
         var tenants = CreateTenants(3);
         var ownLookups = new ConcurrentDictionary<string, Tenant?>();
-        var laterLookups = new ConcurrentDictionary<string, Tenant?>();
+        Tenant? laterLookup = null;
+        Tenant[] listed = [];
         ITenantService? service = null;
         var handler = new DelegateActivationHandler(async args =>
         {
             ownLookups[args.Tenant.Id!] = await service!.FindAsync(args.Tenant.Id!);
 
             if (args.Tenant == tenants[0])
-                laterLookups[args.Tenant.Id!] = await service.FindAsync(tenants[^1].Id);
+            {
+                laterLookup = await service.FindAsync(tenants[^1].Id);
+                listed = (await service.ListAsync()).ToArray();
+            }
         });
         var (tenantService, serviceProvider) = await CreateTenantServiceAsync(tenants, activatedEvent: handler, maxDegreeOfParallelism: 1);
         service = tenantService;
@@ -1402,7 +1313,8 @@ public class DefaultTenantServiceTests
             await tenantService.ActivateTenantsAsync().WaitAsync(SafetyTimeout);
 
             Assert.All(tenants, tenant => Assert.Same(tenant, ownLookups[tenant.Id!]));
-            Assert.Null(laterLookups[tenants[0].Id!]);
+            Assert.Same(tenants[^1], laterLookup);
+            Assert.Equal([tenants[0]], listed);
             Assert.Same(tenants[^1], await tenantService.FindAsync(tenants[^1].Id));
         }
         finally
@@ -1412,7 +1324,7 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
-    public async Task RefreshDeactivateAndExternalLookup_WhileActivationIsRunning_WaitForInitialization()
+    public async Task RefreshAndDeactivate_WhenLookupAlreadySeesPublishedDictionary_WaitForInitialization()
     {
         var tenants = CreateTenants(2);
         var secondStarted = NewGate();
@@ -1434,19 +1346,19 @@ public class DefaultTenantServiceTests
             var initialization = tenantService.ListAsync();
             await secondStarted.Task.WaitAsync(SafetyTimeout);
 
-            var lookup = tenantService.FindAsync(tenants[0].Id);
+            Assert.Same(tenants[0], await tenantService.FindAsync(tenants[0].Id).WaitAsync(SafetyTimeout));
+
             var activation = tenantService.ActivateTenantsAsync();
             var deactivation = tenantService.DeactivateTenantsAsync();
 
             await Task.Delay(100);
-            Assert.False(lookup.IsCompleted);
             Assert.False(activation.IsCompleted);
             Assert.False(deactivation.IsCompleted);
             Assert.Empty(deactivated.Deactivated);
             await allTenantsActivatedEvent.DidNotReceive().AllTenantsActivatedAsync(Arg.Any<CancellationToken>());
 
             gate.SetResult();
-            await Task.WhenAll(initialization, lookup, activation, deactivation).WaitAsync(SafetyTimeout);
+            await Task.WhenAll(initialization, activation, deactivation).WaitAsync(SafetyTimeout);
 
             await allTenantsActivatedEvent.Received(1).AllTenantsActivatedAsync(Arg.Any<CancellationToken>());
         }
@@ -1595,43 +1507,6 @@ public class DefaultTenantServiceTests
 
             return new(serviceScopeFactory.CreateAsyncScope(), tenantAccessor, tenant);
         }
-    }
-
-    private sealed class ScopeCreationCallbackTenantScopeFactory(Func<Task> onCreate, ITenantAccessor tenantAccessor, IServiceScopeFactory serviceScopeFactory) : ITenantScopeFactory
-    {
-        public TenantScope CreateScope(Tenant? tenant)
-        {
-            onCreate().GetAwaiter().GetResult();
-            return new(serviceScopeFactory.CreateAsyncScope(), tenantAccessor, tenant);
-        }
-    }
-
-    private sealed class DisposeCallbackTenantScopeFactory(Func<Task> onDispose, ITenantAccessor tenantAccessor, IServiceScopeFactory serviceScopeFactory) : ITenantScopeFactory
-    {
-        public TenantScope CreateScope(Tenant? tenant)
-        {
-            var serviceScope = serviceScopeFactory.CreateAsyncScope();
-            return new(new DisposeCallbackServiceScope(serviceScope, onDispose), tenantAccessor, tenant);
-        }
-    }
-
-    private sealed class DisposeCallbackServiceScope(AsyncServiceScope inner, Func<Task> onDispose) : IServiceScope, IAsyncDisposable
-    {
-        public IServiceProvider ServiceProvider => inner.ServiceProvider;
-
-        public async ValueTask DisposeAsync()
-        {
-            try
-            {
-                await onDispose();
-            }
-            finally
-            {
-                await inner.DisposeAsync();
-            }
-        }
-
-        public void Dispose() => inner.Dispose();
     }
 
     private sealed class ThrowingOnDisposeTenantScopeFactory(string tenantId, ITenantAccessor tenantAccessor, IServiceScopeFactory serviceScopeFactory) : ITenantScopeFactory
