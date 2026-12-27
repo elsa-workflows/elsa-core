@@ -161,7 +161,7 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
     if legacy:
         require(predates_sealed_candidates(version),
                 f"Pin {version} cannot use legacy_release_artifact; 3.10 and later require a sealed candidate.")
-    if version.startswith("3.11."):
+    if version.startswith(("3.11.", "3.12.")):
         fields = (*PIN_FIELDS, "tooling_sha")
     elif legacy_dispatch:
         fields = LEGACY_DISPATCH_PIN_FIELDS
@@ -211,6 +211,20 @@ def validate_pin_entry(version: str, entry: object) -> Pin:
         expected = load_expected_ids(expected_ids_file(version))
         require(entry["feedz_count"] == len(expected),
                 f"Pin {version} must use the full reviewed 3.11 inventory on Feedz.")
+        require(exclude in ([], [NUGET_ONLY_EXCLUSION_311]) and (not exclude or NUGET_ONLY_EXCLUSION_311 in expected),
+                f"Pin {version} may exclude only {NUGET_ONLY_EXCLUSION_311}, from nuget.org, and it must be in the reviewed inventory.")
+    if version.startswith("3.12."):
+        from release_trains import train_rules
+        from validate_packages_id_set import expected_ids_file, load_expected_ids
+        require(train_rules(version) is not None,
+                f"Pin version {version} must be a canonical stable or preview 3.12 version.")
+        require(entry["ancestry_branch"] == "release/3.12.0",
+                f"Pin {version} must name the release/3.12.0 source line.")
+        require(isinstance(entry["tooling_sha"], str) and HEX40.fullmatch(entry["tooling_sha"]),
+                f"Pin {version}.tooling_sha must be 40 lowercase hex characters.")
+        expected = load_expected_ids(expected_ids_file(version))
+        require(entry["feedz_count"] == len(expected),
+                f"Pin {version} must use the full reviewed 3.12 inventory on Feedz.")
         require(exclude in ([], [NUGET_ONLY_EXCLUSION_311]) and (not exclude or NUGET_ONLY_EXCLUSION_311 in expected),
                 f"Pin {version} may exclude only {NUGET_ONLY_EXCLUSION_311}, from nuget.org, and it must be in the reviewed inventory.")
     if legacy:
