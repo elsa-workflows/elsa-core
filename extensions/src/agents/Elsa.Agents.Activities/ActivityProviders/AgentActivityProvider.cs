@@ -1,11 +1,14 @@
+using Elsa.Agents.Persistence.Contracts;
 using Elsa.Common.Multitenancy;
 using Elsa.Expressions.Contracts;
 using Elsa.Expressions.Extensions;
 using Elsa.Extensions;
+using Elsa.Tenants.Options;
 using Elsa.Workflows;
 using Elsa.Workflows.Models;
 using Humanizer;
 using JetBrains.Annotations;
+using Microsoft.Extensions.Options;
 
 namespace Elsa.Agents.Activities.ActivityProviders;
 
@@ -18,7 +21,9 @@ public class AgentActivityProvider : IActivityProvider
     private readonly IKernelConfigProvider _kernelConfigProvider;
     private readonly IActivityDescriber _activityDescriber;
     private readonly IWellKnownTypeRegistry _wellKnownTypeRegistry;
+    private readonly IAgentStore? _agentStore;
     private readonly ITenantAccessor? _tenantAccessor;
+    private readonly IOptions<TenantsOptions>? _tenantsOptions;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AgentActivityProvider"/> class.
@@ -28,26 +33,33 @@ public class AgentActivityProvider : IActivityProvider
         IKernelConfigProvider kernelConfigProvider,
         IActivityDescriber activityDescriber,
         IWellKnownTypeRegistry wellKnownTypeRegistry
-    ) : this(kernelConfigProvider, activityDescriber, wellKnownTypeRegistry, null)
+    ) : this(kernelConfigProvider, activityDescriber, wellKnownTypeRegistry, null, null, null)
     {
     }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AgentActivityProvider"/> class.
-    /// The <paramref name="tenantAccessor"/> stamps every descriptor with the tenant it was loaded for, so a refresh
-    /// for one tenant only replaces or clears that tenant's agent activities.
+    /// Descriptors are stamped with the tenant they were loaded for only when tenant filtering is enabled and
+    /// <paramref name="agentStore"/> scopes its agents to the current tenant, so a refresh or clear for one tenant
+    /// only replaces or clears that tenant's agent activities. Stores that share their agents across tenants
+    /// (such as the built-in in-memory store) keep tenant-agnostic descriptors, so a change made in one tenant
+    /// applies to every tenant.
     /// </summary>
     public AgentActivityProvider(
         IKernelConfigProvider kernelConfigProvider,
         IActivityDescriber activityDescriber,
         IWellKnownTypeRegistry wellKnownTypeRegistry,
-        ITenantAccessor? tenantAccessor
+        IAgentStore? agentStore,
+        ITenantAccessor? tenantAccessor,
+        IOptions<TenantsOptions>? tenantsOptions
     )
     {
         _kernelConfigProvider = kernelConfigProvider;
         _activityDescriber = activityDescriber;
         _wellKnownTypeRegistry = wellKnownTypeRegistry;
+        _agentStore = agentStore;
         _tenantAccessor = tenantAccessor;
+        _tenantsOptions = tenantsOptions;
     }
 
     /// <inheritdoc />
@@ -55,22 +67,34 @@ public class AgentActivityProvider : IActivityProvider
     {
         var kernelConfig = await _kernelConfigProvider.GetKernelConfigAsync(cancellationToken);
         var activityDescriptors = new List<ActivityDescriptor>();
+        var tenantId = GetDescriptorTenantId();
 
         // Add descriptors for individual agents
         foreach (var kvp in kernelConfig.Agents)
         {
             var agentConfig = kvp.Value;
-            var descriptor = await CreateAgentActivityDescriptor(agentConfig, cancellationToken);
+            var descriptor = await CreateAgentActivityDescriptor(agentConfig, tenantId, cancellationToken);
             activityDescriptors.Add(descriptor);
         }
 
         return activityDescriptors;
     }
 
-    private async Task<ActivityDescriptor> CreateAgentActivityDescriptor(AgentConfig agentConfig, CancellationToken cancellationToken)
+    private string? GetDescriptorTenantId()
+    {
+        // A store shared across tenants lists the same agents for every tenant, so the descriptors must stay
+        // tenant-agnostic; otherwise each tenant caches its own copy and a delete in one tenant leaves the other
+        // tenants' copies behind.
+        var tenantFilteringEnabled = _tenantsOptions?.Value.IsEnabled == true;
+        return tenantFilteringEnabled && _agentStore is ITenantScopedAgentStore
+            ? _tenantAccessor?.TenantId.NormalizeTenantId()
+            : null;
+    }
+
+    private async Task<ActivityDescriptor> CreateAgentActivityDescriptor(AgentConfig agentConfig, string? tenantId, CancellationToken cancellationToken)
     {
         var activityDescriptor = await _activityDescriber.DescribeActivityAsync(typeof(AgentActivity), cancellationToken);
-        activityDescriptor.TenantId = _tenantAccessor?.TenantId.NormalizeTenantId();
+        activityDescriptor.TenantId = tenantId;
         var functionName = string.IsNullOrWhiteSpace(agentConfig.FunctionName) ? agentConfig.Name : agentConfig.FunctionName;
         var activityTypeName = $"Elsa.Agents.{activityDescriptor.Name.Pascalize()}.{functionName.Pascalize()}";
         activityDescriptor.Name = functionName.Pascalize();

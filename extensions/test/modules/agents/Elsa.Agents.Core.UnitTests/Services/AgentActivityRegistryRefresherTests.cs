@@ -3,13 +3,19 @@ using Elsa.Agents.Activities;
 using Elsa.Agents.Activities.ActivityProviders;
 using Elsa.Agents.Activities.Handlers;
 using Elsa.Agents.Activities.Services;
+using Elsa.Agents.Persistence;
+using Elsa.Agents.Persistence.Contracts;
+using Elsa.Agents.Persistence.Entities;
 using Elsa.Agents.Persistence.Notifications;
 using Elsa.Common.Multitenancy;
+using Elsa.Common.Services;
 using Elsa.Expressions.Contracts;
+using Elsa.Tenants.Options;
 using Elsa.Workflows;
 using Elsa.Workflows.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Elsa.Agents.Core.UnitTests.Services;
@@ -221,7 +227,13 @@ public class AgentActivityRegistryRefresherTests
         });
 
         var describer = CreateDescriber();
-        var provider = new AgentActivityProvider(kernelConfigProvider, describer, Substitute.For<IWellKnownTypeRegistry>(), tenantAccessor);
+        var provider = new AgentActivityProvider(
+            kernelConfigProvider,
+            describer,
+            Substitute.For<IWellKnownTypeRegistry>(),
+            Substitute.For<ITenantScopedAgentStore>(),
+            tenantAccessor,
+            Options.Create(new TenantsOptions { IsEnabled = true }));
         var registry = new ActivityRegistry(describer, [], tenantAccessor, NullLogger<ActivityRegistry>.Instance);
         var refresher = CreateRefresher(registry, provider, tenantAccessor);
 
@@ -234,6 +246,102 @@ public class AgentActivityRegistryRefresherTests
 
         tenantId = "tenant-a";
         Assert.NotNull(registry.Find(typeName));
+    }
+
+    [Fact]
+    public async Task RefreshActivityRegistry_SharedMemoryAgentStore_RemovesDescriptorsForAllTenants_WhenLastAgentIsDeleted()
+    {
+        var tenantId = "tenant-a";
+        var tenantAccessor = Substitute.For<ITenantAccessor>();
+        tenantAccessor.TenantId.Returns(_ => tenantId);
+        var describer = CreateDescriber();
+        var registry = new ActivityRegistry(describer, [], tenantAccessor, NullLogger<ActivityRegistry>.Instance);
+
+        var services = new ServiceCollection();
+        services.AddSingleton(tenantAccessor);
+        services.AddSingleton(describer);
+        services.AddSingleton(Substitute.For<IWellKnownTypeRegistry>());
+        services.AddSingleton<IActivityRegistry>(registry);
+        services.AddSingleton<IOptions<TenantsOptions>>(Options.Create(new TenantsOptions { IsEnabled = true }));
+        services.AddSingleton<MemoryStore<AgentDefinition>>();
+        services.AddScoped<MemoryAgentStore>();
+        services.AddScoped<IAgentStore>(sp => sp.GetRequiredService<MemoryAgentStore>());
+        services.AddScoped<StoreKernelConfigProvider>();
+        services.AddScoped<IKernelConfigProvider>(sp => sp.GetRequiredService<StoreKernelConfigProvider>());
+        services.AddScoped<AgentActivityProvider>();
+        services.AddSingleton<AgentActivityRegistryRefresher>();
+        services.AddScoped<RefreshActivityRegistry>();
+        await using var serviceProvider = services.BuildServiceProvider();
+
+        var agent = new AgentDefinition
+        {
+            Id = "agent-1",
+            Name = "triage",
+            Description = "Triage agent",
+            AgentConfig = CreateAgentConfig()
+        };
+
+        using (var scope = serviceProvider.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IAgentStore>().AddAsync(agent);
+
+        await using (var scope = serviceProvider.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<RefreshActivityRegistry>().HandleAsync(new AgentDefinitionsChanged(), CancellationToken.None);
+
+        const string typeName = "Elsa.Agents.AgentActivity.Triage";
+        Assert.NotNull(registry.Find(typeName));
+        Assert.Null(Assert.Single(registry.ListByProvider(typeof(AgentActivityProvider))).TenantId);
+
+        // The shared in-memory store lists the same agents for every tenant, so the descriptors stay
+        // tenant-agnostic and deleting the last agent in tenant B removes it for tenant A as well.
+        tenantId = "tenant-b";
+        using (var scope = serviceProvider.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IAgentStore>().DeleteAsync(agent);
+
+        await using (var scope = serviceProvider.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<RefreshActivityRegistry>().HandleAsync(new AgentDefinitionsChanged(), CancellationToken.None);
+
+        tenantId = "tenant-a";
+        Assert.Null(registry.Find(typeName));
+    }
+
+    [Fact]
+    public async Task GetDescriptorsAsync_StampsDescriptorsWithCurrentTenant_WhenTenantScopedStoreAndTenantFilteringIsEnabled()
+    {
+        var tenantAccessor = Substitute.For<ITenantAccessor>();
+        tenantAccessor.TenantId.Returns("tenant-a");
+        var kernelConfig = new KernelConfig();
+        kernelConfig.Agents["triage"] = CreateAgentConfig();
+        var provider = new AgentActivityProvider(
+            CreateKernelConfigProvider(kernelConfig),
+            CreateDescriber(),
+            Substitute.For<IWellKnownTypeRegistry>(),
+            Substitute.For<ITenantScopedAgentStore>(),
+            tenantAccessor,
+            Options.Create(new TenantsOptions { IsEnabled = true }));
+
+        var descriptor = Assert.Single(await provider.GetDescriptorsAsync());
+
+        Assert.Equal("tenant-a", descriptor.TenantId);
+    }
+
+    [Fact]
+    public async Task GetDescriptorsAsync_LeavesDescriptorsTenantAgnostic_WhenTenantFilteringIsDisabled()
+    {
+        var tenantAccessor = Substitute.For<ITenantAccessor>();
+        tenantAccessor.TenantId.Returns("tenant-a");
+        var kernelConfig = new KernelConfig();
+        kernelConfig.Agents["triage"] = CreateAgentConfig();
+        var provider = new AgentActivityProvider(
+            CreateKernelConfigProvider(kernelConfig),
+            CreateDescriber(),
+            Substitute.For<IWellKnownTypeRegistry>(),
+            Substitute.For<ITenantScopedAgentStore>(),
+            tenantAccessor,
+            Options.Create(new TenantsOptions()));
+
+        var descriptor = Assert.Single(await provider.GetDescriptorsAsync());
+
+        Assert.Null(descriptor.TenantId);
     }
 
     [Fact]
@@ -254,7 +362,13 @@ public class AgentActivityRegistryRefresherTests
         });
 
         var describer = CreateDescriber();
-        var provider = new AgentActivityProvider(kernelConfigProvider, describer, Substitute.For<IWellKnownTypeRegistry>(), tenantAccessor);
+        var provider = new AgentActivityProvider(
+            kernelConfigProvider,
+            describer,
+            Substitute.For<IWellKnownTypeRegistry>(),
+            Substitute.For<ITenantScopedAgentStore>(),
+            tenantAccessor,
+            Options.Create(new TenantsOptions { IsEnabled = true }));
         var registry = new ActivityRegistry(describer, [], tenantAccessor, NullLogger<ActivityRegistry>.Instance);
         var refresher = CreateRefresher(registry, provider, tenantAccessor);
 
