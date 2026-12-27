@@ -48,6 +48,9 @@ public class CachingHttpWorkflowLookupService(
             var changeToken = cache.GetToken(changeTokenKey);
             entry.AddExpirationToken(changeToken);
 
+            if (workflowGraph.Workflow.Identity.TenantId == Tenant.AgnosticTenantId)
+                entry.AddExpirationToken(cache.GetToken(HttpWorkflowsCacheManager.SharedChangeTokenKey));
+
             return result;
         });
     }
