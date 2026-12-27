@@ -823,6 +823,25 @@ public class DefaultTenantServiceTests
     }
 
     [Fact]
+    public async Task ListAsync_WhenTenantScopeFactoryLooksUpTenant_CompletesInitialization()
+    {
+        var tenant = CreateTenants(1).Single();
+        ITenantService? tenantService = null;
+        ServiceProvider serviceProvider;
+        (tenantService, serviceProvider) = await CreateTenantServiceAsync([tenant], scopeFactoryFactory: (accessor, scopes) =>
+            new ScopeCreationCallbackTenantScopeFactory(async () => Assert.Null(await tenantService!.FindAsync(tenant.Id).WaitAsync(SafetyTimeout)), accessor, scopes));
+
+        try
+        {
+            Assert.Same(tenant, await tenantService.FindAsync(tenant.Id).WaitAsync(SafetyTimeout));
+        }
+        finally
+        {
+            await DisposeAsync(tenantService, serviceProvider);
+        }
+    }
+
+    [Fact]
     public async Task ListAsync_WhenFailedTenantScopeDisposalLooksUpTenant_CompletesAndRetries()
     {
         var tenant = CreateTenants(1).Single();
@@ -855,6 +874,48 @@ public class DefaultTenantServiceTests
         finally
         {
             lookupOnDispose = false;
+            await DisposeAsync(tenantService, serviceProvider);
+        }
+    }
+
+    [Fact]
+    public async Task ListAsync_WhenRollbackStarts_CancelsPendingExternalLookupAndRetries()
+    {
+        var tenants = CreateTenants(2);
+        var activationStarted = NewGate();
+        var failActivation = NewGate();
+        var activationAttempts = 0;
+        var handler = new DelegateActivationHandler(async args =>
+        {
+            if (args.Tenant == tenants[0])
+            {
+                activationStarted.TrySetResult();
+                await failActivation.Task;
+                return;
+            }
+
+            await activationStarted.Task;
+            await failActivation.Task;
+            if (Interlocked.Increment(ref activationAttempts) == 1)
+                throw new InvalidOperationException("Activation failed");
+        });
+        var (tenantService, serviceProvider) = await CreateTenantServiceAsync(tenants, activatedEvent: handler, maxDegreeOfParallelism: 2);
+
+        try
+        {
+            var initialization = tenantService.ListAsync();
+            await activationStarted.Task.WaitAsync(SafetyTimeout);
+            var pendingLookup = tenantService.FindAsync(tenants[0].Id);
+
+            failActivation.SetResult();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pendingLookup.WaitAsync(SafetyTimeout));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => initialization.WaitAsync(SafetyTimeout));
+            Assert.Equal(2, (await tenantService.ListAsync().WaitAsync(SafetyTimeout)).Count());
+        }
+        finally
+        {
+            failActivation.TrySetResult();
             await DisposeAsync(tenantService, serviceProvider);
         }
     }
@@ -1492,6 +1553,15 @@ public class DefaultTenantServiceTests
         }
     }
 
+    private sealed class ScopeCreationCallbackTenantScopeFactory(Func<Task> onCreate, ITenantAccessor tenantAccessor, IServiceScopeFactory serviceScopeFactory) : ITenantScopeFactory
+    {
+        public TenantScope CreateScope(Tenant? tenant)
+        {
+            onCreate().GetAwaiter().GetResult();
+            return new(serviceScopeFactory.CreateAsyncScope(), tenantAccessor, tenant);
+        }
+    }
+
     private sealed class DisposeCallbackTenantScopeFactory(Func<Task> onDispose, ITenantAccessor tenantAccessor, IServiceScopeFactory serviceScopeFactory) : ITenantScopeFactory
     {
         public TenantScope CreateScope(Tenant? tenant)
@@ -1507,8 +1577,14 @@ public class DefaultTenantServiceTests
 
         public async ValueTask DisposeAsync()
         {
-            await onDispose();
-            await inner.DisposeAsync();
+            try
+            {
+                await onDispose();
+            }
+            finally
+            {
+                await inner.DisposeAsync();
+            }
         }
 
         public void Dispose() => inner.Dispose();

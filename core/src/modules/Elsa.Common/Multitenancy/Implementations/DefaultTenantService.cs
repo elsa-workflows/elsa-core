@@ -18,6 +18,7 @@ public class DefaultTenantService(
     private readonly SemaphoreSlim _initializationLock = new(1, 1);
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private readonly AsyncLocal<bool> _isActivatingTenant = new();
+    private CancellationTokenSource _initializationRollbackCancellation = new();
     private volatile ConcurrentDictionary<string, Tenant>? _tenantsDictionary;
     private volatile ConcurrentDictionary<Tenant, TenantScope>? _tenantScopesDictionary;
     private volatile bool _initialized;
@@ -34,6 +35,7 @@ public class DefaultTenantService(
     public async ValueTask DisposeAsync()
     {
         await _serviceScope.DisposeAsync();
+        _initializationRollbackCancellation.Dispose();
         _initializationLock.Dispose();
     }
 
@@ -148,8 +150,15 @@ public class DefaultTenantService(
     {
         var existingDictionary = _tenantsDictionary;
 
-        if (existingDictionary != null && (_initialized || _isActivatingTenant.Value))
-            return existingDictionary;
+        if (existingDictionary != null)
+        {
+            if (_initialized || _isActivatingTenant.Value)
+                return existingDictionary;
+
+            // Rollback must be able to stop tenant tasks whose lookups are waiting for initialization.
+            using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _initializationRollbackCancellation.Token);
+            return await InitializeAsync(linkedCancellation.Token);
+        }
 
         return await InitializeAsync(cancellationToken);
     }
@@ -184,10 +193,13 @@ public class DefaultTenantService(
 
             try
             {
-                await ActivatePendingTenantsAsync(tenants.Select(RegisterTenant).ToList(), replacedTenants: null, cancellationToken);
+                await ActivatePendingTenantsAsync(await RegisterTenantsAsync(tenants), replacedTenants: null, cancellationToken);
             }
             catch
             {
+                // Release lookups started by tenant tasks before waiting for those tasks during rollback.
+                await _initializationRollbackCancellation.CancelAsync();
+
                 // Don't stay half-started: deactivate the tenants that did activate and let the next call retry from scratch.
                 _isActivatingTenant.Value = true;
                 try
@@ -202,6 +214,7 @@ public class DefaultTenantService(
 
                 _tenantsDictionary = null;
                 _tenantScopesDictionary = null;
+                Interlocked.Exchange(ref _initializationRollbackCancellation, new()).Dispose();
                 throw;
             }
 
@@ -240,21 +253,25 @@ public class DefaultTenantService(
     {
         var pendingTenants = new List<PendingTenant>();
 
+        _isActivatingTenant.Value = true;
         try
         {
-            foreach (var tenant in tenants)
+            try
             {
-                pendingTenants.Add(RegisterTenant(tenant));
+                foreach (var tenant in tenants)
+                    pendingTenants.Add(RegisterTenant(tenant));
+            }
+            catch
+            {
+                foreach (var pendingTenant in pendingTenants)
+                    await pendingTenant.Scope.DisposeAsync();
+
+                throw;
             }
         }
-        catch
+        finally
         {
-            foreach (var pendingTenant in pendingTenants)
-            {
-                await pendingTenant.Scope.DisposeAsync();
-            }
-
-            throw;
+            _isActivatingTenant.Value = false;
         }
 
         return pendingTenants;
@@ -310,7 +327,14 @@ public class DefaultTenantService(
                         _tenantsDictionary!.TryRemove(tenantId, out _);
                     }
 
-                    await pendingTenant.Scope.DisposeAsync();
+                    try
+                    {
+                        await pendingTenant.Scope.DisposeAsync();
+                    }
+                    catch (Exception e)
+                    {
+                        _serviceScope.ServiceProvider.GetService<ILogger<DefaultTenantService>>()?.LogError(e, "Failed to dispose the scope of tenant {TenantId} after activation failed.", pendingTenant.Tenant.Id);
+                    }
                 }
             }
             finally
