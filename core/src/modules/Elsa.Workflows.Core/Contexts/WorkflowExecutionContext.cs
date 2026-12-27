@@ -82,6 +82,7 @@ public partial class WorkflowExecutionContext : IExecutionContext
         OriginalBookmarks = originalBookmarks.ToList();
         WorkflowGraph = workflowGraph;
         var linkedCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        ExecutionCancellationToken = linkedCancellationTokenSource.Token;
         _cancellationTokenSources.Add(linkedCancellationTokenSource);
         _cancellationRegistrations.Add(linkedCancellationTokenSource.Token.Register(CancelWorkflow));
     }
@@ -292,6 +293,16 @@ public partial class WorkflowExecutionContext : IExecutionContext
     /// The ID of the workflow instance that triggered this instance.
     public string? ParentWorkflowInstanceId { get; set; }
 
+    /// <summary>
+    /// The ID of the tenant that owns the workflow instance.
+    /// </summary>
+    /// <remarks>
+    /// The workflow definition can be tenant-agnostic (<c>*</c>) while the instance belongs to a concrete tenant.
+    /// The runtime restores this value from the workflow instance so instance-scoped records, such as bookmarks,
+    /// are stamped with the owner tenant instead of the definition identity or the resuming caller's tenant.
+    /// </remarks>
+    public string? TenantId { get; set; }
+
     /// The date and time the workflow execution context was created.
     public DateTimeOffset CreatedAt { get; set; }
 
@@ -379,6 +390,12 @@ public partial class WorkflowExecutionContext : IExecutionContext
     /// A set of cancellation tokens that can be used to cancel the workflow execution without cancelling system-level operations.
     /// </summary>
     public CancellationToken CancellationToken { get; }
+
+    /// <summary>
+    /// The token that activity execution observes. It is cancelled by <see cref="Cancel"/> and by <see cref="CancellationToken"/>,
+    /// so a cancellation reaches running activities. Commits and notifications use <see cref="CancellationToken"/> instead.
+    /// </summary>
+    internal CancellationToken ExecutionCancellationToken { get; }
 
     /// <summary>
     /// A list of <see cref="ActivityCompletionCallbackEntry"/> callbacks that are invoked when the associated child activity completes.
@@ -585,7 +602,7 @@ public partial class WorkflowExecutionContext : IExecutionContext
         var parentContext = options?.Owner;
         var now = SystemClock.UtcNow;
         var id = IdentityGenerator.GenerateId();
-        var activityExecutionContext = new ActivityExecutionContext(id, this, parentContext, activity, activityDescriptor, now, tag, SystemClock, CancellationToken);
+        var activityExecutionContext = new ActivityExecutionContext(id, this, parentContext, activity, activityDescriptor, now, tag, SystemClock, ExecutionCancellationToken);
         var variablesToDeclare = options?.Variables ?? [];
         var variableContainer = new[]
         {

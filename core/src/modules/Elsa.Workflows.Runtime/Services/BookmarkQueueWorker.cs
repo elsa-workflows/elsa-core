@@ -1,6 +1,8 @@
 using Elsa.Common.Multitenancy;
+using Elsa.Workflows.Runtime.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using ThrottleDebounce;
 
 namespace Elsa.Workflows.Runtime;
@@ -25,6 +27,17 @@ public class BookmarkQueueWorker : IBookmarkQueueWorker
         ITenantScopeFactory? tenantScopeFactory = null,
         ITenantAccessor? tenantAccessor = null)
         : this(signaler, scopeFactory, logger, tenantScopeFactory, tenantAccessor, TimeSpan.FromMilliseconds(500))
+    {
+    }
+
+    public BookmarkQueueWorker(
+        IBookmarkQueueSignaler signaler,
+        IServiceScopeFactory scopeFactory,
+        ILogger<BookmarkQueueWorker> logger,
+        ITenantScopeFactory? tenantScopeFactory,
+        ITenantAccessor? tenantAccessor,
+        IOptions<BookmarkQueueWorkerOptions> options)
+        : this(signaler, scopeFactory, logger, tenantScopeFactory, tenantAccessor, options.Value.ProcessThrottle)
     {
     }
 

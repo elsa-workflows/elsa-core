@@ -15,7 +15,7 @@ The input directory contains exactly:
 - `producer-run.json`: metadata for the original producer attempt.
 - `live-retrieval.json`: schema, artifact ID, original archive SHA-256 and retrieval timestamp.
 
-The checked-in historical envelope remains byte-identical. Fresh availability is a separate observation. The [rehearsal workflow](../../.github/workflows/consolidated-package-recovery-preflight.yml) demonstrates retrieval: the job with `actions: read` executes fixed requests without checking out repository code; verification executes in a separate job without the artifact-reading token. Editable workflow YAML is not an independent security boundary: trusted repository-write authority and review remain required.
+The checked-in historical envelope remains byte-identical. Fresh availability is a separate observation. The [retired 3.10.0 rehearsal workflow](https://github.com/elsa-workflows/elsa-core/blob/be796b65e89a83941af78351582f988ed391d9f4/.github/workflows/consolidated-package-recovery-preflight.yml) recorded retrieval: the job with `actions: read` executes fixed requests without checking out repository code; verification executes in a separate job without the artifact-reading token. Editable workflow YAML is not an independent security boundary: trusted repository-write authority and review remain required.
 
 Input verification binds the original envelope, producer attempt, archive and every sealed file before extraction. It checks the full inventory and package metadata, raw hashes, framework dependency groups and symbol pairs against the retained producer evidence. It does not rerun a package build or turn producer evidence into a new source build claim. Paths must have no symlink ancestors; use canonical absolute paths (on macOS, `/private/tmp` rather than the `/tmp` alias). Verification destinations must be new.
 
@@ -70,7 +70,7 @@ This is local simulation evidence, not a live recovery or Feedz publication resu
 
 ## Artifact-only executor
 
-[Task #8649](https://github.com/elsa-workflows/elsa-core/issues/8649) adds an executor for this exact candidate. Its default operation verifies and rehearses; publication is blocked while the reviewed operational policy is unset. The [executor workflow](../../.github/workflows/publish-consolidated-original-candidate.yml) reuses the recovery workflow's fixed retrieval and verification jobs. It never builds or packs candidate projects. The only compiled project is the symbol inspection helper.
+[Task #8649](https://github.com/elsa-workflows/elsa-core/issues/8649) adds an executor for this exact candidate. Its default operation verifies and rehearses; publication is blocked while the reviewed operational policy is unset. The executor workflow (`publish-consolidated-original-candidate.yml`, since removed in favor of the candidate-promotion mode of `packages.yml`) reused the recovery workflow's fixed retrieval and verification jobs. It never builds or packs candidate projects. The only compiled project is the symbol inspection helper.
 
 From the reviewed executor checkout, compile the helper and use new destinations for each invocation:
 

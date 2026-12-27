@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Elsa.Common.Multitenancy;
 using System.Diagnostics.CodeAnalysis;
@@ -180,7 +181,17 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     public Action<BookmarkQueuePurgeOptions> BookmarkQueuePurgeOptions { get; set; } = _ => { };
 
     /// <summary>
-    /// Enables the workflow inbox cleanup job. 
+    /// A delegate to configure the <see cref="BookmarkQueueWorkerOptions"/>.
+    /// </summary>
+    public Action<BookmarkQueueWorkerOptions> BookmarkQueueWorkerOptions { get; set; } = _ => { };
+
+    /// <summary>
+    /// A delegate to configure the <see cref="ExecutionLogRecordingOptions"/>.
+    /// </summary>
+    public Action<ExecutionLogRecordingOptions> ExecutionLogRecordingOptions { get; set; } = _ => { };
+
+    /// <summary>
+    /// Enables the workflow inbox cleanup job.
     /// </summary>
     public WorkflowRuntimeFeature EnableWorkflowInboxCleanupJob()
     {
@@ -196,6 +207,29 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure<WorkflowInboxCleanupOptions>(options => { options.IsEnabled = false; });
         return this;
     }
+
+    /// <summary>
+    /// Disables the recording of activity execution records. Recording is enabled by default.
+    /// </summary>
+    public WorkflowRuntimeFeature DisableActivityExecutionRecording()
+    {
+        ExecutionLogRecordingOptions += options => options.IsActivityExecutionRecordingEnabled = false;
+        return this;
+    }
+
+    /// <summary>
+    /// Disables the recording of workflow execution log records. Recording is enabled by default.
+    /// </summary>
+    public WorkflowRuntimeFeature DisableWorkflowExecutionLogRecording()
+    {
+        ExecutionLogRecordingOptions += options => options.IsWorkflowExecutionLogRecordingEnabled = false;
+        return this;
+    }
+
+    /// <summary>
+    /// Disables the recording of both activity execution records and workflow execution log records.
+    /// </summary>
+    public WorkflowRuntimeFeature DisableExecutionLogs() => DisableActivityExecutionRecording().DisableWorkflowExecutionLogRecording();
 
     /// <summary>
     /// Register the specified workflow type.
@@ -285,6 +319,12 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure(WorkflowInboxCleanupOptions);
         Services.Configure(WorkflowDispatcherOptions);
         Services.Configure(BookmarkQueuePurgeOptions);
+        Services.Configure(BookmarkQueueWorkerOptions);
+        // Execution log recording: the configuration section provides the base values, the feature delegate and the
+        // Disable* methods made in code are applied after it, so explicit code always wins over appsettings. The delegate
+        // is read when the options resolve, so Disable* calls made after AddElsa returns still apply.
+        Services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(ExecutionLogRecordingOptionsBinder.TryGetConfiguration(sp)));
+        Services.Configure<ExecutionLogRecordingOptions>(options => ExecutionLogRecordingOptions(options));
         Services.Configure<SerializationTypeOptions>(RegisterWorkflowTypeAliases);
         Services.Configure<RuntimeOptions>(options => { options.Workflows = Workflows; });
         Services.Configure<WorkflowDispatcherOptions>(options =>
@@ -309,13 +349,16 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddSingleton(sp => new Lazy<IEnumerable<IIngressSource>>(sp.GetServices<IIngressSource>))
             // Drain orchestrator + hosted service (US1). See FR-029 / R5 — heartbeat must outlive drain.
             .AddSingleton<IDrainOrchestrator, Elsa.Workflows.Runtime.Services.DrainOrchestrator>()
+            // Registered after the mediator's hosted services, so on host stop (reverse order) the drain runs before the
+            // background command sender cancels its stopping token. Background runs observe that token; if it were
+            // cancelled first, the cancel would count as a caller cancel and end Finished/Cancelled instead of
+            // Running/Interrupted. Pinned by CooperativeDrainCancellationTests.HostStopDrainsBeforeTheCommandSenderStops.
             .AddHostedService<Elsa.Workflows.Runtime.HostedServices.DrainOrchestratorHostedService>()
             // Domain service that backs all runtime-admin transports (US2). Encapsulates the audit-on-effective-
             // transition rule (SC-007) so transports stay thin. Scoped because INotificationSender is scoped.
             .AddScoped<IWorkflowRuntimeAdminService, Elsa.Workflows.Runtime.Services.WorkflowRuntimeAdminService>()
-            // Interrupted-workflow recovery on shell activation (US3). Disjoint from the timeout-based
-            // RestartInterruptedWorkflowsTask: filter is SubStatus = Interrupted AND Status = Running;
-            // that task's filter is IsExecuting=true.
+            // Interrupted-workflow recovery on shell activation (US3): filter is SubStatus = Interrupted AND Status = Running.
+            // The timeout-based RestartInterruptedWorkflowsTask repeats it for instances not updated within the inactivity threshold.
             .AddScoped<IInterruptedRecoveryScanner, Elsa.Workflows.Runtime.Services.InterruptedRecoveryScanner>()
             .AddSingleton<IAllTenantsActivatedEvent, Elsa.Workflows.Runtime.Handlers.RecoverInterruptedWorkflowsOnAllTenantsActivated>()
             // Internal bookmark-queue processor surfaced as an ingress source for diagnostic visibility (FR-006).
@@ -348,6 +391,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IActivityExecutionMapper, DefaultActivityExecutionMapper>()
             .AddScoped<IWorkflowDefinitionStorePopulator>(DefaultWorkflowDefinitionStorePopulator.Create)
             .AddSingleton<TenantAgnosticWorkflowsCache>()
+            .AddSingleton<SharedDefinitionTriggersCache>()
             .AddScoped<IRegistriesPopulator, DefaultRegistriesPopulator>()
             .AddScoped<IWorkflowDefinitionsRefresher, WorkflowDefinitionsRefresher>()
             .AddScoped<IWorkflowDefinitionsReloader, WorkflowDefinitionsReloader>()
@@ -388,6 +432,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<WorkflowCommitNotificationBuffer>()
             .AddScoped<IWorkflowCommitNotificationBuffer>(sp => sp.GetRequiredService<WorkflowCommitNotificationBuffer>())
             .AddScoped<INotificationSender, WorkflowCommitNotificationSender>()
+            .AddScoped<IWorkflowStartPersistence, WorkflowStartPersistence>()
             .AddScoped<IWorkflowCommitTransaction, NoopWorkflowCommitTransaction>()
             .AddScoped<DefaultCommitStateHandler>()
             .AddScoped<Elsa.Workflows.Runtime.Services.ExecutionCycleAwareCommitStateHandler>()
@@ -448,6 +493,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddNotificationHandler<IndexTriggers>()
             .AddNotificationHandler<CancelBackgroundActivities>()
             .AddNotificationHandler<DeleteBookmarks>()
+            .AddNotificationHandler<DeleteBookmarkQueueItems>()
             .AddNotificationHandler<DeleteTriggers>()
             .AddNotificationHandler<DeleteActivityExecutionLogRecords>()
             .AddNotificationHandler<DeleteWorkflowExecutionLogRecords>()
@@ -462,6 +508,9 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IWorkflowActivationStrategy, CorrelatedSingletonStrategy>()
             .AddScoped<IWorkflowActivationStrategy, CorrelationStrategy>()
             ;
+
+        // Beneath the cache of CachingWorkflowRuntimeFeature, which depends on this feature and decorates the store after it.
+        Services.Decorate<ITriggerStore, TenantOverrideTriggerStore>();
 
         Services.TryAddScoped<IWorkflowDispatchOutbox>(sp => ActivatorUtilities.CreateInstance<WorkflowDispatchOutbox>(sp));
         Services.TryAddScoped(WorkflowDispatchOutboxStore);

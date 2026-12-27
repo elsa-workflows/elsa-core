@@ -28,6 +28,7 @@ using Elsa.Workflows.ShellFeatures;
 using Elsa.Platform.PackageManifest.Generator.Hints;
 using Medallion.Threading.FileSystem;
 using Medallion.Threading;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -42,7 +43,7 @@ namespace Elsa.Workflows.Runtime.ShellFeatures;
     DisplayName = "Workflow Runtime",
     Description = "Provides workflow execution runtime and scheduling capabilities",
     DependsOn = [typeof(WorkflowsFeature)])]
-public class WorkflowRuntimeFeature : IShellFeature
+public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
 {
     private IDictionary<string, DispatcherChannel> WorkflowDispatcherChannels { get; set; } = new Dictionary<string, DispatcherChannel>();
 
@@ -199,6 +200,16 @@ public class WorkflowRuntimeFeature : IShellFeature
 
         return this;
     }
+    /// <summary>
+    /// Hides the shared triggers of a tenant-agnostic workflow definition from a tenant that overrides it. It decorates the trigger store
+    /// that the enabled features registered, including a persistence feature that registers its store after this feature, and is applied
+    /// before <see cref="CachingWorkflowRuntimeFeature"/> adds its cache on top.
+    /// </summary>
+    public void PostConfigureServices(IServiceCollection services)
+    {
+        services.Decorate<ITriggerStore, TenantOverrideTriggerStore>();
+    }
+
 
     public void ConfigureServices(IServiceCollection services)
     {
@@ -209,6 +220,7 @@ public class WorkflowRuntimeFeature : IShellFeature
         {
             options.Channels.AddRange(WorkflowDispatcherChannels.Values);
         });
+        services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(ExecutionLogRecordingOptionsBinder.TryGetConfiguration(sp)));
         services.TryAddSingleton(TimeProvider.System);
         services.AddGracefulShutdownOptions(options =>
         {
@@ -221,6 +233,7 @@ public class WorkflowRuntimeFeature : IShellFeature
             options.OverflowPolicy = GracefulShutdown.OverflowPolicy;
             options.PausePersistence = GracefulShutdown.PausePersistence;
             options.MaxForceCancelledInstanceIdsReported = GracefulShutdown.MaxForceCancelledInstanceIdsReported;
+            options.InterruptOnHostStop = GracefulShutdown.InterruptOnHostStop;
         });
 
         services
@@ -268,6 +281,7 @@ public class WorkflowRuntimeFeature : IShellFeature
             .AddScoped<IActivityExecutionMapper, DefaultActivityExecutionMapper>()
             .AddScoped<IWorkflowDefinitionStorePopulator>(DefaultWorkflowDefinitionStorePopulator.Create)
             .AddSingleton<TenantAgnosticWorkflowsCache>()
+            .AddSingleton<SharedDefinitionTriggersCache>()
             .AddScoped<IRegistriesPopulator, DefaultRegistriesPopulator>()
             .AddScoped<IWorkflowDefinitionsRefresher, WorkflowDefinitionsRefresher>()
             .AddScoped<IWorkflowDefinitionsReloader, WorkflowDefinitionsReloader>()
@@ -307,6 +321,7 @@ public class WorkflowRuntimeFeature : IShellFeature
             .AddScoped<WorkflowCommitNotificationBuffer>()
             .AddScoped<IWorkflowCommitNotificationBuffer>(sp => sp.GetRequiredService<WorkflowCommitNotificationBuffer>())
             .AddScoped<INotificationSender, WorkflowCommitNotificationSender>()
+            .AddScoped<IWorkflowStartPersistence, WorkflowStartPersistence>()
             .AddScoped<IWorkflowCommitTransaction, NoopWorkflowCommitTransaction>()
             .AddScoped<DefaultCommitStateHandler>()
             // Decorator: disposes the execution cycle handle AFTER the workflow runner's terminal commit has persisted state,
@@ -369,6 +384,7 @@ public class WorkflowRuntimeFeature : IShellFeature
             .AddNotificationHandler<IndexTriggers>()
             .AddNotificationHandler<CancelBackgroundActivities>()
             .AddNotificationHandler<DeleteBookmarks>()
+            .AddNotificationHandler<DeleteBookmarkQueueItems>()
             .AddNotificationHandler<DeleteTriggers>()
             .AddNotificationHandler<DeleteActivityExecutionLogRecords>()
             .AddNotificationHandler<DeleteWorkflowExecutionLogRecords>()

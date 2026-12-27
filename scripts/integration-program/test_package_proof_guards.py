@@ -16,6 +16,12 @@ import run_slack_package_proof as proof  # noqa: E402
 
 
 class PackageProofGuardTests(unittest.TestCase):
+    def test_slack_release_unit_without_frameworks_fails_closed(self):
+        self.assertEqual(proof.TFMS, proof.release_frameworks(proof.RELEASE_UNIT))
+        for unit in ({}, {"target_frameworks": []}, {"target_frameworks": None}, {"target_frameworks": [""]}):
+            with self.subTest(unit=unit), self.assertRaisesRegex(ValueError, "no target_frameworks"):
+                proof.release_frameworks(unit)
+
     def test_core_project_reference_must_match_the_supplied_source_tree(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

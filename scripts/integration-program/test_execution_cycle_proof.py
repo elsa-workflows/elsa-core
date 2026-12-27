@@ -6,6 +6,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import run_execution_cycle_proof as proof
+from test_source_frameworks import write_product_props
 
 
 class ExecutionCycleProofTests(unittest.TestCase):
@@ -71,6 +72,7 @@ class ExecutionCycleProofTests(unittest.TestCase):
     def test_full_closure_requires_all_twelve_builds_and_five_test_runs(self):
         checkout = self.root / "repo"
         checkout.mkdir()
+        write_product_props(checkout, "net8.0;net9.0;net10.0")
         input_file = self.root / "input"
         input_file.write_text("tracked input")
         commands = []

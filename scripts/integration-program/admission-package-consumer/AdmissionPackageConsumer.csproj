@@ -9,7 +9,8 @@
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
     <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
   </PropertyGroup>
-  <ItemGroup>
+  <!-- Only reference the candidate packages when a candidate version is supplied. -->
+  <ItemGroup Condition="'$(CandidateVersion)' != ''">
     <PackageReference Include="Elsa.Connections" Version="$(CandidateVersion)" />
     <PackageReference Include="Elsa.Connections.Credentials.Workflows" Version="$(CandidateVersion)" />
     <PackageReference Include="Elsa.Connections.Credentials.Persistence.EFCore" Version="$(CandidateVersion)" />
@@ -21,7 +22,8 @@
     <PackageReference Include="Elsa.Persistence.EFCore.PostgreSql" Version="$(CandidateVersion)" />
     <PackageReference Include="Elsa.Workflows.Runtime" Version="$(CandidateVersion)" />
   </ItemGroup>
-  <Target Name="RequireCandidateVersion" BeforeTargets="Restore;PrepareForBuild" Condition="'$(CandidateVersion)' == ''">
+  <!-- Check before build only, so a plain restore without CandidateVersion succeeds. -->
+  <Target Name="RequireCandidateVersion" BeforeTargets="PrepareForBuild" Condition="'$(CandidateVersion)' == ''">
     <Error Text="CandidateVersion is required; this fixture consumes one unpublished package candidate." />
   </Target>
 </Project>

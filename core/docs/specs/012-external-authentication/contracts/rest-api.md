@@ -519,7 +519,7 @@ Requires `external-authentication:connections:preview`. POST requires `If-Match`
 }
 ```
 
-The authorize route consumes the administrator-bound start state and redirects to the provider. The provider callback stores only a redacted result and returns safe completion status. Result GET is one-time, bound to the initiating administrator session, and returns the allowlisted Preview Result. It returns `410` after expiry/consumption and never produces a normal completion code.
+The authorize route consumes the administrator-bound start state and redirects to the provider. For a nondefault tenant the authorize URL must carry `?tenant={tenantId}` with the tenant id URL-escaped; the default tenant omits the query, so the sample URL above stays valid. A request without the query resolves to the default tenant and returns `410` when the start state lives in another tenant's database. The provider callback stores only a redacted result and returns safe completion status. Result GET is one-time, bound to the initiating administrator session, and returns the allowlisted Preview Result. It returns `410` after expiry/consumption and never produces a normal completion code.
 
 The provider registration must include the exact read-only `previewCallbackUri` returned on the connection resource. This is distinct from the normal `callbackUri` because preview completion is isolated from user sign-in and cannot create a user, link, credential, or session.
 

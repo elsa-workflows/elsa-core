@@ -242,12 +242,17 @@ public class Store<T>(IDbConnectionProvider dbConnectionProvider, ITenantAccesso
     /// <param name="tenantAgnostic">Whether to ignore the tenant filter.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The records of the page.</returns>
-    public async Task<IEnumerable<T>> FindPageItemsAsync(Action<ParameterizedQuery>? filter, PageArgs pageArgs, string orderKey, OrderDirection orderDirection, bool tenantAgnostic, CancellationToken cancellationToken = default)
+    public Task<IEnumerable<T>> FindPageItemsAsync(Action<ParameterizedQuery>? filter, PageArgs pageArgs, string orderKey, OrderDirection orderDirection, bool tenantAgnostic, CancellationToken cancellationToken = default)
+    {
+        return FindPageItemsAsync(filter, pageArgs, [new(orderKey, orderDirection)], tenantAgnostic, cancellationToken);
+    }
+
+    internal async Task<IEnumerable<T>> FindPageItemsAsync(Action<ParameterizedQuery>? filter, PageArgs pageArgs, OrderField[] orderFields, bool tenantAgnostic, CancellationToken cancellationToken)
     {
         var query = dbConnectionProvider.CreateQuery().From(TableName);
         ApplyTenantFilter(query, tenantAgnostic);
         filter?.Invoke(query);
-        query = query.OrderBy(new OrderField(orderKey, orderDirection)).Page(pageArgs);
+        query = query.OrderBy(orderFields).Page(pageArgs);
 
         using var connection = dbConnectionProvider.GetConnection();
         return await query.QueryAsync<T>(connection);
@@ -502,6 +507,11 @@ public class Store<T>(IDbConnectionProvider dbConnectionProvider, ITenantAccesso
     /// <returns>The number of records updated.</returns>
     public async Task<int> UpdateAsync(T record, Expression<Func<T, object>>[] props, Action<ParameterizedQuery> filter, CancellationToken cancellationToken = default)
     {
+        if (ConsumeForcedAffectedRows() is { } forced)
+        {
+            return forced;
+        }
+
         using var connection = dbConnectionProvider.GetConnection();
         var fields = props.Select(x => x.GetPropertyName()).ToArray();
         var query = dbConnectionProvider.CreateQuery().Update(TableName, record, fields);
@@ -526,6 +536,39 @@ public class Store<T>(IDbConnectionProvider dbConnectionProvider, ITenantAccesso
             return 0;
 
         ApplyWriteTenantScope(query);
+
+        using var connection = dbConnectionProvider.GetConnection();
+        return await query.ExecuteAsync(connection);
+    }
+
+    /// <summary>
+    /// Deletes the records matching the specified query that the current tenant may write: its own records and, when
+    /// <paramref name="canWriteShared"/> is set, the tenant-agnostic records. Unlike <see cref="DeleteAsync(Action{ParameterizedQuery}, CancellationToken)"/>,
+    /// a <c>*</c> tenant context alone does not delete tenant-agnostic records.
+    /// </summary>
+    /// <param name="filter">The conditions to apply to the query.</param>
+    /// <param name="canWriteShared">Whether the caller holds the authority to delete tenant-agnostic records.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The number of records deleted.</returns>
+    internal async Task<long> DeleteAsync(Action<ParameterizedQuery> filter, bool canWriteShared, CancellationToken cancellationToken)
+    {
+        var query = dbConnectionProvider.CreateQuery().Delete(TableName);
+        filter(query);
+
+        // If there are no conditions, we don't want to delete all records.
+        if (!query.Parameters.ParameterNames.Any())
+            return 0;
+
+        var ident = query.Dialect.QuoteIdentifier(nameof(Record.TenantId));
+        var tenantId = tenantAccessor.Tenant?.Id;
+        var ownRecords = string.IsNullOrEmpty(tenantId) ? $"{ident} is null or {ident} = ''" : tenantId == Tenant.AgnosticTenantId ? "1 = 0" : $"{ident} = @WriterTenantId";
+        query.Sql.AppendLine(canWriteShared ? $"and ({ownRecords} or {ident} = @SharedTenantId)" : $"and ({ownRecords})");
+
+        if (!string.IsNullOrEmpty(tenantId) && tenantId != Tenant.AgnosticTenantId)
+            query.Parameters.Add("@WriterTenantId", tenantId);
+
+        if (canWriteShared)
+            query.Parameters.Add("@SharedTenantId", Tenant.AgnosticTenantId);
 
         using var connection = dbConnectionProvider.GetConnection();
         return await query.ExecuteAsync(connection);
@@ -575,7 +618,7 @@ public class Store<T>(IDbConnectionProvider dbConnectionProvider, ITenantAccesso
     /// <param name="tenantAgnostic">Whether to ignore the tenant filter.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns><c>true</c> if any records match the specified query.</returns>
-    public async Task<bool> AnyAsync(Action<ParameterizedQuery> filter, bool tenantAgnostic, CancellationToken cancellationToken = default)
+    public async Task<bool> AnyAsync(Action<ParameterizedQuery> filter, bool tenantAgnostic, CancellationToken cancellationToken)
     {
         var query = dbConnectionProvider.CreateQuery().From(TableName, PrimaryKey);
         ApplyTenantFilter(query, tenantAgnostic);
@@ -656,7 +699,7 @@ public class Store<T>(IDbConnectionProvider dbConnectionProvider, ITenantAccesso
     /// Writes and deletes match the ambient tenant only. Shared <c>*</c> rows stay visible on
     /// reads but cannot be taken over, deleted, or filter-updated by a concrete tenant.
     /// </summary>
-    private void ApplyWriteTenantScope(ParameterizedQuery query)
+    internal void ApplyWriteTenantScope(ParameterizedQuery query)
     {
         var tenantId = tenantAccessor.Tenant?.Id;
         if (string.IsNullOrEmpty(tenantId))

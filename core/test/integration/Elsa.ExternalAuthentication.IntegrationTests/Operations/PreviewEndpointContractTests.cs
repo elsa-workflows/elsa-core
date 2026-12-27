@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using Elsa.ExternalAuthentication.IntegrationTests.Broker;
 using Elsa.ExternalAuthentication.IntegrationTests.Fixtures;
 
 namespace Elsa.ExternalAuthentication.IntegrationTests.Operations;
@@ -23,7 +24,8 @@ namespace Elsa.ExternalAuthentication.IntegrationTests.Operations;
 [Collection(nameof(EndpointSecurityCollection))]
 public class PreviewEndpointContractTests : IAsyncLifetime
 {
-    private const string PreviewHandle = "preview-handle";
+    private string _previewHandle = "";
+    private ExternalAuthenticationCallbackTenant _callbackTenant = null!;
     private static readonly Uri ProviderAuthorizationUri = new("https://provider.example/authorize?state=provider-state");
     private WebApplication? _app;
     private HttpClient? _client;
@@ -72,6 +74,9 @@ public class PreviewEndpointContractTests : IAsyncLifetime
             null!,
             new ServiceCollection().BuildServiceProvider(),
             NullLogger<IdentityProviderConnectionManagementService>.Instance);
+        var dataProtection = new EphemeralDataProtectionProvider();
+        var callbackTenant = new ExternalAuthenticationCallbackTenant(dataProtection, new BrokerSecurityTests.AnyIdTenantFinder(), new DefaultTenantAccessor());
+        _callbackTenant = callbackTenant;
         var previews = new PreviewSignInService(
             management,
             adapters,
@@ -82,17 +87,20 @@ public class PreviewEndpointContractTests : IAsyncLifetime
             stateStore,
             new InMemoryPreviewResultStore(clock),
             handleHasher,
-            new EphemeralDataProtectionProvider(),
+            dataProtection,
+            callbackTenant,
             clock,
             options,
             new ExternalAuthenticationSecurityNotifier(new ServiceCollection().BuildServiceProvider()));
+        const string nonce = "preview-nonce";
+        _previewHandle = callbackTenant.ProtectNonce(nonce, TimeSpan.FromMinutes(5));
         var expiresAt = clock.UtcNow.AddMinutes(5);
-        await stateStore.PutAsync("PreviewStart", handleHasher.Hash(PreviewHandle), new BrokerTransaction
+        await stateStore.PutAsync("PreviewStart", handleHasher.Hash(nonce), new BrokerTransaction
         {
-            HandleHash = handleHasher.Hash(PreviewHandle),
+            HandleHash = handleHasher.Hash(nonce),
             Purpose = BrokerTransactionPurpose.Preview,
             ClientId = "administrator-a",
-            CallbackUri = new Uri($"/external-authentication/previews/{PreviewHandle}/authorize", UriKind.Relative),
+            CallbackUri = new Uri($"/external-authentication/previews/{Uri.EscapeDataString(_previewHandle)}/authorize", UriKind.Relative),
             ReturnPath = "/",
             TenantId = "tenant-a",
             ConnectionId = connection.Id,
@@ -136,8 +144,9 @@ public class PreviewEndpointContractTests : IAsyncLifetime
     [Fact]
     public async Task AuthorizeReturnsProviderRedirectAndConsumedHandleReturnsGone()
     {
-        var firstResponse = await _client!.GetAsync($"/external-authentication/previews/{PreviewHandle}/authorize");
-        var secondResponse = await _client.GetAsync($"/external-authentication/previews/{PreviewHandle}/authorize");
+        var authorizePath = $"/external-authentication/previews/{Uri.EscapeDataString(_previewHandle)}/authorize?tenant=tenant-a";
+        var firstResponse = await _client!.GetAsync(authorizePath);
+        var secondResponse = await _client.GetAsync(authorizePath);
 
         Assert.Equal(HttpStatusCode.Found, firstResponse.StatusCode);
         Assert.Equal(ProviderAuthorizationUri, firstResponse.Headers.Location);
@@ -150,6 +159,31 @@ public class PreviewEndpointContractTests : IAsyncLifetime
         var response = await _client!.GetAsync("/external-authentication/previews/missing-handle");
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AuthorizeWithPreviousFormatHandleAndTenantQueryReturnsProviderRedirect()
+    {
+        // The seeded PreviewStart record carries the hash of the same nonce the previous-format handle embeds.
+        var legacyHandle = _callbackTenant.Protect("tenant-a", "preview-nonce", TimeSpan.FromMinutes(5));
+        var authorizePath = $"/external-authentication/previews/{Uri.EscapeDataString(legacyHandle)}/authorize?tenant=tenant-a";
+        var firstResponse = await _client!.GetAsync(authorizePath);
+        var secondResponse = await _client.GetAsync(authorizePath);
+
+        Assert.Equal(HttpStatusCode.Found, firstResponse.StatusCode);
+        Assert.Equal(ProviderAuthorizationUri, firstResponse.Headers.Location);
+        Assert.Equal(HttpStatusCode.Gone, secondResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task AuthorizeWithPreviousFormatHandleAndDisagreeingTenantQueryReturnsGone()
+    {
+        var legacyHandle = _callbackTenant.Protect("tenant-a", "preview-nonce", TimeSpan.FromMinutes(5));
+        var authorizePath = $"/external-authentication/previews/{Uri.EscapeDataString(legacyHandle)}/authorize?tenant=tenant-b";
+
+        var response = await _client!.GetAsync(authorizePath);
+
+        Assert.Equal(HttpStatusCode.Gone, response.StatusCode);
     }
 
     private static IdentityProviderConnection CreateConnection() => new()

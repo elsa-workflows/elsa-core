@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Activities;
@@ -24,9 +25,42 @@ public class WorkflowRunner(
     INotificationSender notificationSender,
     ILoggerStateGenerator<WorkflowExecutionContext> loggerStateGenerator,
     ICommitStateHandler commitStateHandler,
-    ILogger<WorkflowRunner> logger)
+    ILogger<WorkflowRunner> logger,
+    ITenantAccessor? tenantAccessor = null)
     : IWorkflowRunner
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="WorkflowRunner"/> class without a tenant accessor.
+    /// </summary>
+    /// <remarks>
+    /// Keeps the original ten-parameter constructor for consumers compiled against an earlier assembly.
+    /// </remarks>
+    public WorkflowRunner(
+        IServiceProvider serviceProvider,
+        IWorkflowExecutionPipeline pipeline,
+        IWorkflowStateExtractor workflowStateExtractor,
+        IWorkflowBuilderFactory workflowBuilderFactory,
+        IWorkflowGraphBuilder workflowGraphBuilder,
+        IIdentityGenerator identityGenerator,
+        INotificationSender notificationSender,
+        ILoggerStateGenerator<WorkflowExecutionContext> loggerStateGenerator,
+        ICommitStateHandler commitStateHandler,
+        ILogger<WorkflowRunner> logger)
+        : this(
+            serviceProvider,
+            pipeline,
+            workflowStateExtractor,
+            workflowBuilderFactory,
+            workflowGraphBuilder,
+            identityGenerator,
+            notificationSender,
+            loggerStateGenerator,
+            commitStateHandler,
+            logger,
+            null)
+    {
+    }
+
     /// <inheritdoc />
     public async Task<RunWorkflowResult> RunAsync(IActivity activity, RunWorkflowOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -93,6 +127,8 @@ public class WorkflowRunner(
             null,
             triggerActivityId,
             cancellationToken);
+        // This overload always starts a new instance, which belongs to the tenant that creates it.
+        workflowExecutionContext.TenantId = tenantAccessor?.TenantId;
 
         // Schedule the first activity.
         workflowExecutionContext.ScheduleWorkflow(
@@ -100,7 +136,7 @@ public class WorkflowRunner(
             schedulingWorkflowInstanceId: options?.SchedulingWorkflowInstanceId,
             schedulingCallStackDepth: options?.SchedulingCallStackDepth);
 
-        return await RunAsync(workflowExecutionContext);
+        return await RunAsync(workflowExecutionContext, options?.RequireNewInstance == true);
     }
 
     /// <inheritdoc />
@@ -141,6 +177,10 @@ public class WorkflowRunner(
             null,
             triggerActivityId,
             cancellationToken);
+        // A new instance belongs to the tenant that creates it; a resumed instance keeps the
+        // tenant carried by its state, restored by the state extractor above.
+        if (options?.RequireNewInstance == true)
+            workflowExecutionContext.TenantId = tenantAccessor?.TenantId;
 
         var bookmarkId = options?.BookmarkId;
         var activityHandle = options?.ActivityHandle;
@@ -166,24 +206,24 @@ public class WorkflowRunner(
                 if (activity != null) workflowExecutionContext.ScheduleActivity(activity);
             }
         }
-        else if (workflowExecutionContext.Scheduler.HasAny)
-        {
-            // Do nothing. The scheduler already has activities to schedule.
-        }
         else
         {
-            // Check if there are any interrupted activities.
-            var interruptedActivityExecutionContexts = workflowExecutionContext.ActivityExecutionContexts.Where(x => x.IsExecuting).ToList();
+            // Re-run activities that were interrupted while executing, next to any restored work items.
+            // Skip a context that already has a restored work item, so it doesn't run twice.
+            var interruptedActivityExecutionContexts = workflowExecutionContext.ActivityExecutionContexts
+                .Where(x => x.IsExecuting && !workflowExecutionContext.Scheduler.Any(workItem => workItem.ExistingActivityExecutionContext == x))
+                .ToList();
 
-            if (interruptedActivityExecutionContexts.Count > 0)
+            foreach (var interruptedActivityExecutionContext in interruptedActivityExecutionContexts)
             {
-                // Schedule the interrupted activities.
-                foreach (var pendingActivityExecutionContext in interruptedActivityExecutionContexts)
-                    workflowExecutionContext.ScheduleActivityExecutionContext(pendingActivityExecutionContext);
+                // Owned by its parent, like the original work item, so that the parent (e.g. a flowchart) doesn't complete before it has run.
+                var workItem = workflowExecutionContext.ScheduleActivityExecutionContext(interruptedActivityExecutionContext);
+                workItem.Owner = interruptedActivityExecutionContext.ParentActivityExecutionContext;
             }
-            else
+
+            // Only a fresh instance starts from the root: nothing is scheduled and no activity has run yet.
+            if (!workflowExecutionContext.Scheduler.HasAny && workflowExecutionContext.ActivityExecutionContexts.Count == 0)
             {
-                // Nothing was scheduled. Schedule the workflow itself.
                 var vars = variables?.Select(x => new Variable(x.Key, x.Value)).ToList();
                 var schedulingActivityExecutionId = options?.SchedulingActivityExecutionId;
                 var schedulingWorkflowInstanceId = options?.SchedulingWorkflowInstanceId;
@@ -209,11 +249,14 @@ public class WorkflowRunner(
             }
         }
 
-        return await RunAsync(workflowExecutionContext);
+        return await RunAsync(workflowExecutionContext, options?.RequireNewInstance == true);
     }
 
     /// <inheritdoc />
-    public async Task<RunWorkflowResult> RunAsync(WorkflowExecutionContext workflowExecutionContext)
+    public Task<RunWorkflowResult> RunAsync(WorkflowExecutionContext workflowExecutionContext) =>
+        RunAsync(workflowExecutionContext, requireNewInstance: false);
+
+    private async Task<RunWorkflowResult> RunAsync(WorkflowExecutionContext workflowExecutionContext, bool requireNewInstance)
     {
         var guard = serviceProvider.GetService(typeof(IWorkflowExecutionGuard)) as IWorkflowExecutionGuard ?? workflowExecutionContext.GetService<IWorkflowExecutionGuard>();
         IWorkflowExecutionAuthorization? authorization = null;
@@ -237,6 +280,15 @@ public class WorkflowRunner(
         using var loggingScope = logger.BeginScope(loggerState);
         var workflow = workflowExecutionContext.Workflow;
         var cancellationToken = workflowExecutionContext.CancellationToken;
+
+        if (requireNewInstance)
+        {
+            if (workflowExecutionContext.SubStatus != WorkflowSubStatus.Pending)
+                throw new InvalidOperationException("Only a pending workflow instance can be created.");
+
+            var startPersistence = workflowExecutionContext.GetRequiredService<IWorkflowStartPersistence>();
+            await startPersistence.CreateAsync(workflowExecutionContext, cancellationToken);
+        }
 
         await notificationSender.SendAsync(new WorkflowExecuting(workflow, workflowExecutionContext), cancellationToken);
 

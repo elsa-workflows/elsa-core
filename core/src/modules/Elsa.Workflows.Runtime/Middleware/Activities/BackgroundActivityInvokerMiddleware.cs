@@ -1,14 +1,18 @@
-using System.Text.Json;
+﻿using System.Text.Json;
+using Elsa.Expressions.Helpers;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Attributes;
 using Elsa.Workflows.CommitStates;
+using Elsa.Workflows.Exceptions;
+using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Middleware.Activities;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Options;
 using Elsa.Workflows.Pipelines.ActivityExecution;
 using Elsa.Workflows.Runtime.Notifications;
 using Elsa.Workflows.Runtime.Stimuli;
+using Elsa.Workflows.State;
 using JetBrains.Annotations;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -36,6 +40,7 @@ public class BackgroundActivityInvokerMiddleware(
     internal static string GetBackgroundActivityScheduledActivitiesKey(string activityNodeId) => $"__BackgroundActivityScheduledActivities:{activityNodeId}";
     internal static string GetBackgroundActivityBookmarksKey(string activityNodeId) => $"__BackgroundActivityBookmarks:{activityNodeId}";
     internal static string GetBackgroundActivityPropertiesKey(string activityNodeId) => $"__BackgroundActivityProperties:{activityNodeId}";
+    internal static string GetBackgroundActivityFaultKey(string activityNodeId) => $"__BackgroundActivityFault:{activityNodeId}";
     internal const string BackgroundActivityBookmarkName = "BackgroundActivity";
 
     /// <inheritdoc />
@@ -47,10 +52,17 @@ public class BackgroundActivityInvokerMiddleware(
             await ScheduleBackgroundActivityAsync(context);
         else
         {
-            await base.ExecuteActivityAsync(context);
-
             // This part is either executed from the background or in the foreground when the activity is resumed.
             var isResuming = !GetIsBackgroundExecution(context) && context.ActivityDescriptor.Kind is ActivityKind.Task or ActivityKind.Job;
+
+            // Check before executing, so the activity never runs again in the foreground after it faulted in the background.
+            if (isResuming)
+            {
+                RethrowBackgroundFaultIfAny(context);
+            }
+
+            await base.ExecuteActivityAsync(context);
+
             if (isResuming)
             {
                 CaptureOutputIfAny(context);
@@ -125,6 +137,57 @@ public class BackgroundActivityInvokerMiddleware(
     private static bool GetIsBackgroundExecution(ActivityExecutionContext context) => context.TransientProperties.ContainsKey(BackgroundActivityExecutionContextExtensions.IsBackgroundExecution);
 
     /// <summary>
+    /// If the activity threw while it ran in the background, rethrows the exception in the workflow so that the exception
+    /// handling middleware faults the activity, offers the fault to its ancestors and applies the incident strategy.
+    /// </summary>
+    private void RethrowBackgroundFaultIfAny(ActivityExecutionContext context)
+    {
+        var workflowExecutionContext = context.WorkflowExecutionContext;
+        var faultKey = GetBackgroundActivityFaultKey(context.NodeId);
+
+        if (!workflowExecutionContext.Properties.Remove(faultKey, out var storedFault) || storedFault is not string faultJson)
+        {
+            return;
+        }
+
+        var faultState = context.GetRequiredService<IPayloadSerializer>().Deserialize<ExceptionState>(faultJson);
+
+        // Apply what the activity wrote before it threw, as a foreground fault would leave it.
+        CaptureOutputIfAny(context);
+        CaptureJournalData(context);
+        CapturePropertiesIfAny(context);
+
+        // The exception skips the bookkeeping that DefaultActivityInvokerMiddleware does after a successful execution, so do it here.
+        workflowExecutionContext.ExecuteDelegate = null;
+
+        if (workflowExecutionContext.ResumedBookmarkContext?.Bookmark is { AutoBurn: true } resumedBookmark)
+        {
+            workflowExecutionContext.Bookmarks.Remove(resumedBookmark);
+        }
+
+        throw ReconstructExceptionIfAny(faultState) ?? new BackgroundActivityException(faultState);
+    }
+
+    /// <summary>
+    /// Rebuilds the original exception from its captured state when its identity-carrying properties were preserved, so
+    /// that fault handlers that inspect the exception type see the same type as they would for a foreground fault
+    /// (#9256). Returns null when the state cannot be reconstructed; the caller then raises the background wrapper.
+    /// </summary>
+    private static Exception? ReconstructExceptionIfAny(ExceptionState faultState)
+    {
+        if (faultState.Type != typeof(FaultException)
+            || faultState.Metadata is not { } metadata
+            || !metadata.TryGetValue(nameof(FaultException.Code), out var code)
+            || !metadata.TryGetValue(nameof(FaultException.Category), out var category)
+            || !metadata.TryGetValue(nameof(FaultException.Type), out var type))
+        {
+            return null;
+        }
+
+        return new ReconstructedFaultException(faultState, code, category, type, faultState.Message);
+    }
+
+    /// <summary>
     /// If the input contains captured output from the background activity invoker, apply that to the execution context.
     /// </summary>
     private static void CaptureOutputIfAny(ActivityExecutionContext context)
@@ -145,8 +208,43 @@ public class BackgroundActivityInvokerMiddleware(
             if (outputDescriptor == null)
                 continue;
 
+            if (outputDescriptor.IsDictionaryWithValueOfOutput)
+            {
+                CaptureDictionaryOutput(context, outputDescriptor, outputEntry.Value);
+                continue;
+            }
+
             var output = (Output?)outputDescriptor.ValueGetter(activity);
             context.Set(output, outputEntry.Value, outputDescriptor.Name);
+        }
+    }
+
+    /// <summary>
+    /// Applies the captured entries of a dictionary output to the outputs with the same keys, recording each under its composite name.
+    /// </summary>
+    private static void CaptureDictionaryOutput(ActivityExecutionContext context, OutputDescriptor outputDescriptor, object? capturedValue)
+    {
+        var outputs = InputOutputCollections.ReadDictionary<Output>(outputDescriptor.ValueGetter(context.Activity));
+
+        // A non-serializable output is captured as a placeholder string, so it has no entries to restore.
+        if (outputs == null || outputDescriptor.IsSerializable == false)
+        {
+            return;
+        }
+
+        var capturedEntries = capturedValue.ConvertTo<Dictionary<string, object?>>();
+
+        if (capturedEntries == null)
+        {
+            return;
+        }
+
+        foreach (var (key, value) in capturedEntries)
+        {
+            if (outputs.TryGetValue(key, out var output) && output != null)
+            {
+                context.Set(output, value, DictionaryEntryNames.GetOutputName(outputDescriptor.Name, key));
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 using Elsa.Common.Multitenancy;
+using Elsa.Workflows.Runtime.Stores;
 using JetBrains.Annotations;
 using Microsoft.Extensions.Caching.Memory;
 
@@ -26,11 +27,18 @@ public class CachingHttpWorkflowLookupService(
             var cachingOptions = cache.CachingOptions.Value;
             entry.SetSlidingExpiration(cachingOptions.CacheDuration);
             entry.AddExpirationToken(cache.GetToken(cacheManager.GetTriggerChangeTokenKey(bookmarkHash)));
+            entry.AddExpirationToken(cache.GetToken(CachingTriggerStore.RequiredRemovalCacheInvalidationTokenKey));
 
+            // Taken before the lookup, so that a trigger change during the lookup expires a "not found" result.
+            var triggerChangeToken = cache.GetToken(CachingTriggerStore.CacheInvalidationTokenKey);
             var result = await decoratedService.FindWorkflowAsync(bookmarkHash, cancellationToken);
 
+            // A tenant finds no workflow while it overrides the tenant-agnostic workflow of the route; any trigger change can end that.
             if (result == null)
+            {
+                entry.AddExpirationToken(triggerChangeToken);
                 return null;
+            }
             
             if(result.WorkflowGraph == null)
                 return result;

@@ -22,11 +22,18 @@ public class SetTenantIdFilter : IEntityModelCreatingHandler
     /// </remarks>
     public void Handle(ElsaDbContextBase dbContext, ModelBuilder modelBuilder, IMutableEntityType entityType)
     {
-        if (!typeof(Entity).IsAssignableFrom(entityType.ClrType))
+        // Tenant registry rows are host configuration and must be enumerated as a single registry.
+        if (!typeof(Entity).IsAssignableFrom(entityType.ClrType) || typeof(Tenant).IsAssignableFrom(entityType.ClrType))
             return;
 
+        modelBuilder.Entity(entityType.ClrType).Property(nameof(Entity.TenantId)).IsConcurrencyToken();
         var tenantFilter = CreateTenantFilterExpression(dbContext, entityType.ClrType);
+#if NET10_0_OR_GREATER
+        // EF 11 removed GetQueryFilter(); a null key selects the existing anonymous filter.
+        var existingFilter = entityType.FindDeclaredQueryFilter(null)?.Expression;
+#else
         var existingFilter = entityType.GetQueryFilter();
+#endif
         if (existingFilter is not null)
         {
             var parameter = tenantFilter.Parameters[0];

@@ -51,6 +51,18 @@ secrets out of committed settings. The
 records the bounded source-breakpoint demonstration; it is not a production
 host configuration.
 
+The Community combined image host is
+[`Elsa.ServerAndStudio.Web`](../src/hosts/Elsa.ServerAndStudio.Web). It serves
+the Elsa Server API and Blazor Server Studio in one process. Same-process Studio
+must call the in-container API (`Backend__Url=http://127.0.0.1:8080/elsa/api`),
+not a host-mapped port. Health checks live at `/health/live` and `/health/ready`.
+`GET /` is the Studio dashboard. HTTP endpoint start/resume stays on
+`/workflows/{path}`. When no HTTP trigger or bookmark matches, exact Studio pages
+(`/workflows/definitions`, `/workflows/definitions/{id}/edit`,
+`/workflows/instances`, `/workflows/instances/{id}/view`) fall through to Blazor.
+`docker/ElsaServerAndStudio.Dockerfile` publishes this host after generating
+Studio ClientLib assets.
+
 The published `elsaworkflows/elsa-studio-v3` image is this same UI-only host.
 It has no Elsa API. Set `Backend__Url` to a separate server. See the
 [elsa-studio-v3 upgrade note](docs/migrations/elsa-studio-v3.md).
@@ -86,3 +98,12 @@ integrated preview. The Blazor Studio remains the default.
 ## Planned native compensation
 
 The [Native compensation authoring, inspection and recovery program](../../core/docs/compensation/README.md) is the current program entrypoint for scope, ownership and readiness. The [Studio interaction plan](specs/native-compensation/plan.md) records Studio design details within the reviewed [Elsa 3 adaptation packet](../../core/docs/specs/native-compensation/README.md). Standing owner authorization permits delivery through the remaining technical gates; these plans do not claim implementation or proof.
+
+[Workflow import limits](workflow-import-limits.md) describes the limits applied to ZIP uploads and nested archives.
+
+## Platform submission
+
+Run credentialed Platform submission from a trusted Blazor Server host. The submit client verifies
+`workflows/definitions:deploy` with the current backend before constructing an outbound request.
+Grant that permission separately from workflow editing and publishing. Keep request credential configuration
+and Platform integration credentials out of WebAssembly hosts.

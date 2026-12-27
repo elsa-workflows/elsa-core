@@ -19,6 +19,10 @@ public class WorkflowStateExtractor(ILogger<WorkflowStateExtractor> logger) : IW
             DefinitionVersionId = workflowExecutionContext.Workflow.Identity.Id,
             DefinitionVersion = workflowExecutionContext.Workflow.Identity.Version,
             CorrelationId = workflowExecutionContext.CorrelationId,
+
+            // The default tenant ("") is omitted so its states serialize byte-identically to pre-tenant
+            // states, matching the factory's creation-time stamping; concrete tenants are preserved.
+            TenantId = string.IsNullOrEmpty(workflowExecutionContext.TenantId) ? null : workflowExecutionContext.TenantId,
             Name = workflowExecutionContext.Name,
             ParentWorkflowInstanceId = workflowExecutionContext.ParentWorkflowInstanceId,
             Status = workflowExecutionContext.Status,
@@ -48,6 +52,8 @@ public class WorkflowStateExtractor(ILogger<WorkflowStateExtractor> logger) : IW
     {
         workflowExecutionContext.Id = state.Id;
         workflowExecutionContext.CorrelationId = state.CorrelationId;
+        if (state.TenantId != null)
+            workflowExecutionContext.TenantId = state.TenantId;
         workflowExecutionContext.Name = state.Name;
         workflowExecutionContext.ParentWorkflowInstanceId = state.ParentWorkflowInstanceId;
         workflowExecutionContext.SubStatus = state.SubStatus;
@@ -157,6 +163,9 @@ public class WorkflowStateExtractor(ILogger<WorkflowStateExtractor> logger) : IW
             var activityExecutionContext = await workflowExecutionContext.CreateActivityExecutionContextAsync(activity);
             activityExecutionContext.Id = activityExecutionContextState.Id;
             activityExecutionContext.CallStackDepth = activityExecutionContextState.CallStackDepth;
+            activityExecutionContext.SchedulingActivityExecutionId = activityExecutionContextState.SchedulingActivityExecutionId;
+            activityExecutionContext.SchedulingActivityId = activityExecutionContextState.SchedulingActivityId;
+            activityExecutionContext.SchedulingWorkflowInstanceId = activityExecutionContextState.SchedulingWorkflowInstanceId;
             activityExecutionContext.Properties.Merge(properties);
             activityExecutionContext.Metadata.Merge(metadata);
             
@@ -305,6 +314,9 @@ public class WorkflowStateExtractor(ILogger<WorkflowStateExtractor> logger) : IW
             {
                 Id = activityExecutionContext.Id,
                 CallStackDepth = activityExecutionContext.CallStackDepth,
+                SchedulingActivityExecutionId = activityExecutionContext.SchedulingActivityExecutionId,
+                SchedulingActivityId = activityExecutionContext.SchedulingActivityId,
+                SchedulingWorkflowInstanceId = activityExecutionContext.SchedulingWorkflowInstanceId,
                 ParentContextId = activityExecutionContext.ParentActivityExecutionContext?.Id,
                 ScheduledActivityNodeId = activityExecutionContext.NodeId,
                 OwnerActivityNodeId = activityExecutionContext.ParentActivityExecutionContext?.NodeId,

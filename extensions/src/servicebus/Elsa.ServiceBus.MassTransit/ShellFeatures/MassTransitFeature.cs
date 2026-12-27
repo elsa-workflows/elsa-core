@@ -9,7 +9,9 @@ using Elsa.ServiceBus.MassTransit.Formatters;
 using Elsa.ServiceBus.MassTransit.Options;
 using Elsa.ServiceBus.MassTransit.Services;
 using Elsa.ServiceBus.MassTransit.ShellFeatures.Handlers;
+using Elsa.ServiceBus.MassTransit.ShellFeatures.IngressSources;
 using Elsa.Workflows.Attributes;
+using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Management.Options;
 using JetBrains.Annotations;
 using MassTransit;
@@ -71,8 +73,16 @@ public class MassTransitFeature(ShellFeatureContext context) : IShellFeature, IP
         // Register shell lifecycle handler to start/stop the bus when shell activates/deactivates.
         // This is necessary because MassTransit's hosted service is registered in the shell's
         // service collection, but only hosted services in the root container are started by the host.
+        // The bus stops as a terminator, after drain (and any late publish) has finished.
         services.AddTransient<IShellInitializer, MassTransitShellLifecycleHandler>();
-        services.AddTransient<IDrainHandler, MassTransitShellLifecycleHandler>();
+        services.AddTransient<IShellTerminator, MassTransitShellLifecycleHandler>();
+
+        // Pause receive endpoints at drain start so no new messages are consumed, while the bus
+        // stays up for publishes until the terminator stops it. Same instance is registered as
+        // IReceiveEndpointObserver; MassTransit 8.5.7 connects those at bus create via GetServices.
+        services.AddSingleton<MassTransitReceiveEndpointIngressSource>();
+        services.AddSingleton<IIngressSource>(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
+        services.AddSingleton<IReceiveEndpointObserver>(sp => sp.GetRequiredService<MassTransitReceiveEndpointIngressSource>());
     }
 
     /// <inheritdoc />

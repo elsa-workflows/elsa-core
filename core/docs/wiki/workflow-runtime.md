@@ -78,7 +78,7 @@ Key files:
 | `CorrelationStrategy` | At most one Running instance per `(TenantId, CorrelationId)` across definitions. | Fails explicitly; a non-blank value is required |
 | `SingletonStrategy` | At most one Running instance per `(TenantId, DefinitionId)`. | N/A |
 
-`StartWorkflow` and `DispatchWorkflowDefinition` both evaluate the strategy at the shared create boundary. Built-in lock names are deterministic hashes of canonical, tenant-scoped strategy components; raw tenant and correlation values are not logged or embedded in lock names. Create-only requests persist under the lease. Create-and-run keeps the candidate in memory until the runner's first durable commit and holds the lease through that point, so a pre-commit failure or cancellation does not leave a phantom Running/Pending instance. A refused create returns `CannotStart` without an instance ID and does not attach to or resume the existing instance. Later events for the same conversation should resume through stimulus / bookmarks, not by dispatching the definition again. A configured but unregistered strategy fails closed with a registration/configuration error.
+`StartWorkflow` and `DispatchWorkflowDefinition` both evaluate the strategy at the shared create boundary. Built-in lock names are deterministic hashes of canonical, tenant-scoped strategy components; raw tenant and correlation values are not logged or embedded in lock names. Create-only requests persist under the lease. Create-and-run holds the lease while the run executes, and the runner inserts the new instance in its initial `Running`/`Pending` state, with `IsExecuting = true`, before the first activity runs (see [WorkflowStartPersistence](../../src/modules/Elsa.Workflows.Runtime/Services/WorkflowStartPersistence.cs)). If the process stops before the run's first commit, that row is left behind, and [RestartInterruptedWorkflowsTask](../../src/modules/Elsa.Workflows.Runtime/Tasks/RestartInterruptedWorkflowsTask.cs) picks it up once its `UpdatedAt` is stale. A refused create returns `CannotStart` without an instance ID and does not attach to or resume the existing instance. Later events for the same conversation should resume through stimulus / bookmarks, not by dispatching the definition again. A configured but unregistered strategy fails closed with a registration/configuration error.
 
 Custom `IWorkflowActivationStrategy` implementations are still evaluated without requiring an interface change, but their exclusivity scope is unknown and the runtime does not claim distributed atomicity for them. Synchronously awaited nested dispatch using the same built-in activation scope can wait on its parent-held lease; use a distinct correlation scope for that nested activation.
 
@@ -169,6 +169,10 @@ Bookmark queue processing is handled by:
 - [BookmarkQueueWorker](../../src/modules/Elsa.Workflows.Runtime/Services/BookmarkQueueWorker.cs)
 - [BookmarkQueueSignaler](../../src/modules/Elsa.Workflows.Runtime/Services/BookmarkQueueSignaler.cs)
 
+The worker runs the processor at most once per `BookmarkQueueWorkerOptions.ProcessThrottle` (default 500 ms). Signals that arrive in between are combined into the next run. A lower value resumes queued stimuli sooner, at the cost of more processor runs, each of which reads a page of the queue; zero runs the processor on every signal. Set it with `elsa.UseWorkflowRuntime(runtime => runtime.BookmarkQueueWorkerOptions = options => options.ProcessThrottle = TimeSpan.FromMilliseconds(50))` or `services.Configure<BookmarkQueueWorkerOptions>(...)`; `DistributedBookmarkQueueWorker` reads the same option.
+
+Queue pages use the requested order with ascending item ID to break ties. Enqueuing a stimulus, saving a bookmark explicitly, or committing workflow state with newly added bookmarks signals the queue. Custom commit handlers can publish `WorkflowBookmarksPersisted` after saving the state and new bookmarks, or signal the queue at that point.
+
 Expired bookmark queue items are moved to the dead-letter store before they are removed from the active queue. Processing failures increment `DeliveryAttempts`; when `BookmarkQueuePurgeOptions.MaxDeliveryAttempts` is reached, the queue item is dead-lettered with the last exception type and message. `BookmarkQueuePurgeOptions.Ttl` controls active queue expiry, and `BookmarkQueuePurgeOptions.DeadLetterTtl` controls how long dead-letter records are retained before the purger deletes them.
 
 The recurring bookmark queue trigger and purge run once per cycle across all tenants. The trigger only wakes the workers of tenants that have queue items, and the purge handles each tenant's items under that tenant. A tenant with its own database (a connection string in its configuration) is purged and checked separately in its own scope (see [Bookmark queue recurring tasks](../migrations/bookmark-queue-recurring-tasks.md)).
@@ -192,6 +196,47 @@ Workflow and activity execution logs flow through sinks and stores:
 - [DefaultActivityExecutionMapper](../../src/modules/Elsa.Workflows.Runtime/Services/DefaultActivityExecutionMapper.cs)
 
 API endpoints under `WorkflowInstances/Journal`, `ActivityExecutions`, and `ActivityExecutionSummaries` expose this data.
+
+### Disabling Execution Log Recording
+
+Both log streams can be turned off to keep memory flat for long-running workflows on in-memory stores. Recording is enabled by default, and code configuration always wins over `appsettings.json`.
+
+```csharp
+// Disable both streams.
+workflowRuntimeFeature.DisableExecutionLogs();
+
+// Or disable each stream independently.
+workflowRuntimeFeature.DisableActivityExecutionRecording();
+workflowRuntimeFeature.DisableWorkflowExecutionLogRecording();
+```
+
+Or through configuration (`Elsa:WorkflowRuntime:ExecutionLogRecording`):
+
+```json
+{
+  "Elsa": {
+    "WorkflowRuntime": {
+      "ExecutionLogRecording": {
+        "IsActivityExecutionRecordingEnabled": false,
+        "IsWorkflowExecutionLogRecordingEnabled": false
+      }
+    }
+  }
+}
+```
+
+When a value is set in code (the `Disable*` methods or the `ExecutionLogRecordingOptions` delegate), it overrides the configuration-file setting.
+
+**What stops working when recording is disabled.** Everything that reads the records back silently returns nothing or less:
+
+- The journal endpoints and the Studio journal (workflow log recording).
+- The `ActivityExecutions` endpoints, the call stack endpoint, and `ActivityExecutionStatsService` — the blocked/faulted/count indicators in the Studio designer (activity recording).
+- `ActivityExecutionContextRetryAttemptReader` in Elsa.Resilience, which reads retry attempts from the stored record's `Properties` (activity recording).
+- `WorkflowInstanceFinder` in Alterations, when activity filters are used (activity recording).
+- Workflow instance export, and the retention collectors, which have nothing to clean up.
+- The `ActivityExecutionLogUpdated` and `WorkflowExecutionLogUpdated` notifications are not sent, so the log-derived live updates stop. The broadcaster is not silent: successful commits still publish `WorkflowInstanceSaved`, which `BroadcastWorkflowProgress` forwards as workflow-instance updates, so the Studio keeps receiving those.
+
+**Exception:** `WorkflowInterrupted` entries written by the drain orchestrator during a shutdown drain bypass the workflow log toggle and are still stored; they are persisted directly by `DrainOrchestrator` as a shutdown audit trail.
 
 ## Cancellation And The Cancelling Sub-Status
 
@@ -239,11 +284,13 @@ Recent graceful shutdown work added node-local quiescence and drain concepts. So
 - [InterruptedRecoveryScanner](../../src/modules/Elsa.Workflows.Runtime/Services/InterruptedRecoveryScanner.cs)
 - [RecoverInterruptedWorkflowsStartupTask](../../src/modules/Elsa.Workflows.Runtime/StartupTasks/RecoverInterruptedWorkflowsStartupTask.cs)
 
-The interrupted-workflow scan runs once per host or shell activation, after all tenants are activated, and requeues each instance under its own tenant (instances with a null, empty or `*` tenant id run under the default tenant). Tenants activated later through `RefreshAsync` (tenant added or re-enabled) get no recovery scan; their `Interrupted` instances are recovered on the next host or shell activation. Tenants can activate in parallel (opt-in); see [Runtime Knobs](build-run-operate.md#runtime-knobs).
+The interrupted-workflow scan runs once per host or shell activation, after all tenants are activated, and requeues each instance under its own tenant (instances with a null, empty or `*` tenant id run under the default tenant). Like the recurring task below, it sets each instance's `UpdatedAt` right before the restart, so a recurring cycle on this or another node skips it while the restart is in flight. Tenants activated later through `RefreshAsync` (tenant added or re-enabled) get no startup scan; the recurring `RestartInterruptedWorkflowsTask` below recovers their `Interrupted` instances once they are older than the inactivity threshold. Tenants can activate in parallel (opt-in); see [Runtime Knobs](build-run-operate.md#runtime-knobs).
 
-The recurring `RestartInterruptedWorkflowsTask` restarts running instances still marked as executing and not updated within the inactivity threshold, once per cycle across all tenants. Both run one node at a time. Instances whose tenant is not active on this host are skipped with a warning. A tenant with any connection string in its configuration is also scanned separately in its own scope, at startup and each cycle.
+The recurring `RestartInterruptedWorkflowsTask` restarts running instances still marked as executing and not updated within the inactivity threshold, once per cycle across all tenants. It also restarts `Interrupted` instances not updated within the inactivity threshold, so instances that a drain on another node interrupted after this node started (slot swap, rolling deploy) are recovered without another activation. It sets their `UpdatedAt` right before the restart, so the next cycle skips them while the restart is in flight (see [Interrupted workflows are recovered each cycle](../migrations/interrupted-recovery-each-cycle.md)). Both run one node at a time. Instances whose tenant is not active on this host are skipped with a warning. A tenant with any connection string in its configuration is also scanned separately in its own scope, at startup and each cycle.
 
 When a drain force-cancels a cycle, it reads and marks the instance under the tenant that was current when the cycle began, in a scope for that tenant, so a tenant with its own database is read from that database.
+
+With `GracefulShutdownOptions.InterruptOnHostStop` (off by default), a host-stop drain interrupts the cycles still running at its deadline instead of cancelling them. Their later commits are dropped by the runtime's default `ICommitStateHandler` (a custom handler that does not wrap `ExecutionCycleAwareCommitStateHandler` keeps committing), and the drain persists each instance where the next start continues it: a checkpoint is marked `Interrupted`, an uncommitted resume is queued again, and an uncommitted fresh run is persisted as not started, unless a trigger started it, in which case it is left to its trigger. See the [migration note](../migrations/interrupt-on-host-stop.md).
 
 The design intent is captured in [specs/002-graceful-shutdown/plan.md](../specs/002-graceful-shutdown/plan.md).
 

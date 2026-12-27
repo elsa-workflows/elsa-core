@@ -3,10 +3,13 @@ using Elsa.Common;
 using Elsa.Common.Codecs;
 using Elsa.Common.Entities;
 using Elsa.Common.Models;
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
+using Elsa.Persistence.EFCore.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Management.Options;
@@ -157,40 +160,12 @@ public class EFCoreWorkflowInstanceStore : IWorkflowInstanceStore
 
     public async Task UpdateUpdatedTimestampAsync(string workflowInstanceId, DateTimeOffset value, CancellationToken cancellationToken = default)
     {
-        var entity = new WorkflowInstance
-        {
-            Id = workflowInstanceId,
-            UpdatedAt = value
-        };
-
         await using var dbContext = await _store.CreateDbContextAsync(cancellationToken);
-        dbContext.Attach(entity);
-        dbContext.Entry(entity).Property(x => x.UpdatedAt).IsModified = true;
-
-        try
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateConcurrencyException e)
-        {
-            foreach (var entry in e.Entries)
-            {
-                var proposedValues = entry.CurrentValues;
-                var databaseValues = await entry.GetDatabaseValuesAsync(cancellationToken);
-                
-                if(databaseValues == null)
-                    continue;
-                
-                var updatedAtProperty = entry.Metadata.GetProperty(nameof(WorkflowInstance.UpdatedAt));
-                var proposedValue = (DateTimeOffset)proposedValues[updatedAtProperty]!;
-                var databaseValue = (DateTimeOffset)databaseValues[updatedAtProperty]!;
-
-                if (proposedValue > databaseValue)
-                    proposedValues[updatedAtProperty] = proposedValue;
-
-                entry.OriginalValues.SetValues(databaseValues);
-            }
-        }
+        // Updates only UpdatedAt, so the row keeps its tenant. WhereTenantCanWrite limits the update to rows the ambient
+        // tenant may write: its own rows, and "*" rows only with shared-write authority. Another row is left as it is.
+        await dbContext.WorkflowInstances.WhereTenantCanWrite(dbContext)
+            .Where(x => x.Id == workflowInstanceId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UpdatedAt, value), cancellationToken);
     }
 
     /// <inheritdoc />
@@ -204,7 +179,7 @@ public class EFCoreWorkflowInstanceStore : IWorkflowInstanceStore
         // SetTenantIdFilter's global query filter applies to ExecuteUpdateAsync unless
         // IgnoreQueryFilters is used. This store does not ignore it, so a tenant-B
         // caller cannot mark a tenant-A row.
-        var updated = await dbContext.WorkflowInstances
+        var updated = await dbContext.WorkflowInstances.WhereTenantCanWrite(dbContext)
             .Where(x => x.Id == workflowInstanceId && x.Status != WorkflowStatus.Finished)
             .ExecuteUpdateAsync(
                 setters => setters
@@ -230,7 +205,7 @@ public class EFCoreWorkflowInstanceStore : IWorkflowInstanceStore
 
         await using var dbContext = await _store.CreateDbContextAsync(cancellationToken);
         // The tenant query filter applies to ExecuteUpdateAsync. Do not ignore it.
-        var query = dbContext.WorkflowInstances.Where(x =>
+        var query = dbContext.WorkflowInstances.WhereTenantCanWrite(dbContext).Where(x =>
             x.Id == workflowInstanceId
             && x.Status == WorkflowStatus.Running
             && x.SubStatus == expected);
@@ -254,13 +229,20 @@ public class EFCoreWorkflowInstanceStore : IWorkflowInstanceStore
     [RequiresUnreferencedCode("Calls Elsa.Workflows.Contracts.IWorkflowStateSerializer.SerializeAsync(WorkflowState, CancellationToken)")]
     public async ValueTask SaveAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
-        await _store.SaveAsync(instance, OnSaveAsync, cancellationToken);
+        await _store.SaveByIdAsync(instance, OnSaveAsync, cancellationToken);
     }
 
     /// <inheritdoc />
     public async ValueTask AddAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
-        await _store.AddAsync(instance, OnSaveAsync, cancellationToken);
+        try
+        {
+            await _store.AddAsync(instance, OnSaveAsync, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (DbExceptionClassifier.IsDuplicateKey(ex))
+        {
+            throw new WorkflowInstanceAlreadyExistsException(instance.Id, ex);
+        }
     }
 
     /// <inheritdoc />
@@ -272,7 +254,7 @@ public class EFCoreWorkflowInstanceStore : IWorkflowInstanceStore
     /// <inheritdoc />
     public async ValueTask SaveManyAsync(IEnumerable<WorkflowInstance> instances, CancellationToken cancellationToken = default)
     {
-        await _store.SaveManyAsync(instances, OnSaveAsync, cancellationToken);
+        await _store.SaveManyByIdAsync(instances, OnSaveAsync, cancellationToken);
     }
 
     [RequiresUnreferencedCode("Calls Elsa.Workflows.Contracts.IWorkflowStateSerializer.SerializeAsync(WorkflowState, CancellationToken)")]
@@ -310,6 +292,11 @@ public class EFCoreWorkflowInstanceStore : IWorkflowInstanceStore
         {
             _logger.LogWarning(exp, "Exception while deserializing workflow instance state: {InstanceId}. Reverting to default state", entity.Id);
         }
+
+        // Only a concrete row tenant is injected; the default tenant ("") adds nothing and would
+        // change the serialized state, breaking admission fingerprints recorded at creation.
+        if (data != null && !string.IsNullOrEmpty(entity.TenantId))
+            data.TenantId ??= entity.TenantId;
         entity.WorkflowState = data;
     }
 

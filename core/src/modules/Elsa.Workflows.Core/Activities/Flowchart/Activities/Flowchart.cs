@@ -22,6 +22,12 @@ public partial class Flowchart : Container
     public const string ExecutionModePropertyKey = "Flowchart:ExecutionMode";
 
     /// <summary>
+    /// The property key under which a flowchart records, on its own <see cref="ActivityExecutionContext"/>, the ID of the activity it started from.
+    /// A resume by bookmark carries no trigger activity ID, so the flowchart rebuilds its graph from this recorded entry point.
+    /// </summary>
+    public const string StartActivityIdPropertyKey = "Flowchart:StartActivityId";
+
+    /// <summary>
     /// Set this to <c>false</c> from your program file in case you wish to use the old counter based model.
     /// This static field is used as a final fallback when no execution mode is specified via options or workflow execution context properties.
     /// Note: Prefer using <see cref="FlowchartOptions"/> configured via DI for application-wide settings.
@@ -59,6 +65,8 @@ public partial class Flowchart : Container
             return;
         }
 
+        // Record the entry point, so that a later resume by bookmark rebuilds the graph from the same activity.
+        context.SetProperty(StartActivityIdPropertyKey, startActivity.Id);
         await context.ScheduleActivityAsync(startActivity, OnChildCompletedAsync);
     }
 

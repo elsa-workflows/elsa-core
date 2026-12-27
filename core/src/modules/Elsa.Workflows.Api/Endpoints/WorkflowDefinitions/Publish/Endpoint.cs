@@ -5,9 +5,13 @@ using Elsa.Workflows.Api.Constants;
 using Elsa.Workflows.Api.Requirements;
 using Elsa.Workflows.Api.Security;
 using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Models;
+using Elsa.Workflows.Runtime;
 using JetBrains.Annotations;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 
 namespace Elsa.Workflows.Api.Endpoints.WorkflowDefinitions.Publish;
 
@@ -18,7 +22,8 @@ internal class Publish(
     IWorkflowDefinitionLinker linker,
     IAuthorizationService authorizationService,
     IWorkflowDefinitionService workflowDefinitionService,
-    WorkflowDefinitionScriptAuthorizationService scriptAuthorizationService)
+    WorkflowDefinitionScriptAuthorizationService scriptAuthorizationService,
+    ITriggerIndexer triggerIndexer)
     : ElsaEndpoint<Request, Response>
 {
     public override void Configure()
@@ -29,13 +34,16 @@ internal class Publish(
 
     public override async Task HandleAsync(Request request, CancellationToken cancellationToken)
     {
+        await using var mutationLock = await WorkflowDefinitionMutationLock.AcquireAsync(HttpContext.RequestServices, cancellationToken);
+
         var filter = new WorkflowDefinitionFilter
         {
             DefinitionId = request.DefinitionId,
-            VersionOptions = VersionOptions.Latest
+            VersionOptions = VersionOptions.LatestOrPublished
         };
 
-        var definition = await store.FindAsync(filter, cancellationToken);
+        var targets = (await store.FindManyAsync(filter, cancellationToken)).Select(version => version.ShallowClone()).SelectPublishTargets();
+        var definition = targets.FirstOrDefault(version => version.IsLatest)?.ShallowClone();
 
         if (definition == null)
         {
@@ -51,6 +59,15 @@ internal class Publish(
             return;
         }
 
+        if (!definition.IsPublished)
+        {
+            if (!await authorizationService.CanMutateAsync(User, targets))
+            {
+                await Send.ForbiddenAsync(cancellationToken);
+                return;
+            }
+        }
+
         var workflowGraph = await workflowDefinitionService.MaterializeWorkflowAsync(definition, cancellationToken);
         var scriptAuthorizationResult = await scriptAuthorizationService.AuthorizeAsync(workflowGraph.Workflow, cancellationToken);
         if (!scriptAuthorizationResult.Succeeded)
@@ -60,7 +77,17 @@ internal class Publish(
         }
 
         var isPublished = definition.IsPublished;
-        var result = !isPublished ? await workflowDefinitionPublisher.PublishAsync(definition, cancellationToken) : null;
+        PublishWorkflowDefinitionResult? result;
+        try
+        {
+            result = !isPublished ? await workflowDefinitionPublisher.PublishAsync(definition, targets, cancellationToken) : null;
+        }
+        catch (WorkflowDefinitionEditConflictException)
+        {
+            AddError("The workflow definition changed or is protected.");
+            await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
+            return;
+        }
 
         if (result is { Succeeded: false })
         {
@@ -71,9 +98,20 @@ internal class Publish(
             return;
         }
 
-        var validationErrors = result?.ValidationErrors.Select(e => e.Message).ToList() ?? [];
+        var validationErrors = result?.ValidationErrors.Where(error => !error.IsWarning).Select(error => error.Message).ToList() ?? [];
+
+        // A retry of an already-published tenant-agnostic definition repairs its trigger rows, so a tenant whose fan-out failed during the
+        // original publish is repaired without retracting and publishing again. The repair is idempotent: missing rows and copies are added,
+        // existing ones keep their jobs (so a timer does not move or run again), and a tenant that still fails fails the request again.
+        // For any other definition, the repair does nothing.
+        if (isPublished)
+            await triggerIndexer.RepairScheduledTriggersAsync(workflowGraph.Workflow, cancellationToken);
+
         var mappedDefinition = await linker.MapAsync(definition, cancellationToken);
-        var response = new Response(mappedDefinition, isPublished, result?.AffectedWorkflows.WorkflowDefinitions.Count ?? 0, validationErrors);
+        var response = new Response(mappedDefinition, isPublished, result?.AffectedWorkflows.WorkflowDefinitions.Count ?? 0, validationErrors)
+        {
+            ValidationWarnings = result?.ValidationErrors.Where(error => error.IsWarning).Select(error => error.Message).ToList() ?? []
+        };
         await Send.OkAsync(response, cancellationToken);
     }
 }

@@ -82,6 +82,34 @@ public sealed class MongoTriggerBookmarkQueueTenantAgnosticTests : IAsyncLifetim
         Assert.Equal(2, agnostic.TotalCount);
     }
 
+    [Theory]
+    [InlineData("tenant-a")]
+    [InlineData(Tenant.AgnosticTenantId)]
+    public async Task TriggerStore_DeleteMany_DeletesSharedRowOnlyInsideSharedWriteScope(string tenantId)
+    {
+        // Arrange
+        var shared = Trigger("trigger-shared");
+        shared.TenantId = Tenant.AgnosticTenantId;
+        await _triggerStore.SaveAsync(shared);
+        var filter = new TriggerFilter { Ids = ["trigger-shared"] };
+
+        // Act
+        long withoutScope;
+        long withScope;
+        using (var tenant = _tenantAccessor.PushContext(new Tenant { Id = tenantId }))
+        {
+            withoutScope = await _triggerStore.DeleteManyAsync(filter);
+
+            using (SharedTenantWriteScope.Enter<StoredTrigger>())
+                withScope = await _triggerStore.DeleteManyAsync(filter);
+        }
+
+        // Assert
+        Assert.Equal(0, withoutScope);
+        Assert.Equal(1, withScope);
+        Assert.Empty(await _triggerStore.FindManyAsync(new TriggerFilter { TenantAgnostic = true }));
+    }
+
     [Fact]
     public async Task BookmarkQueueStore_FindManyAndPage_TenantAgnostic_ReturnsBothTenants()
     {
@@ -115,6 +143,28 @@ public sealed class MongoTriggerBookmarkQueueTenantAgnosticTests : IAsyncLifetim
         Assert.Equal(1, scopedPage.TotalCount);
         Assert.Equal(["queue-a", "queue-b"], agnosticPage.Items.Select(x => x.Id));
         Assert.Equal(2, agnosticPage.TotalCount);
+    }
+
+    [Fact]
+    public async Task BookmarkQueueStore_OrdersEqualTimestampsByIdAcrossPages()
+    {
+        using var tenant = _tenantAccessor.PushContext(new Tenant { Id = "tenant-a" });
+        foreach (var id in new[] { "queue-c", "queue-b", "queue-a" })
+        {
+            var item = QueueItem(id);
+            item.CreatedAt = DateTimeOffset.UnixEpoch;
+            await _bookmarkQueueStore.SaveAsync(item);
+        }
+
+        var filter = new BookmarkQueueFilter();
+        var order = new BookmarkQueueItemOrder<DateTimeOffset>(x => x.CreatedAt, OrderDirection.Descending);
+        var firstPage = PageArgs.FromRange(0, 1);
+        var secondPage = PageArgs.FromRange(1, 1);
+
+        Assert.Equal("queue-a", Assert.Single(await _bookmarkQueueStore.FindManyAsync(filter, order, firstPage)).Id);
+        Assert.Equal("queue-b", Assert.Single(await _bookmarkQueueStore.FindManyAsync(filter, order, secondPage)).Id);
+        Assert.Equal("queue-b", Assert.Single((await _bookmarkQueueStore.PageAsync(secondPage, filter, order)).Items).Id);
+        Assert.Equal("queue-a", Assert.Single((await _bookmarkQueueStore.PageAsync(firstPage, order)).Items).Id);
     }
 
     [Fact]

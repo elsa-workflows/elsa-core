@@ -19,6 +19,7 @@ using Elsa.Http.TriggerPayloadValidators;
 using Elsa.Http.UIHints;
 using Elsa.Resilience.Extensions;
 using Elsa.Resilience.ShellFeatures;
+using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Extensions;
 using Elsa.Workflows.Options;
 using Elsa.Workflows;
@@ -50,6 +51,15 @@ public class HttpFeature : IMiddlewareShellFeature
     /// The <see cref="HttpActivityOptions"/> to configure.
     /// </summary>
     public HttpActivityOptions HttpActivityOptions { get; set; } = new();
+
+    /// <summary>
+    /// The order of the HTTP workflows middleware in the shell pipeline.
+    /// </summary>
+    // Must stay above any shell authentication step (the modular server's runs at -1000) so HTTP endpoints see the user.
+    public const int MiddlewareOrder = 0;
+
+    /// <inheritdoc />
+    public int Order => MiddlewareOrder;
 
     /// <summary>
     /// A delegate to configure <see cref="HttpFileCacheOptions"/>.
@@ -134,15 +144,18 @@ public class HttpFeature : IMiddlewareShellFeature
         services.Configure<HttpActivityOptions>(options =>
         {
             options.BasePath = HttpActivityOptions.BasePath;
+            options.RemoteDownloadHosts = HttpActivityOptions.RemoteDownloadHosts;
             options.BaseUrl = HttpActivityOptions.BaseUrl;
             options.AvailableContentTypes = HttpActivityOptions.AvailableContentTypes;
             options.WriteHttpResponseSynchronously = HttpActivityOptions.WriteHttpResponseSynchronously;
+            options.MaxResponseBodySize = HttpActivityOptions.MaxResponseBodySize;
         });
 
         services.Configure(configureFileCacheOptions);
 
         var httpClientBuilder = services.AddHttpClient<SendHttpRequestBase>(HttpClient);
         HttpClientBuilder(httpClientBuilder);
+        httpClientBuilder.WithResponseBodyLimit();
 
         services
             .AddScoped<IRouteMatcher, RouteMatcher>()
@@ -155,6 +168,7 @@ public class HttpFeature : IMiddlewareShellFeature
 
             // Handlers.
             .AddNotificationHandler<UpdateRouteTable>()
+            .AddSingleton<IWorkflowDiagnosticProvider, HttpEndpointPolicyDiagnostics>()
 
             // Content parsers.
             .AddSingleton<IHttpContentParser, JsonHttpContentParser>()
@@ -215,7 +229,9 @@ public class HttpFeature : IMiddlewareShellFeature
             .AddAuthorization();
 
         // HTTP clients.
-        services.AddHttpClient<IFileDownloader, HttpClientFileDownloader>();
+        services.AddHttpClient<IFileDownloader, HttpClientFileDownloader>()
+            .ConfigurePrimaryHttpMessageHandler(HttpClientFileDownloader.CreateHandler)
+            .WithResponseBodyLimit();
 
         // Add selectors.
         foreach (var httpCorrelationIdSelectorType in HttpCorrelationIdSelectorTypes)

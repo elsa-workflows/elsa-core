@@ -10,6 +10,8 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import http.client
+import math
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -17,11 +19,25 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+
+from source_frameworks import GUARD_ASSET, expected_package_frameworks, manifest_frameworks, required_guard_assets, source_frameworks
+
+_SCRIPTS = Path(__file__).resolve().parents[1]
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+from release_trains import inventory_baseline_name
+
+_CI = _SCRIPTS / "ci"
+if str(_CI) not in sys.path:
+    sys.path.insert(0, str(_CI))
+from select_pr_suites import matches_path, pattern_regex
 
 CORE_URL = "https://github.com/elsa-workflows/elsa-core"
 RAW_URL = "https://raw.githubusercontent.com/elsa-workflows/elsa-core/"
@@ -101,12 +117,27 @@ def solution_projects(root: Path) -> list[Path]:
     return projects
 
 
+# Consolidated release lines also accepted by ValidateConsolidatedReleaseCandidate: stable 3.10.x and 3.11.x, and
+# stable or preview 3.12.x.
+CANDIDATE_VERSION = re.compile(r"(?:3\.(?:10|11)\.(?:0|[1-9][0-9]*)|3\.12\.(?:0|[1-9][0-9]*)(?:-preview\.[1-9][0-9]*)?)\Z")
+
+
+def assembly_identity(version: str) -> str:
+    """Four-part assembly version for a candidate (3.11.0 -> 3.11.0.0, 3.12.0-preview.1 -> 3.12.0.0)."""
+    require(bool(CANDIDATE_VERSION.fullmatch(version)) or bool(PROOF_VERSION.fullmatch(version)), "Unsupported release identity")
+    return f"{version.split('-', 1)[0]}.0"
+
+
 def validate_mode(version: str, mode: str) -> None:
     require(mode in ("proof", "candidate"), "Unknown consolidated package mode")
     if mode == "proof":
         require(bool(PROOF_VERSION.fullmatch(version)), "Version must be 3.10.0-proof.<positive run>.<positive attempt>")
     else:
-        require(version == "3.10.0", "Candidate requires exactly stable 3.10.0")
+        require(bool(CANDIDATE_VERSION.fullmatch(version)), "Candidate requires a stable 3.10.x or 3.11.x version, or a stable or preview 3.12.x version")
+
+
+def candidate_inventory_baseline(root: Path, version: str) -> Path:
+    return root / "scripts/integration-program" / inventory_baseline_name(version)
 
 
 def mode_properties(mode: str, enabled: bool = True) -> list[str]:
@@ -151,6 +182,7 @@ def package_row(project: str, properties: dict) -> dict:
 def inventory(root: Path, version: str, commit: str, *, workers: int = 4, mode: str = "proof") -> dict:
     validate_mode(version, mode)
     projects = solution_projects(root)
+    product_frameworks = source_frameworks(root)
 
     def inspect(project: Path) -> tuple[dict | None, dict | None, dict]:
         path = project.relative_to(root).as_posix()
@@ -172,6 +204,10 @@ def inventory(root: Path, version: str, commit: str, *, workers: int = 4, mode: 
                 f"Noncanonical package metadata: {path}")
         row = package_row(path, proof)
         require(all(row["frameworks"]), f"No evaluated frameworks: {path}")
+        try:
+            expected_package_frameworks(row["id"], row["frameworks"], product_frameworks)
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
         row["framework_properties"] = {}
         for framework in row["frameworks"]:
             inner = evaluate(root, project, version, True, framework, mode=mode)
@@ -378,17 +414,27 @@ CLIENTLIB_ASSETS = {
 }
 
 
+def clientlib_assets(root: Path) -> dict:
+    """The browser assets of the ClientLib projects the source tree has (a patch line may carry fewer than main)."""
+    return {identifier: (project, files) for identifier, (project, files) in CLIENTLIB_ASSETS.items()
+            if (root / project).is_dir()}
+
+
 def build_clientlibs(root: Path, output: Path) -> dict:
     script = root / "scripts/integration-program/build_studio_clientlibs.sh"
     inputs = {script.relative_to(root).as_posix(), "Directory.Packages.props", 'studio/src/Directory.Packages.props'}
-    for project, _ in CLIENTLIB_ASSETS.values():
+    libs = clientlib_assets(root)
+    for project, _ in libs.values():
         tracked = run(["git", "ls-files", "--", f"{project}/ClientLib"], root).splitlines()
         inputs.update(tracked)
-    inputs.update(run(["git", "ls-files", "--", "scripts/integration-program/consolidated-build/studio-clientlib-lockfiles"], root).splitlines())
+    inputs.update(run(["git", "ls-files", "--",
+                       ":(glob)studio/src/**/ClientLib/package.json",
+                       "scripts/integration-program/consolidated-build/studio-clientlib-lockfiles",
+                       "studio/react/vendor/picomatch-build"], root).splitlines())
     input_hashes = {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in sorted(inputs)}
     run(["bash", str(script), str(root)], root, timeout=1200, log=output / "studio-clientlibs.log")
     assets = []
-    for identifier, (project, files) in CLIENTLIB_ASSETS.items():
+    for identifier, (project, files) in libs.items():
         for name in files:
             path = root / project / "wwwroot" / name
             require(path.is_file() and not path.is_symlink() and path.stat().st_size > 0, f"Missing built browser asset: {path}")
@@ -530,9 +576,11 @@ def verify_metadata(data: ET.Element, row: dict, manifest: dict, *, symbols: boo
     return groups
 
 
-def verify_artifacts(artifacts: Path, manifest: dict, *, require_sdk_metadata: bool = False) -> dict:
+def verify_artifacts(artifacts: Path, manifest: dict, *, source_root: Path | None = None,
+                     pinned_frameworks: tuple[str, ...] | None = None, require_sdk_metadata: bool = False) -> dict:
     """Fresh runs require SDK asset/reference evidence; immutable legacy replay cannot invent it."""
     require(artifacts.is_dir() and not artifacts.is_symlink(), "Artifact directory is missing or symlinked")
+    product_frameworks = manifest_frameworks(manifest, source_root, pinned_frameworks)
     expected = {row[key] for row in manifest["packages"] for key in ("nupkg", "snupkg") if row[key]}
     actual = {path.name for path in artifacts.iterdir()}
     require(actual == expected, f"Artifact inventory mismatch; missing={sorted(expected-actual)}, unexpected={sorted(actual-expected)}")
@@ -559,6 +607,14 @@ def verify_artifacts(artifacts: Path, manifest: dict, *, require_sdk_metadata: b
             require(hashlib.sha256(archive.read(icon)).hexdigest() == manifest["icon_sha256"],
                     f"Package icon differs from canonical Core icon: {row['id']}")
             row["assemblies"] = []
+            # lib/<tfm> coverage is owed for the product set (or the row's reviewed exception), not the row's own list.
+            expected_package_frameworks(row["id"], list(row["framework_properties"]), product_frameworks)
+            guards = required_guard_assets(row["id"], product_frameworks)
+            require(guards <= set(names), f"Missing net10.0 guard asset: {row['id']} {sorted(guards - set(names))}")
+            require(not guards or not any(name.startswith("lib/net10.0/") for name in names),
+                    f"Package with a net10.0 guard must not ship lib/net10.0: {row['id']}")
+            require(guards or GUARD_ASSET.format(package=row["id"]) not in names,
+                    f"Unlisted package carries a net10.0 guard: {row['id']}")
             for framework, properties in row["framework_properties"].items():
                 if not properties["include_build_output"]:
                     continue
@@ -934,6 +990,51 @@ def verify_external_document(root: Path, row: dict, framework: str, document: di
             "feed": GENERATOR_FEED, "embedded": True, "remote_fetched": False}
 
 
+TRANSIENT_SOURCE_HTTP_CODES = {429, 502, 503, 504}
+SOURCE_FETCH_ATTEMPTS = 4
+MAX_RETRY_AFTER_SECONDS = 30
+
+
+def source_retry_delay(attempt: int, error: BaseException) -> float:
+    """Exponential backoff (1s, 2s, 4s), or a numeric Retry-After capped at 30s when the server sends one."""
+    delay = float(2 ** attempt)
+    if not isinstance(error, urllib.error.HTTPError) or not error.headers:
+        return delay
+    try:
+        requested = float(error.headers.get('Retry-After'))
+    except (TypeError, ValueError):
+        return delay
+    if not math.isfinite(requested):
+        return delay
+    return min(MAX_RETRY_AFTER_SECONDS, max(0.0, requested))
+
+
+def read_remote_source(open_source, url: str, blob_size: int, reject_redirects: bool, *, sleep=time.sleep) -> bytes:
+    """Fetch a remote SourceLink document, retrying transient HTTP and network failures a bounded number of times.
+
+    The last error is re-raised unchanged once retries are exhausted or the error is not transient.
+    """
+    for attempt in range(SOURCE_FETCH_ATTEMPTS):
+        failure = None
+        try:
+            with open_source(url, timeout=45) as response:
+                require(not reject_redirects or response.geturl() == url, 'Remote source redirected')
+                return response.read(blob_size + 1) if reject_redirects else response.read()
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code not in TRANSIENT_SOURCE_HTTP_CODES or attempt == SOURCE_FETCH_ATTEMPTS - 1:
+                raise
+            failure = error
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+            # URLError and TimeoutError are OSError subclasses; HTTPError is handled above.
+            if attempt == SOURCE_FETCH_ATTEMPTS - 1:
+                raise
+            failure = error
+        delay = source_retry_delay(attempt, failure)
+        print(f'Transient remote source error for {url}; retrying in {delay:g}s', file=sys.stderr, flush=True)
+        sleep(delay)
+
+
 class RejectSourceRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         fp.close()
@@ -961,9 +1062,7 @@ def verify_tracked_document(root: Path, commit: str, relative: str, document: di
         if remote_key not in cache:
             open_source = (urllib.request.build_opener(RejectSourceRedirects()).open
                            if reject_redirects else urllib.request.urlopen)
-            with open_source(url, timeout=45) as response:
-                require(not reject_redirects or response.geturl() == url, 'Remote source redirected')
-                data = response.read(len(blob_bytes) + 1) if reject_redirects else response.read()
+            data = read_remote_source(open_source, url, len(blob_bytes), reject_redirects)
             cache[remote_key] = data
         require(cache[remote_key] == blob_bytes and hashlib.new(algorithm, cache[remote_key]).hexdigest() == checksum,
                 f'Remote source checksum mismatch: {url}')
@@ -1070,7 +1169,7 @@ def provenance(root: Path, artifacts: Path, manifest: dict, output: Path, *, rem
                     pdb.write_bytes(symbols.read(assembly["pdb"]))
                     inspection = json.loads(run(["dotnet", str(executable), str(dll), str(pdb), "--inspect-documents"], root))
                     require(inspection["assembly_name"] == row["framework_properties"][assembly["framework"]]["assembly_name"], f"Packaged assembly identity mismatch: {row['id']}")
-                    require(inspection["assembly_version"] == "3.10.0.0", f"Packaged assembly was not compiled with common release identity: {row['id']}")
+                    require(inspection["assembly_version"] == assembly_identity(manifest["version"]), f"Packaged assembly was not compiled with common release identity: {row['id']}")
                     require(inspection["informational_version"] == f"{manifest['version']}+{manifest['source_commit']}", f"Assembly informational version does not identify exact source head: {row['id']}")
                     frame = verify_documents(root, row, assembly["framework"], inspection, manifest["source_commit"], remote, cache)
                     frame.update({key: inspection[key] for key in ("assembly_name", "assembly_version", "informational_version")})
@@ -1096,17 +1195,23 @@ def require_empty_package_output(packages: Path) -> None:
             "Canonical packages output must be absent or an empty directory before proof; use an isolated worktree")
 
 
-def source_input_hashes(root: Path) -> dict[str, str]:
+def source_input_hashes(root: Path, *, tooling: Path | None = None) -> dict[str, str]:
     from run_admission_proof import source_hashes, regular
-    result = source_hashes(root)
-    extra_paths = subprocess.check_output([
-        "git", "-C", str(root), "ls-files", "-z", "--", "build.sh", "build.cmd", "build.ps1",
-        ".nuke", ".github/actions", ".github/workflows/prove-consolidated-packages.yml", ".github/workflows/pr.yml", "icon.png",
-    ], text=True).split("\0")
-    require("build.sh" in extra_paths and ".github/workflows/prove-consolidated-packages.yml" in extra_paths,
+    tooling_root = tooling or Path(__file__).resolve().parents[2]
+    routes_path = tooling_root / "scripts/ci/pr-paths.json"
+    require(routes_path.is_file(), "Package proof requires scripts/ci/pr-paths.json in the tooling checkout")
+    routes = json.loads(routes_path.read_bytes())
+    tracked = [path for path in subprocess.check_output(
+        ["git", "-C", str(root), "ls-files", "-z"], text=True).split("\0") if path]
+    require("build.sh" in tracked and ".github/workflows/pr.yml" in tracked,
             "Package proof source inputs are incomplete")
-    result.update({path: hashlib.sha256(regular(root / path).read_bytes()).hexdigest()
-                   for path in extra_paths if path})
+    result = source_hashes(root)
+    for suite in routes.values():
+        patterns = [(not glob.startswith("!"), pattern_regex(glob.removeprefix("!"))) for glob in suite["paths"]]
+        for path in tracked:
+            if matches_path(path, patterns):
+                result[path] = hashlib.sha256(regular(root / path).read_bytes()).hexdigest()
+    result["tooling:scripts/ci/pr-paths.json"] = hashlib.sha256(routes_path.read_bytes()).hexdigest()
     return dict(sorted(result.items()))
 
 
@@ -1116,24 +1221,36 @@ def main(*, mode: str = "proof") -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--inventory-only", action="store_true")
     parser.add_argument("--remote-sources", action="store_true", help="Fetch every tracked document from the exact pushed Core commit")
+    parser.add_argument("--source-root", type=Path, default=Path(__file__).resolve().parents[2],
+                        help="Checkout to evaluate and pack. The tooling is this script's own checkout; the product source, "
+                             "its build scripts and its inventory baseline come from here.")
     if mode == "candidate":
-        parser.add_argument("--baseline", type=Path, default=Path(__file__).with_name("consolidated-candidate-inventory-baseline.json"))
+        parser.add_argument("--baseline", type=Path, default=None,
+                            help="Defaults to the inventory baseline of the source checkout")
     args = parser.parse_args()
     validate_mode(args.version, mode)
-    root = Path(__file__).resolve().parents[2]
+    root = args.source_root.resolve(strict=True)
+    baseline = getattr(args, "baseline", None)
+    if baseline is None and mode == "candidate":
+        baseline = candidate_inventory_baseline(root, args.version)
     for name in ("IsPackable", "PackageVersion", "GeneratePackageOnBuild", "TargetFramework", "TargetFrameworks", "Version", "Configuration", "ConsolidatedPackageProof", "ConsolidatedReleaseCandidate"):
         require(name not in os.environ, f"Proof refuses an inherited MSBuild override: {name}")
     output = args.output.resolve()
     require(not output.exists() and not output.is_relative_to(root), "Output must be a new directory outside the worktree")
     output.mkdir(parents=True)
     commit = clean_head(root)
+    if mode == "candidate":
+        from prepare_consolidated_release_candidate import require_candidate_source, require_release_line
+        require_candidate_source(root, commit, args.version)
+        if args.version != "3.10.0":
+            require_release_line(root, commit, args.version)
     initial_sources = source_input_hashes(root)
     write_json(output / "source-inputs.json", initial_sources)
     manifest = inventory(root, args.version, commit, mode=mode)
     write_json(output / "inventory.json", manifest)
     if mode == "candidate":
         from prepare_consolidated_release_candidate import compare_inventory
-        compare_inventory(manifest, json.loads(args.baseline.read_text()), output / "inventory-diff.json")
+        compare_inventory(manifest, json.loads(baseline.read_text()), output / "inventory-diff.json")
     print(f"Evaluated {len(manifest['packages'])} packages and {len(manifest['exclusions'])} exclusions", flush=True)
     if args.inventory_only:
         require(clean_head(root) == commit and source_input_hashes(root) == initial_sources, "Source changed during inventory evaluation")
@@ -1145,6 +1262,11 @@ def main(*, mode: str = "proof") -> None:
     write_json(output / "studio-clientlibs.json", clientlibs)
     environment = dict(os.environ, ConsolidatedPackageProof=str(mode == "proof").lower(),
                        ConsolidatedReleaseCandidate=str(mode == "candidate").lower(), ContinuousIntegrationBuild="true")
+    react_studio = root / "studio/react"
+    if mode == "candidate" and (react_studio / "scripts/build-assets.mjs").is_file():
+        observer = Path(__file__).resolve().parents[1] / "release-evidence/capture-vite.mjs"
+        environment.update(ELSA_VITE_ROOT=str(react_studio), ELSA_VITE_LEDGER=str(output / "react-vite-assets.jsonl"),
+                           NODE_OPTIONS=(environment.get("NODE_OPTIONS", "") + " --import=" + observer.as_uri()).strip())
     inputs = {"sdk": run(["dotnet", "--version"], root).strip(),
               "node": run(["node", "--version"], root).strip(), "configuration": "Release",
               "Version": args.version, "PackageVersion": args.version, "mode": mode}
@@ -1156,12 +1278,12 @@ def main(*, mode: str = "proof") -> None:
     shutil.copytree(packages, artifacts)
     inspector = build_symbol_verifier(root, output)
     stage_sdk_metadata(root, manifest, output, inspector)
-    manifest = verify_artifacts(artifacts, manifest, require_sdk_metadata=True)
+    manifest = verify_artifacts(artifacts, manifest, source_root=root, require_sdk_metadata=True)
     write_json(output / "verified-artifacts.json", manifest)
     sources = provenance(root, artifacts, manifest, output, remote=args.remote_sources, inspector=inspector)
     write_json(output / "source-provenance.json", sources)
     from prove_consolidated_package_consumers import prove
-    consumers = prove(artifacts, manifest, output / "consumers") if mode == "proof" else {"status": "required_downstream_exact_archive"}
+    consumers = prove(artifacts, manifest, output / "consumers", source_root=root) if mode == "proof" else {"status": "required_downstream_exact_archive"}
     from prove_consolidated_admission_consumers import prove as prove_admission
     admission_consumers = (prove_admission(artifacts, manifest, output / "admission-consumers")
                            if mode == "proof" else {"status": "required_downstream_exact_archive"})
@@ -1178,7 +1300,11 @@ def main(*, mode: str = "proof") -> None:
     write_json(output / "receipt.json", receipt)
     if mode == "candidate":
         from prepare_consolidated_release_candidate import seal
-        seal(output, commit)
+        from candidate_package_evidence import generate
+        tooling = Path(__file__).resolve().parents[2]
+        generate(output, root, run(["git", "rev-parse", "HEAD"], tooling).strip(),
+                 int(os.environ.get("GITHUB_RUN_ID", "0")), int(os.environ.get("GITHUB_RUN_ATTEMPT", "0")))
+        seal(output, commit, args.version)
     print(f"Package {mode} passed: {output / 'receipt.json'}", flush=True)
 
 

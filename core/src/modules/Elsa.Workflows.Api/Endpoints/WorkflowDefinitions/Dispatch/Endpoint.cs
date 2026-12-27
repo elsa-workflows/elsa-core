@@ -3,9 +3,12 @@ using Elsa.Abstractions;
 using Elsa.Common.Models;
 using Elsa.Workflows.Api.Security;
 using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Requests;
+using Elsa.Workflows.Runtime.Responses;
 using JetBrains.Annotations;
+using Microsoft.AspNetCore.Http;
 
 namespace Elsa.Workflows.Api.Endpoints.WorkflowDefinitions.Dispatch;
 
@@ -30,6 +33,13 @@ internal class Endpoint(
 
         if(workflowGraph == null)
         {
+            if (versionOptions.IsPublished && await workflowDefinitionService.FindWorkflowDefinitionAsync(definitionId, VersionOptions.Latest, cancellationToken) != null)
+            {
+                AddError($"Workflow definition '{definitionId}' has no published version. Publish it before dispatching, or specify the version to dispatch.");
+                await Send.ErrorsAsync(StatusCodes.Status404NotFound, cancellationToken);
+                return;
+            }
+
             await Send.NotFoundAsync(cancellationToken);
             return;
         }
@@ -64,7 +74,17 @@ internal class Endpoint(
             Channel = request.Channel
         };
 
-        var result = await workflowDispatcher.DispatchAsync(dispatchRequest, options, cancellationToken);
+        DispatchWorkflowResponse result;
+        try
+        {
+            result = await workflowDispatcher.DispatchAsync(dispatchRequest, options, cancellationToken);
+        }
+        catch (WorkflowInstanceAlreadyExistsException)
+        {
+            AddError("The workflow instance identifier is already in use.");
+            await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
+            return;
+        }
         
         if(!result.Succeeded)
         {

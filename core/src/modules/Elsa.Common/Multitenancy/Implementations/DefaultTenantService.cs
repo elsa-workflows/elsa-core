@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using Elsa.Extensions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Elsa.Common.Multitenancy;
@@ -101,16 +103,24 @@ public class DefaultTenantService(
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            var tenantsProvider = scope.ServiceProvider.GetRequiredService<ITenantsProvider>();
             var currentTenants = await GetInitializedTenantsDictionaryAsync(cancellationToken);
             var currentTenantIds = currentTenants.Keys.ToArray();
-            var tenantsFromProvider = (await tenantsProvider.ListAsync(cancellationToken)).ToList();
+            var tenantsFromProvider = await ReadRegistryAsync(scope.ServiceProvider, cancellationToken);
             var newTenants = tenantsFromProvider.Count == 0
                 ? new Dictionary<string, Tenant> { [Tenant.DefaultTenantId] = Tenant.Default }
                 : tenantsFromProvider.ToDictionary(x => x.Id.EmptyIfNull());
             var newTenantIds = newTenants.Keys.ToArray();
             var removedTenantIds = currentTenantIds.Except(newTenantIds).ToArray();
             var addedTenantIds = newTenantIds.Except(currentTenantIds).ToArray();
+            var changedTenantIds = newTenantIds.Intersect(currentTenantIds).Where(x => HasChanged(currentTenants[x], newTenants[x]) || !_tenantScopesDictionary!.ContainsKey(currentTenants[x])).ToArray();
+
+            // The caller's token only applies up to here, where nothing has been changed yet. Once a tenant is deactivated, the swap runs to completion:
+            // a cancelled request must not leave a tenant deactivated without its replacement, or dispose a scope whose background tasks are still stopping.
+            cancellationToken.ThrowIfCancellationRequested();
+            cancellationToken = CancellationToken.None;
+
+            // Create the replacement scopes before anything is deactivated. If one cannot be created, the tenants that are running stay untouched.
+            var pendingTenants = await RegisterTenantsAsync(addedTenantIds.Concat(changedTenantIds).Select(x => newTenants[x]));
 
             foreach (var removedTenantId in removedTenantIds)
             {
@@ -118,8 +128,14 @@ public class DefaultTenantService(
                     await UnregisterTenantAsync(removedTenant, true, cancellationToken);
             }
 
-            var pendingTenants = addedTenantIds.Select(x => RegisterTenant(newTenants[x])).ToList();
-            await ActivatePendingTenantsAsync(pendingTenants, cancellationToken);
+            // A tenant that changed under the same ID is deactivated and activated again, so its scope and background tasks see the
+            // new name and configuration. It is not reported as deleted and stays resolvable until its replacement activates.
+            foreach (var changedTenantId in changedTenantIds)
+            {
+                await UnregisterTenantAsync(currentTenants[changedTenantId], isDeleted: false, isReplaced: true, cancellationToken);
+            }
+
+            await ActivatePendingTenantsAsync(pendingTenants, changedTenantIds.ToDictionary(x => x, x => currentTenants[x]), cancellationToken);
         }
         finally
         {
@@ -154,8 +170,7 @@ public class DefaultTenantService(
             if (_initialized) // Double-check locking
                 return _tenantsDictionary!;
 
-            var tenantsProvider = _serviceScope.ServiceProvider.GetRequiredService<ITenantsProvider>();
-            var tenants = (await tenantsProvider.ListAsync(cancellationToken)).ToList();
+            var tenants = await ReadRegistryAsync(_serviceScope.ServiceProvider, cancellationToken);
             if (tenants.Count == 0)
                 tenants = [Tenant.Default];
 
@@ -168,7 +183,7 @@ public class DefaultTenantService(
 
             try
             {
-                await ActivatePendingTenantsAsync(tenants.Select(RegisterTenant).ToList(), cancellationToken);
+                await ActivatePendingTenantsAsync(tenants.Select(RegisterTenant).ToList(), replacedTenants: null, cancellationToken);
             }
             catch
             {
@@ -190,12 +205,62 @@ public class DefaultTenantService(
         }
     }
 
+    private async Task<List<Tenant>> ReadRegistryAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        // Request-driven refresh and first lookup must see the same complete registry as host startup.
+        using var hostContext = tenantAccessor.PushContext(null);
+        var provider = services.GetRequiredService<ITenantsProvider>();
+        return (await provider.ListAsync(cancellationToken)).ToList();
+    }
+
+    // The provider may return new instances on every call, so only a different tenant ID, name or configuration counts as a change.
+    private static bool HasChanged(Tenant current, Tenant updated)
+    {
+        if (ReferenceEquals(current, updated))
+        {
+            return false;
+        }
+
+        return current.TenantId != updated.TenantId || current.Name != updated.Name || !GetConfigurationValues(current).SequenceEqual(GetConfigurationValues(updated));
+    }
+
+    private static IEnumerable<KeyValuePair<string, string?>> GetConfigurationValues(Tenant tenant) =>
+        tenant.Configuration.AsEnumerable().OrderBy(x => x.Key, StringComparer.Ordinal);
+
+    private async Task<List<PendingTenant>> RegisterTenantsAsync(IEnumerable<Tenant> tenants)
+    {
+        var pendingTenants = new List<PendingTenant>();
+
+        try
+        {
+            foreach (var tenant in tenants)
+            {
+                pendingTenants.Add(RegisterTenant(tenant));
+            }
+        }
+        catch
+        {
+            foreach (var pendingTenant in pendingTenants)
+            {
+                await pendingTenant.Scope.DisposeAsync();
+            }
+
+            throw;
+        }
+
+        return pendingTenants;
+    }
+
     private PendingTenant RegisterTenant(Tenant tenant) => new(tenant, tenantScopeFactory.CreateScope(tenant));
 
     /// <summary>
     /// Activates the pending tenants in parallel. If an activation fails, only the tenants that completed stay registered.
     /// </summary>
-    private async Task ActivatePendingTenantsAsync(IReadOnlyList<PendingTenant> pendingTenants, CancellationToken cancellationToken)
+    /// <param name="replacedTenants">
+    /// The tenants being replaced, by ID. If a replacement fails to activate, the old tenant is put back in the registry so its ID stays resolvable.
+    /// It has no scope or running tasks then, and the next refresh sees the change again and retries.
+    /// </param>
+    private async Task ActivatePendingTenantsAsync(IReadOnlyList<PendingTenant> pendingTenants, IReadOnlyDictionary<string, Tenant>? replacedTenants, CancellationToken cancellationToken)
     {
         if (pendingTenants.Count == 0)
             return;
@@ -221,8 +286,18 @@ public class DefaultTenantService(
             // Keep the tenants that failed or never started unregistered, so the next refresh retries them.
             foreach (var pendingTenant in pendingTenants.Where(x => !activatedTenants.Contains(x.Tenant)))
             {
-                _tenantsDictionary!.TryRemove(pendingTenant.Tenant.Id.EmptyIfNull(), out _);
+                var tenantId = pendingTenant.Tenant.Id.EmptyIfNull();
                 _tenantScopesDictionary!.TryRemove(pendingTenant.Tenant, out _);
+
+                if (replacedTenants != null && replacedTenants.TryGetValue(tenantId, out var oldTenant))
+                {
+                    _tenantsDictionary![tenantId] = oldTenant;
+                }
+                else
+                {
+                    _tenantsDictionary!.TryRemove(tenantId, out _);
+                }
+
                 await pendingTenant.Scope.DisposeAsync();
             }
 
@@ -241,19 +316,52 @@ public class DefaultTenantService(
         activatedTenants.Add(pendingTenant.Tenant);
     }
 
-    private async Task UnregisterTenantAsync(Tenant tenant, bool isDeleted, CancellationToken cancellationToken = default)
+    private Task UnregisterTenantAsync(Tenant tenant, bool isDeleted, CancellationToken cancellationToken = default) =>
+        UnregisterTenantAsync(tenant, isDeleted, isReplaced: false, cancellationToken);
+
+    /// <param name="isReplaced">
+    /// True when a changed tenant with the same ID is about to be activated in its place. The tenant then stays in the registry, so lookups keep
+    /// resolving while its handlers shut down (activation overwrites the entry), and its scope is disposed once they are done.
+    /// </param>
+    private async Task UnregisterTenantAsync(Tenant tenant, bool isDeleted, bool isReplaced, CancellationToken cancellationToken)
     {
-        if (_tenantScopesDictionary!.TryRemove(tenant, out var scope))
+        _tenantScopesDictionary!.TryRemove(tenant, out var scope);
+
+        if (!isReplaced)
         {
-            _tenantsDictionary!.TryRemove(tenant.Id.EmptyIfNull(), out _);
+            // Remove this exact instance only, so a replacement registered under the same ID is never removed, and do not depend on finding the scope.
+            _tenantsDictionary!.TryRemove(new KeyValuePair<string, Tenant>(tenant.Id.EmptyIfNull(), tenant));
+        }
 
-            using (tenantAccessor.PushContext(tenant))
-            {
-                await tenantEvents.TenantDeactivatedAsync(new(tenant, scope, cancellationToken));
+        if (scope == null)
+        {
+            return;
+        }
 
-                if (isDeleted)
-                    await tenantEvents.TenantDeletedAsync(new(tenant, scope, cancellationToken));
-            }
+        using (tenantAccessor.PushContext(tenant))
+        {
+            await tenantEvents.TenantDeactivatedAsync(new(tenant, scope, cancellationToken));
+
+            if (isDeleted)
+                await tenantEvents.TenantDeletedAsync(new(tenant, scope, cancellationToken));
+        }
+
+        if (isReplaced)
+        {
+            await DisposeReplacedScopeAsync(tenant, scope);
+        }
+    }
+
+    // A scope that fails to dispose must not stop the refresh: the replacement still has to be registered.
+    private async Task DisposeReplacedScopeAsync(Tenant tenant, TenantScope scope)
+    {
+        try
+        {
+            await scope.DisposeAsync();
+        }
+        catch (Exception e)
+        {
+            _serviceScope.ServiceProvider.GetService<ILogger<DefaultTenantService>>()?.LogError(e, "Failed to dispose the scope of replaced tenant {TenantId}.", tenant.Id);
         }
     }
 

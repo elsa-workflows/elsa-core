@@ -1,15 +1,20 @@
+using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
+using Elsa.Workflows.Runtime;
 
 namespace Elsa.Workflows.Runtime.Notifications;
 
 /// <summary>
 /// Signals that a queued child-workflow dispatch was accepted but activation was denied.
+/// <see cref="ActivityInstanceId"/> names the waiting activity when the dispatch recorded one, and is absent for a
+/// dispatch from before that id was stored.
 /// </summary>
 internal sealed record DispatchWorkflowActivationDenied(
     string ParentWorkflowInstanceId,
     string WorkflowInstanceId,
     string ActivityTypeName,
-    string StimulusHash) : INotification;
+    string StimulusHash,
+    string? ActivityInstanceId = null) : INotification;
 
 /// <summary>
 /// Carries an internal bookmark-resume route through queued definition dispatch without persisting it on a child instance.
@@ -31,7 +36,7 @@ internal static class DispatchWorkflowActivationDeniedRoute
         && value is string recorded
         && recorded == activityTypeName;
 
-    public static IDictionary<string, object>? SanitizeAndRead(IDictionary<string, object>? properties, out (string ActivityTypeName, string StimulusHash)? route)
+    public static IDictionary<string, object>? SanitizeAndRead(IDictionary<string, object>? properties, out (string ActivityTypeName, string StimulusHash, string? ActivityInstanceId)? route)
     {
         route = null;
 
@@ -47,8 +52,19 @@ internal static class DispatchWorkflowActivationDeniedRoute
         var hasStimulusHash = sanitizedProperties.Remove(StimulusHashKey, out var stimulusHashValue);
 
         if (hasActivityTypeName && hasStimulusHash && activityTypeNameValue is string activityTypeName && !string.IsNullOrWhiteSpace(activityTypeName) && stimulusHashValue is string stimulusHash && !string.IsNullOrWhiteSpace(stimulusHash))
-            route = (activityTypeName, stimulusHash);
+            route = (activityTypeName, stimulusHash, WaitingActivityInstanceId(properties));
 
         return sanitizedProperties;
     }
+
+    /// <summary>
+    /// The activity instance the dispatch is waiting on, when it recorded one. The stimulus hash stays the parent id
+    /// only, so this is what lets a denial resume that activity and not a sibling that shares the hash. A dispatch
+    /// from before the id was stored returns null, and the resume stays hash-only.
+    /// </summary>
+    private static string? WaitingActivityInstanceId(IDictionary<string, object> properties) =>
+        properties.TryGetValue<string>(WorkflowDispatchProperties.WaitingActivityInstanceId, out var waitingActivityInstanceId)
+        && !string.IsNullOrWhiteSpace(waitingActivityInstanceId)
+            ? waitingActivityInstanceId
+            : null;
 }

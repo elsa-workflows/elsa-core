@@ -33,6 +33,11 @@ public class BookmarkQueueDeadLetterFilter
     public string? WorkflowInstanceId { get; set; }
 
     /// <summary>
+    /// Gets or sets the IDs of the workflow instances.
+    /// </summary>
+    public ICollection<string>? WorkflowInstanceIds { get; set; }
+
+    /// <summary>
     /// The timestamp less than which the dead-letter item was created.
     /// </summary>
     public DateTimeOffset? DeadLetteredAtLessThan { get; set; }
@@ -53,6 +58,7 @@ public class BookmarkQueueDeadLetterFilter
         if (filter.OriginalQueueItemId != null) query = query.Where(x => x.OriginalQueueItemId == filter.OriginalQueueItemId);
         if (filter.OriginalQueueItemIds != null) query = query.Where(x => filter.OriginalQueueItemIds.Contains(x.OriginalQueueItemId));
         if (filter.WorkflowInstanceId != null) query = query.Where(x => x.WorkflowInstanceId == filter.WorkflowInstanceId);
+        if (filter.WorkflowInstanceIds != null) query = query.Where(x => filter.WorkflowInstanceIds.Contains(x.WorkflowInstanceId));
         if (filter.DeadLetteredAtLessThan != null) query = query.Where(x => x.DeadLetteredAt < filter.DeadLetteredAtLessThan);
 
         return query;

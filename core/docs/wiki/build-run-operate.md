@@ -87,7 +87,9 @@ docker pull elsaworkflows/elsa-server-and-studio-v3:latest
 docker run -t -i -e ASPNETCORE_ENVIRONMENT='Development' -e HTTP_PORTS=8080 -e HTTP__BASEURL=http://localhost:13000 -p 13000:8080 elsaworkflows/elsa-server-and-studio-v3:latest
 ```
 
-The same source-built Community images are also published as `elsaworkflows/elsa-server-v3` and `elsaworkflows/elsa-studio-v3`. `elsa-studio-v3` is UI-only; see the [Studio image upgrade note](../../../studio/docs/docs/migrations/elsa-studio-v3.md). Every accepted tag publishes that exact version. Stable `3.X.Y` also moves `X.Y` when it is the highest stable tag on that line, and `latest` when it is the highest stable 3.x tag. Preview tags never move `X.Y` or `latest`. The publisher is [`.github/workflows/docker-publish.yml`](../../../.github/workflows/docker-publish.yml); `docker-ca.yml` builds the same Dockerfiles for TLS smoke tests without pushing.
+That image is built from [`Elsa.ServerAndStudio.Web`](../../../studio/src/hosts/Elsa.ServerAndStudio.Web): Elsa Server API plus Elsa Studio in one process. Leave `Backend__Url` at the in-container API (`http://127.0.0.1:8080/elsa/api`) unless you are intentionally pointing Studio at a different server. `HTTP__BASEURL` is the public URL for HTTP activities, not Studio's API client. Health checks live at `/health/live` and `/health/ready`. `GET /` is the Studio dashboard. HTTP endpoint activities listen under `/workflows`. Workflow and identity data share `elsa_workflows.db` in the container working directory.
+
+The same source-built Community images are also published as `elsaworkflows/elsa-server-v3` and `elsaworkflows/elsa-studio-v3`. `elsa-studio-v3` is UI-only; see the [Studio image upgrade note](../../../studio/docs/docs/migrations/elsa-studio-v3.md). Every accepted tag publishes that exact version. Stable `3.X.Y` also moves `X.Y` when it is the highest stable tag on that line, and `latest` when it is the highest stable 3.x tag. Preview tags never move `X.Y` or `latest`. The publisher is [`.github/workflows/docker-publish.yml`](../../../.github/workflows/docker-publish.yml). The `docker-smoke` suite in [PR checks](../../../.github/workflows/pr.yml) builds those Dockerfiles for TLS smoke tests without pushing.
 
 Production containers must inject a secure JWT signing key through environment variables or a secrets manager. The appsettings placeholder and known public sample keys are rejected during startup outside `Development` or `Demo`.
 
@@ -143,12 +145,24 @@ Console log diagnostics endpoints include (when `Elsa.Diagnostics.ConsoleLogs` i
 
 Health checks are mapped to `/` and `/health/live` for process liveness and `/health/ready` for Elsa runtime readiness in the reference server. See [Health Checks](health-checks.md) for Kubernetes liveness/readiness recommendations and Elsa-specific runtime readiness probes.
 
+## Signed workflow links
+
+The built-in SAS token service issues links scoped to their payload type. Bookmark resume links
+apply to one bookmark on one workflow instance. Event links apply to one named event on one
+instance. Older Elsa-issued links with complete identifiers continue to work until their original
+expiry. Regenerate a link from the intended activity if its original target is incomplete.
+
+When upgrading a cluster, move public workflow-link traffic to upgraded nodes together. Older
+nodes cannot read newly issued version 2 links. Keep the deployment's ASP.NET Core Data
+Protection keys and application discriminator consistent across nodes.
+
 ## Runtime Knobs
 
 Common runtime-related options in the reference host:
 
 - `RuntimeOptions.InactivityThreshold`
 - `BookmarkQueuePurgeOptions.Ttl`
+- `BookmarkQueueWorkerOptions.ProcessThrottle`
 - `CachingOptions.CacheDuration`
 - `IncidentOptions.DefaultIncidentStrategy`
 - `RecurringTaskOptions.MaxDegreeOfParallelism`

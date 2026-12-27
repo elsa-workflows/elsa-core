@@ -131,11 +131,66 @@ public class DispatchWorkflowCommandHandlerTests
 
         Assert.Same(Unit.Instance, result);
         await _notificationSender.Received(1).SendAsync(
-            Arg.Is<DispatchWorkflowActivationDenied>(notification => notification.ParentWorkflowInstanceId == "parent-1" && notification.WorkflowInstanceId == "child-1" && notification.ActivityTypeName == "Elsa.DispatchWorkflow" && notification.StimulusHash == "dispatch-hash"),
+            Arg.Is<DispatchWorkflowActivationDenied>(notification => notification.ParentWorkflowInstanceId == "parent-1" && notification.WorkflowInstanceId == "child-1" && notification.ActivityTypeName == "Elsa.DispatchWorkflow" && notification.StimulusHash == "dispatch-hash" && notification.ActivityInstanceId == null),
             Arg.Any<CancellationToken>());
 
         Assert.Equal("Elsa.DispatchWorkflow", properties["__elsa.internal.dispatch-activation-denied.activity-type-name"]);
         Assert.Equal("dispatch-hash", properties["__elsa.internal.dispatch-activation-denied.stimulus-hash"]);
+    }
+
+    [Fact]
+    public async Task HandleAsync_ActivationDenialCarriesTheWaitingActivity_WhenTheDispatchRecordedOne()
+    {
+        var properties = new Dictionary<string, object>
+        {
+            ["WaitForCompletion"] = true,
+            ["WaitingActivityInstanceId"] = "bulk-activity-1"
+        };
+        DispatchWorkflowActivationDeniedRoute.Add(properties, "Elsa.BulkDispatchWorkflows", "bulk-hash");
+        var command = new DispatchWorkflowDefinitionCommand("definition-version-1")
+        {
+            InstanceId = "child-1",
+            ParentWorkflowInstanceId = "parent-1",
+            Properties = properties
+        };
+        _workflowClient.CreateAndRunInstanceAsync(Arg.Any<CreateAndRunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new RunWorkflowInstanceResponse { CannotStart = true });
+
+        await _handler.HandleAsync(command, CancellationToken.None);
+
+        await _notificationSender.Received(1).SendAsync(
+            Arg.Is<DispatchWorkflowActivationDenied>(notification =>
+                notification.ActivityTypeName == "Elsa.BulkDispatchWorkflows"
+                && notification.StimulusHash == "bulk-hash"
+                && notification.ActivityInstanceId == "bulk-activity-1"),
+            Arg.Any<CancellationToken>());
+        Assert.Equal("bulk-activity-1", properties["WaitingActivityInstanceId"]);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task HandleAsync_ActivationDenialStaysHashOnly_WhenTheWaitingActivityIsAbsent(string? waitingActivityInstanceId)
+    {
+        var properties = new Dictionary<string, object> { ["WaitForCompletion"] = true };
+        if (waitingActivityInstanceId != null)
+            properties["WaitingActivityInstanceId"] = waitingActivityInstanceId;
+        DispatchWorkflowActivationDeniedRoute.Add(properties, "Elsa.BulkDispatchWorkflows", "bulk-hash");
+        var command = new DispatchWorkflowDefinitionCommand("definition-version-1")
+        {
+            InstanceId = "child-1",
+            ParentWorkflowInstanceId = "parent-1",
+            Properties = properties
+        };
+        _workflowClient.CreateAndRunInstanceAsync(Arg.Any<CreateAndRunWorkflowInstanceRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new RunWorkflowInstanceResponse { CannotStart = true });
+
+        await _handler.HandleAsync(command, CancellationToken.None);
+
+        await _notificationSender.Received(1).SendAsync(
+            Arg.Is<DispatchWorkflowActivationDenied>(notification => notification.StimulusHash == "bulk-hash" && notification.ActivityInstanceId == null),
+            Arg.Any<CancellationToken>());
     }
 
     [Fact]

@@ -4,6 +4,7 @@ using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
 
@@ -16,7 +17,6 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
 {
     private readonly MemoryStore<WorkflowInstance> _store;
     private readonly ITenantAccessor? _tenantAccessor;
-    private readonly object _sync = new();
 
     /// <summary>
     /// Constructor.
@@ -127,7 +127,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
     /// <inheritdoc />
     public ValueTask SaveAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
         {
             ApplyCurrentTenant(instance);
             _store.Save(Clone(instance), x => x.Id);
@@ -137,17 +137,20 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
 
     public ValueTask AddAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
         {
             ApplyCurrentTenant(instance);
-            _store.Add(Clone(instance), GetId);
+            if (!_store.TryAdd(Clone(instance), GetId))
+            {
+                throw new WorkflowInstanceAlreadyExistsException(instance.Id);
+            }
         }
         return ValueTask.CompletedTask;
     }
 
     public ValueTask UpdateAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
             _store.Update(Clone(instance), GetId);
         return ValueTask.CompletedTask;
     }
@@ -155,7 +158,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
     /// <inheritdoc />
     public ValueTask SaveManyAsync(IEnumerable<WorkflowInstance> instances, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
         {
             var instanceList = instances.ToList();
             foreach (var instance in instanceList)
@@ -168,15 +171,18 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
     /// <inheritdoc />
     public ValueTask<long> DeleteAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
-        var query = filter.Apply(_store.List().AsQueryable().WhereVisibleToTenant(CurrentTenantId));
-        var count = _store.DeleteMany(query, x => x.Id);
-        return ValueTask.FromResult(count);
+        lock (_store.Sync)
+        {
+            var query = filter.Apply(_store.List().AsQueryable().WhereVisibleToTenant(CurrentTenantId));
+            var count = _store.DeleteMany(query, x => x.Id);
+            return ValueTask.FromResult(count);
+        }
     }
 
     /// <inheritdoc />
     public Task UpdateUpdatedTimestampAsync(string workflowInstanceId, DateTimeOffset value, CancellationToken cancellationToken = default)
     {
-        lock (_sync)
+        lock (_store.Sync)
         {
             var workflowInstance = _store.Find(x => x.Id == workflowInstanceId && TenantVisibility.IsVisible(x.TenantId, CurrentTenantId));
 
@@ -199,7 +205,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
         // Same lock as Save/Update so a runner's terminal persist cannot land between the
         // tenant/status check and the Interrupted mutations. Every condition is evaluated
         // once inside this lock — then mutate, with nothing after.
-        lock (_sync)
+        lock (_store.Sync)
         {
             var instance = _store.Find(x => x.Id == workflowInstanceId && TenantVisibility.IsVisible(x.TenantId, CurrentTenantId));
             if (instance is null || instance.Status == WorkflowStatus.Finished)
@@ -225,7 +231,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
             return ValueTask.FromResult(false);
 
         // Same lock as Save/Update so a runner's commit cannot land between the predicate and the column writes.
-        lock (_sync)
+        lock (_store.Sync)
         {
             var instance = _store.Find(x => x.Id == workflowInstanceId && TenantVisibility.IsVisible(x.TenantId, CurrentTenantId));
             if (instance is null
@@ -243,8 +249,10 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
 
     private static string GetId(WorkflowInstance workflowInstance) => workflowInstance.Id;
 
-    private static WorkflowInstance Clone(WorkflowInstance instance) =>
-        new()
+    private static WorkflowInstance Clone(WorkflowInstance instance)
+    {
+        BackfillStateTenant(instance);
+        return new()
         {
             Id = instance.Id,
             TenantId = instance.TenantId,
@@ -252,7 +260,6 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
             DefinitionVersionId = instance.DefinitionVersionId,
             Version = instance.Version,
             ParentWorkflowInstanceId = instance.ParentWorkflowInstanceId,
-            WorkflowState = instance.WorkflowState,
             Status = instance.Status,
             SubStatus = instance.SubStatus,
             IsExecuting = instance.IsExecuting,
@@ -262,8 +269,19 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
             IsSystem = instance.IsSystem,
             CreatedAt = instance.CreatedAt,
             UpdatedAt = instance.UpdatedAt,
-            FinishedAt = instance.FinishedAt
+            FinishedAt = instance.FinishedAt,
+            WorkflowState = instance.WorkflowState
         };
+    }
+
+    private static void BackfillStateTenant(WorkflowInstance instance)
+    {
+        // States persisted before WorkflowState.TenantId existed deserialize without one; the entity is the owner of record.
+        // Only a concrete entity tenant is injected; the default tenant ("") adds nothing and would
+        // change the serialized state, breaking admission fingerprints recorded at creation.
+        if (instance.WorkflowState != null && !string.IsNullOrEmpty(instance.TenantId))
+            instance.WorkflowState.TenantId ??= instance.TenantId;
+    }
 
     private string CurrentTenantId => _tenantAccessor?.TenantId ?? Tenant.DefaultTenantId;
 

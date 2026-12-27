@@ -8,6 +8,40 @@ namespace Elsa.Workflows.IntegrationTests.Scenarios.BulkDispatchWorkflowsCancell
 public class SecondBulkChildWorkflow : BlockingChildWorkflow;
 
 /// <summary>
+/// A parent with two waiting <see cref="BulkDispatchWorkflows"/> activities that dispatch the same number of children.
+/// Each activity dispatches its own child definition, so a test can finish one activity's children and leave the other's.
+/// </summary>
+public class TwoEqualBulkDispatchesWorkflow : WorkflowBase
+{
+    public const string FirstBulkActivityId = "bulk-a";
+    public const string SecondBulkActivityId = "bulk-b";
+    public const int ItemCount = 2;
+
+    protected override void Build(IWorkflowBuilder builder)
+    {
+        builder.Root = new Fork
+        {
+            JoinMode = ForkJoinMode.WaitAll,
+            Branches =
+            {
+                new BulkDispatchWorkflows
+                {
+                    Id = FirstBulkActivityId,
+                    WorkflowDefinitionId = new(nameof(BlockingChildWorkflow)),
+                    Items = new(Enumerable.Range(0, ItemCount).Cast<object>().ToArray())
+                },
+                new BulkDispatchWorkflows
+                {
+                    Id = SecondBulkActivityId,
+                    WorkflowDefinitionId = new(nameof(SecondBulkChildWorkflow)),
+                    Items = new(Enumerable.Range(0, ItemCount).Cast<object>().ToArray())
+                }
+            }
+        };
+    }
+}
+
+/// <summary>
 /// A parent that bulk-dispatches <see cref="BlockingChildWorkflow"/> instances and waits for them on one fork branch, and
 /// blocks on a second branch the test resumes. The fork waits for any branch, so resuming the second one completes the
 /// fork and cancels the still-waiting <see cref="BulkDispatchWorkflows"/> activity. There are more children than the

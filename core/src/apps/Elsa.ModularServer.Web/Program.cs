@@ -5,12 +5,11 @@ using CShells.DependencyInjection;
 using Elsa.Dashboard.Api.ShellFeatures;
 using Elsa.Diagnostics.ConsoleLogs.Dashboard.ShellFeatures;
 using Elsa.Diagnostics.StructuredLogs.Dashboard.ShellFeatures;
-using Elsa.ExternalAuthentication.OpenIdConnect.ShellFeatures;
-using Elsa.ExternalAuthentication.Secrets.ShellFeatures;
 using Elsa.UserTasks.Persistence.EFCore.Sqlite.ShellFeatures;
 using Elsa.UserTasks.ShellFeatures;
 using Elsa.ModularServer.Web;
 using Elsa.ModularServer.Web.Catalog;
+using Elsa.ModularServer.Web.ShellFeatures;
 using Elsa.Platform.Integration.ShellFeatures;
 using Elsa.ShellFeatures;
 using Elsa.Workflows.Api.ShellFeatures;
@@ -68,25 +67,24 @@ services.AddNuplane(nuplaneConfiguration, nuplane =>
     nuplane.OnPackagesChanged<MyPackageObserver>();
 });
 
-services.AddSingleton<NuplaneAssemblyProvider>();
+services.AddSingleton<ModularFeatureAssemblyProvider>();
 
 builder.AddShells(shells => shells
-    .WithHostAssemblies()
-    .WithAssemblyProvider<NuplaneAssemblyProvider>()
+    .WithAssemblyProvider<ModularFeatureAssemblyProvider>()
     .WithConfigurationProvider(configuration)
     .WithWebRouting(options => options.EnablePathRouting = true)
     .WithAuthenticationAndAuthorization()
     .ConfigureAllShells(shell =>
     {
         shell.WithFeatures(
+            // Authenticates inside each shell's pipeline until CShells composes it there itself; see ShellAuthenticationFeature.
+            typeof(ShellAuthenticationFeature),
             typeof(ElsaFeature),
             typeof(WorkflowManagementFeature),
             typeof(WorkflowRuntimeFeature),
             typeof(WorkflowsFeature),
             typeof(DistributedRuntimeFeature),
             typeof(ElsaPlatformIntegrationFeature),
-            typeof(OpenIdConnectExternalAuthenticationFeature),
-            typeof(ElsaSecretsExternalAuthenticationFeature),
             typeof(DashboardApiFeature),
             typeof(WorkflowRuntimeDashboardFeature),
             typeof(ConsoleLogsDashboardFeature),
@@ -96,11 +94,19 @@ builder.AddShells(shells => shells
             typeof(SqliteUserTasksPersistenceShellFeature));
     }));
 
-services.AddSingleton<PluginCatalog>();
+var enableSampleCatalog = builder.Environment.IsDevelopment() &&
+    (configuration.GetValue<bool?>("SampleCatalog:Enabled") ?? true);
+if (enableSampleCatalog)
+    services.AddSingleton<PluginCatalog>();
 services.AddHealthChecks();
 
 services.AddAuthentication();
 services.AddAuthorization();
+
+// Nuplane loads the initial package catalog in StartAsync. Validate after it and before
+// ASP.NET Core's web server starts. Sequential startup preserves both ordering requirements.
+services.AddHostedService<IdentityTokenStartupValidation>();
+services.PostConfigure<HostOptions>(options => options.ServicesStartConcurrently = false);
 
 var app = builder.Build();
 
@@ -108,15 +114,8 @@ app.MapHealthChecks("/");
 app.MapShells();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapSampleCatalog();
-
-// Elsa.Server.Web fails fast when the Identity signing key is still a known default outside Development/Demo:
-// AddIdentityTokenOptionsValidation() registers an IStartupValidator on the host, which the generic host runs
-// while starting. This host registers the same validation into each shell collection, and CShells builds shell
-// providers lazily on the first request, so the placeholder booted in Production and failed as a 500 on the
-// first login (issue #9106). Validate the configured shells up front, without activating them, so the same
-// OptionsValidationException aborts the boot before the server listens.
-await IdentityTokenStartupValidation.ValidateConfiguredShellsAsync(app.Services);
+if (enableSampleCatalog)
+    app.MapSampleCatalog();
 
 app.Run();
 

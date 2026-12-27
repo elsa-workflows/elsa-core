@@ -19,6 +19,18 @@ public partial class WorkflowExecutionContext
         _cancellationTokenSources.Clear();
     }
     
+    /// <summary>
+    /// Whether the exception is this execution being cancelled through <see cref="Cancel"/>, as opposed to an operation that
+    /// was cancelled for another reason (e.g. a timeout), an <see cref="OperationCanceledException"/> thrown without a
+    /// cancelled token, or the caller's <see cref="CancellationToken"/> being cancelled (e.g. an aborted HTTP request).
+    /// A cancelled caller token stops in-memory execution; no state is committed, so the last committed state (and its
+    /// bookmarks) remains and the trigger can be retried. Use <see cref="Cancel"/> to end an instance as cancelled.
+    /// </summary>
+    internal bool IsExecutionCancellation(Exception exception) =>
+        exception is OperationCanceledException { CancellationToken.IsCancellationRequested: true }
+        && ExecutionCancellationToken.IsCancellationRequested
+        && !CancellationToken.IsCancellationRequested;
+
     private void CancelWorkflow()
     {
         Bookmarks.Clear();

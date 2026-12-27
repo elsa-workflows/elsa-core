@@ -68,15 +68,46 @@ public static class ActivityExtensions
         /// <returns>The output value.</returns>
         public object? GetOutput(ActivityExecutionContext context, string? outputName = null)
         {
-            var workflowExecutionContext = context.WorkflowExecutionContext;
-            var outputRegister = workflowExecutionContext.GetActivityOutputRegister();
-        
-            // If the provided activity execution context is the same as the current activity's execution context, we return the exact output value of the current activity execution context.
-            if(context.Activity.NodeId == activity.NodeId)
-                return outputRegister.FindOutputByActivityInstanceId(context.Id, outputName);
-        
-            // If the provided activity execution context is different from the current activity's execution context, we look for the last output value of the activity.
-            return outputRegister.FindOutputByActivityId(activity.Id, outputName);
+            if (activity.TryFindOutputInScope(context, outputName, out var value))
+            {
+                return value;
+            }
+
+            // Nothing was recorded in scope, for example when reading an inner activity's output after its container completed.
+            // Such a read is likely an error, because the value may come from any branch or iteration, and expression reads such as getOutputFrom return null here.
+            // Return the most recent output anyway so that existing code-first workflows keep working.
+            return context.WorkflowExecutionContext.GetActivityOutputRegister().FindOutputByActivityId(activity.Id, outputName);
+        }
+
+        /// <summary>
+        /// Finds the output of the specified activity that is visible to the reader, so that concurrent branches or iterations don't see each other's output.
+        /// When the reader is an execution of the activity or runs inside one, this is the output of that execution, or else the most recent output recorded in the reader's scope by a previous execution, or else <c>null</c>.
+        /// Otherwise, it is the most recent output recorded in the reader's own context or one of its ancestors.
+        /// Executions that share the same container, such as the body of a <c>ParallelForEach</c>, are not told apart, so a reader there can still see the output of a concurrent iteration.
+        /// Unlike <c>GetOutput</c>, this method doesn't fall back to output recorded outside the reader's scope.
+        /// </summary>
+        /// <param name="context">The activity execution context of the reader.</param>
+        /// <param name="outputName">Name of the output, or <c>null</c> for <see cref="ActivityOutputRegister.DefaultOutputName"/>.</param>
+        /// <param name="value">The output value, which can be <c>null</c> when the activity recorded <c>null</c>.</param>
+        /// <returns><c>true</c> if an output is visible to the reader; otherwise, <c>false</c>.</returns>
+        public bool TryFindOutputInScope(ActivityExecutionContext context, string? outputName, out object? value)
+        {
+            var outputRegister = context.WorkflowExecutionContext.GetActivityOutputRegister();
+            var readerAndAncestors = context.GetAncestors().Prepend(context).ToList();
+            var enclosingExecution = readerAndAncestors.FirstOrDefault(x => x.Activity.NodeId == activity.NodeId);
+
+            // An execution that already recorded the output wins over any earlier execution of the same activity.
+            if (enclosingExecution != null && outputRegister.TryFindOutputByActivityInstanceId(enclosingExecution.Id, outputName, out value))
+                return true;
+
+            // No enclosing execution recorded the output yet. A self-reference sees the previous execution's output in scope (#9482).
+            var containerIds = readerAndAncestors.Select(x => x.Id);
+            if (outputRegister.TryFindOutputByActivityId(activity.Id, outputName, containerIds, out value))
+                return true;
+
+            // When the reader is the activity itself or runs inside it, report null instead of letting GetOutput fall back to an out-of-scope value.
+            value = null;
+            return enclosingExecution != null;
         }
 
         /// <summary>

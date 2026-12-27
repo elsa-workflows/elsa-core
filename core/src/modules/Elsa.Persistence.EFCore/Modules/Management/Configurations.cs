@@ -59,6 +59,5 @@ internal class Configurations : IEntityTypeConfiguration<WorkflowDefinition>, IE
     {
         builder.HasKey(x => x.TenantId);
         builder.Property(x => x.TenantId).HasMaxLength(450);
-        builder.ToTable("WorkflowDefinitionRegistryGenerations");
     }
 }

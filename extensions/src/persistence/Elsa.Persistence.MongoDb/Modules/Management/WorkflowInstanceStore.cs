@@ -6,6 +6,7 @@ using Elsa.Persistence.MongoDb.Helpers;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
 using JetBrains.Annotations;
@@ -24,14 +25,24 @@ public class MongoWorkflowInstanceStore(MongoDbStore<WorkflowInstance> mongoDbSt
     /// <inheritdoc />
     public async ValueTask<WorkflowInstance?> FindAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
-        return await mongoDbStore.FindManyAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken).FirstOrDefault();
+        return (await mongoDbStore.FindManyAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).FirstOrDefault();
+    }
+
+    private static WorkflowInstance InjectRowTenant(WorkflowInstance instance)
+    {
+        // States persisted before WorkflowState.TenantId existed deserialize without one; the document is the owner of record.
+        // Only a concrete row tenant is injected; the default tenant ("") adds nothing and would
+        // change the serialized state, breaking admission fingerprints recorded at creation.
+        if (instance.WorkflowState != null && !string.IsNullOrEmpty(instance.TenantId))
+            instance.WorkflowState.TenantId ??= instance.TenantId;
+        return instance;
     }
 
     /// <inheritdoc />
     public async ValueTask<Page<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, PageArgs pageArgs, CancellationToken cancellationToken = default)
     {
         var count = await mongoDbStore.CountAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken);
-        var documents = await mongoDbStore.FindManyAsync(query => Paginate(Filter(query, filter), pageArgs), filter.TenantAgnostic, cancellationToken).ToList();
+        var documents = (await mongoDbStore.FindManyAsync(query => Paginate(Filter(query, filter), pageArgs), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).ToList();
         return Page.Of(documents, count);
     }
 
@@ -39,20 +50,20 @@ public class MongoWorkflowInstanceStore(MongoDbStore<WorkflowInstance> mongoDbSt
     public async ValueTask<Page<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, PageArgs pageArgs, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default)
     {
         var count = await mongoDbStore.CountAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken);
-        var documents = await mongoDbStore.FindManyAsync(query => OrderAndPaginate(Filter(query, filter), order, pageArgs), filter.TenantAgnostic, cancellationToken).ToList();
+        var documents = (await mongoDbStore.FindManyAsync(query => OrderAndPaginate(Filter(query, filter), order, pageArgs), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).ToList();
         return Page.Of(documents, count);
     }
 
     /// <inheritdoc />
     public async ValueTask<IEnumerable<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
-        return await mongoDbStore.FindManyAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken).ToList().AsEnumerable();
+        return (await mongoDbStore.FindManyAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).AsEnumerable();
     }
 
     /// <inheritdoc />
     public async ValueTask<IEnumerable<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default)
     {
-        return await mongoDbStore.FindManyAsync(query => Order(Filter(query, filter), order), filter.TenantAgnostic, cancellationToken).ToList().AsEnumerable();
+        return (await mongoDbStore.FindManyAsync(query => Order(Filter(query, filter), order), filter.TenantAgnostic, cancellationToken).ToList()).Select(InjectRowTenant).AsEnumerable();
     }
 
     /// <inheritdoc />
@@ -199,7 +210,14 @@ public class MongoWorkflowInstanceStore(MongoDbStore<WorkflowInstance> mongoDbSt
 
     public async ValueTask AddAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
-        await mongoDbStore.AddAsync(instance, cancellationToken);
+        try
+        {
+            await mongoDbStore.AddAsync(instance, cancellationToken);
+        }
+        catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+        {
+            throw new WorkflowInstanceAlreadyExistsException(instance.Id, ex);
+        }
     }
 
     public async ValueTask UpdateAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)

@@ -17,6 +17,13 @@
     </ItemGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="Elsa.Persistence.EFCore" />
+        <InternalsVisibleTo Include="Elsa.Persistence.Dapper" />
+        <InternalsVisibleTo Include="Elsa.Persistence.MongoDb" />
+
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="..\Elsa.Caching\Elsa.Caching.csproj" />
         <ProjectReference Include="..\Elsa.KeyValues\Elsa.KeyValues.csproj" />
         <ProjectReference Include="..\Elsa.Tenants\Elsa.Tenants.csproj" />

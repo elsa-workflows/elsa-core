@@ -1,9 +1,15 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Elsa.Expressions.Helpers;
 using Elsa.Expressions.Models;
+using Elsa.Extensions;
+using Elsa.Workflows;
+using Elsa.Workflows.Management;
 using Elsa.Workflows.Models;
 using Elsa.UserTasks.Activities;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
+using UserTask = Elsa.UserTasks.Activities.UserTask;
 
 namespace Elsa.UserTasks.UnitTests;
 
@@ -81,4 +87,54 @@ public class UserTaskActionDefinitionJsonTests
         // Literal and missing labels are resolved without evaluating an expression, so no execution context is needed.
         Assert.Equal("approved", action.ResolveLabel(null!));
     }
+
+    // The action list the Studio editor writes, as text. Hand-written on purpose, with one action that has a label, one
+    // without and one with metadata. The Studio test UserTaskActionsJsonTests (Elsa.Studio.UserTasks.Tests) checks that
+    // the editor's codec writes exactly this content, so keep the two in step.
+    private const string EditorActions = """[{"key":"approved","label":"Approve"},{"key":"rejected"},{"key":"escalated","label":"Escalate","metadata":{"queue":"managers","level":2}}]""";
+
+    /// <summary>
+    /// The editor sends the list as a JSON array; the server returns it as JSON text after a save. Both mean the same.
+    /// </summary>
+    [Theory(DisplayName = "An activity's action definitions keep their meaning through the activity serializer, whether the value is an array or JSON text")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActivitySerializer_RoundTripsEditorActions(bool valueAsString)
+    {
+        await using var serviceProvider = await BuildProviderAsync();
+        var serializer = serviceProvider.GetRequiredService<IActivitySerializer>();
+
+        var value = valueAsString ? JsonValue.Create(EditorActions)!.ToJsonString() : EditorActions;
+        var activity = (UserTask)serializer.Deserialize(ActivityJson(value));
+        var reserialized = JsonNode.Parse(serializer.Serialize(activity))!;
+
+        // Compare the meaning, not the format: the stored value may be an array or the same array as text.
+        var stored = reserialized["actionDefinitions"]!["expression"]!["value"]!;
+        var storedActions = stored is JsonValue text && text.TryGetValue<string>(out var json) ? JsonNode.Parse(json)! : stored;
+        Assert.Equal("Literal", (string?)reserialized["actionDefinitions"]!["expression"]!["type"]);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(EditorActions), storedActions), $"The actions changed meaning: {stored.ToJsonString()}");
+
+        var actions = ((IEnumerable<UserTaskActionDefinition>)activity.ActionDefinitions.Expression!.Value.ConvertTo(typeof(IReadOnlyCollection<UserTaskActionDefinition>))!).ToArray();
+
+        Assert.Equal(["approved", "rejected", "escalated"], actions.Select(x => x.Key));
+        Assert.Equal(["Approve", "rejected", "Escalate"], actions.Select(x => x.ResolveLabel(null!)));
+        Assert.Null(actions[0].Metadata);
+        Assert.Equal(["queue", "level"], actions[2].Metadata!.Keys);
+        Assert.Equal("managers", actions[2].Metadata!["queue"]?.ToString());
+        Assert.Equal("2", actions[2].Metadata!["level"]?.ToString());
+    }
+
+    private static async Task<ServiceProvider> BuildProviderAsync()
+    {
+        var services = new ServiceCollection();
+        services.AddElsa(elsa => elsa.UseUserTasks());
+        var serviceProvider = services.BuildServiceProvider();
+
+        // The serializer resolves "Elsa.UserTask" through the activity registry.
+        await serviceProvider.GetRequiredService<IActivityRegistryPopulator>().PopulateRegistryAsync();
+        return serviceProvider;
+    }
+
+    private static string ActivityJson(string actionsValue) =>
+        """{"id":"task1","type":"Elsa.UserTask","version":1,"title":{"typeName":"String","expression":{"type":"Literal","value":"Approve order"}},"actionDefinitions":{"typeName":"ICollection","expression":{"type":"Literal","value":__ACTIONS__}}}""".Replace("__ACTIONS__", actionsValue);
 }

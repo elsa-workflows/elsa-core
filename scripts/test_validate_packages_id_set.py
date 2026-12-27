@@ -15,6 +15,7 @@ from validate_packages_id_set import (
     STUDIO_CONTENT,
     apply_exclude_ids,
     exclusion_dependency_errors,
+    expected_ids_file,
     filename_package_id,
     id_set_errors,
     is_stable_310,
@@ -22,6 +23,7 @@ from validate_packages_id_set import (
     packed_ids,
     parse_exclude_ids,
     resolve_exclude_ids,
+    react_preview_errors,
     studio_content_errors,
 )
 
@@ -48,6 +50,92 @@ class Stable310Tests(unittest.TestCase):
         self.assertEqual(CANONICAL_310.pattern, STABLE_310_PATTERN + r"(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?")
         targets = Path(__file__).resolve().parents[1] / "build/ConsolidatedPackageProof.targets"
         self.assertIn(STABLE_310_PATTERN, targets.read_text(encoding="utf-8"))
+
+
+
+class Stable311Tests(unittest.TestCase):
+    def test_inventory_extends_stable_310_with_react_studio_and_bpmn(self):
+        legacy = set(load_expected_ids(DEFAULT_EXPECTED))
+        expected = set(load_expected_ids(expected_ids_file("3.11.0")))
+        additions = expected - legacy
+
+        self.assertEqual(251, len(expected))
+        self.assertTrue(legacy <= expected)
+        self.assertEqual(18, sum(name.startswith("Elsa.ReactStudio") for name in additions))
+        self.assertEqual({"Elsa.Studio.Bpmn", "Elsa.Studio.Bpmn.BpmnJs"},
+                         {name for name in additions if not name.startswith("Elsa.ReactStudio")})
+
+    def test_package_directory_cannot_supply_another_versions_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "Elsa.3.10.1.nupkg").write_bytes(b"nupkg")
+            with self.assertRaises(SystemExit):
+                packed_ids(directory, "3.11.0")
+
+    def test_react_packages_require_preview_metadata_and_root_source_notice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            package = directory / "Elsa.ReactStudio.Contracts.3.11.0.nupkg"
+            def write_package(tags, license_xml, paths):
+                with zipfile.ZipFile(package, "w") as archive:
+                    archive.writestr("Elsa.ReactStudio.Contracts.nuspec",
+                                     f"<package><metadata>{license_xml}<tags>{tags}</tags></metadata></package>")
+                    for path in paths:
+                        archive.writestr(path, "fixture")
+
+            license_file = '<license type="file">SOURCE-NOTICE.md</license>'
+            paths = ("SOURCE-NOTICE.md", "README.md")
+            for tags, license_xml, assets, valid in (
+                ("Elsa;ReactStudio;Preview", license_file, paths, True),
+                ("Elsa ReactStudio Preview", license_file, paths, True),
+                ("Elsa ReactStudio", license_file, paths, False),
+                ("Elsa;ReactStudio;Preview", '<license type="expression">MIT</license>', paths, False),
+                ("Elsa;ReactStudio;Preview", license_file, ("docs/SOURCE-NOTICE.md", "README.md"), False),
+            ):
+                with self.subTest(tags=tags, license_xml=license_xml, assets=assets):
+                    write_package(tags, license_xml, assets)
+                    self.assertEqual(valid, not react_preview_errors(directory))
+
+
+class Stable312Tests(unittest.TestCase):
+    def test_stable_patches_and_previews_share_the_reviewed_312_inventory(self):
+        expected_file = Path(__file__).with_name("validate_packages_id_set_312.txt")
+        for version in ("3.12.0", "3.12.1", "3.12.0-preview.1", "3.12.4-preview.12"):
+            with self.subTest(version=version):
+                self.assertEqual(expected_file, expected_ids_file(version))
+
+    def test_inventory_extends_stable_311_with_the_rebus_packages(self):
+        previous = set(load_expected_ids(expected_ids_file("3.11.0")))
+        expected = set(load_expected_ids(expected_ids_file("3.12.0")))
+        self.assertEqual(256, len(expected))
+        self.assertTrue(previous <= expected)
+        self.assertEqual({
+            "Elsa.Alterations.Rebus",
+            "Elsa.Caching.Distributed.Rebus",
+            "Elsa.ServiceBus.Rebus",
+            "Elsa.ServiceBus.Rebus.AzureServiceBus",
+            "Elsa.ServiceBus.Rebus.RabbitMq",
+        }, expected - previous)
+
+    def test_baseline_packages_match_the_reviewed_312_id_set(self):
+        baseline = json.loads((Path(__file__).resolve().parent / "integration-program/consolidated-3.12-candidate-inventory-baseline.json").read_text())
+        expected = load_expected_ids(expected_ids_file("3.12.0"))
+        self.assertEqual(sorted(expected), sorted(row["id"] for row in baseline["packages"]))
+        self.assertEqual(256, baseline["evidence"]["package_count"])
+        self.assertEqual(len(baseline["packages"]), baseline["evidence"]["package_count"])
+        self.assertEqual(len(baseline["exclusions"]), baseline["evidence"]["exclusion_count"])
+
+    def test_unsupported_312_shapes_have_no_inventory(self):
+        for version in ("3.12.0-preview.0", "3.12.0-preview.01", "3.12.0-rc1", "3.13.0", "3.12"):
+            with self.subTest(version=version), self.assertRaises(SystemExit):
+                expected_ids_file(version)
+
+    def test_310_and_311_selection_is_unchanged(self):
+        self.assertEqual(DEFAULT_EXPECTED, expected_ids_file(None))
+        self.assertEqual(DEFAULT_EXPECTED, expected_ids_file("3.10.1"))
+        self.assertEqual(Path(__file__).with_name("validate_packages_id_set_311.txt"), expected_ids_file("3.11.4"))
+        with self.assertRaises(SystemExit):
+            expected_ids_file("3.11.0-preview.1")
 
 
 class IdSetTests(unittest.TestCase):
@@ -78,6 +166,23 @@ class IdSetTests(unittest.TestCase):
             directory = Path(temporary)
             self.write_packages(directory, ["Elsa", "Elsa.Workflows.Core"], version="3.10.0-preview.1")
             self.assertEqual(["Elsa", "Elsa.Workflows.Core"], packed_ids(directory))
+
+    def test_packed_ids_are_sorted_ordinally_on_every_platform(self):
+        # Windows pathlib sorts case-insensitively, POSIX by code point, so
+        # Elsa.AI.* and Elsa.Actors.* trade places across OSes (#9258). The
+        # guard must order the IDs by name the same way on every platform.
+        self.assertIn("Elsa.AI.Abstractions", self.expected)
+        self.assertIn("Elsa.Actors.ProtoActor", self.expected)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.write_packages(directory, ["Elsa.Actors.ProtoActor", "Elsa.AI.Abstractions"])
+            self.assertEqual(["Elsa.AI.Abstractions", "Elsa.Actors.ProtoActor"], packed_ids(directory))
+
+    def test_expected_list_is_in_ordinal_order(self):
+        # packed_ids order is compared against this list; the explicit
+        # key=lambda path: path.name sorts keep the POSIX file order on
+        # case-insensitive filesystems too (#9258).
+        self.assertEqual(self.expected, sorted(self.expected))
 
     def test_packed_ids_reject_mixed_versions(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -441,42 +546,22 @@ class SharedPublisherGuardTests(unittest.TestCase):
         self.assertIn("Unexpected (1):", text)
         self.assertIn("Elsa.SamplePackage", text)
 
-    def test_preflight_and_upgrade_workflows_pin_the_same_artifact(self):
-        root = Path(__file__).resolve().parents[1]
-        for relative in (
-            ".github/workflows/consolidated-package-recovery-preflight.yml",
-            ".github/workflows/stable-persisted-workflow-upgrade-proof.yml",
-        ):
-            source = (root / relative).read_text(encoding="utf-8")
-            for value in (
-                str(candidate_input.ARTIFACT),
-                str(candidate_input.RUN),
-                candidate_input.SOURCE,
-                candidate_input.ARCHIVE_SHA256,
-                str(candidate_input.ARCHIVE_SIZE),
-                candidate_input.EXPIRES_AT,
-            ):
-                self.assertIn(value, source)
-            self.assertNotIn("11412848210", source)
-            self.assertNotIn("37456860080", source)
-            self.assertNotIn("ba5b348aa2414fdf7c19d9d8806e87b7c91a4205", source)
-
     def test_both_publishers_run_the_same_id_set_guard_before_push(self):
         root = Path(__file__).resolve().parents[1]
         packages = (root / ".github/workflows/packages.yml").read_text(encoding="utf-8")
-        candidate = (root / ".github/workflows/publish-consolidated-original-candidate.yml").read_text(encoding="utf-8")
+        # The 3.10.0 nuget.org promote and the candidate-promotion Feedz and nuget.org jobs all live in packages.yml.
         self.assertIn(GUARD_COMMAND, packages)
-        self.assertIn(GUARD_COMMAND, candidate)
         self.assertLess(packages.find(GUARD_COMMAND), packages.find("NuGet login (OIDC)"))
-        self.assertLess(
-            candidate.find(GUARD_COMMAND),
-            candidate.find("consolidated_package_executor.py publish"),
-        )
-        for source in (packages, candidate):
-            lowered = source.lower()
-            for marker in ("skip_id_set", "skip_guard", "bypass_id_set", "bypass_guard"):
-                self.assertNotIn(marker, lowered)
-            self.assertNotIn("EXPECTED_IDS", source)
+        candidate = packages[packages.index("  # --- Candidate promotion"):]
+        for job, publish in (("publish_candidate_feedz:", "Publish the candidate to feedz.io"),
+                             ("publish_candidate_nuget:", "NuGet login for the candidate (OIDC)")):
+            section = candidate[candidate.index(job):]
+            self.assertLess(section.find(GUARD_COMMAND), section.find(publish), job)
+        lowered = packages.lower()
+        for marker in ("skip_id_set", "skip_guard", "bypass_id_set", "bypass_guard"):
+            self.assertNotIn(marker, lowered)
+        self.assertNotIn("EXPECTED_IDS", packages)
+        self.assertFalse((root / ".github/workflows/publish-consolidated-original-candidate.yml").exists())
 
 
 class WorkflowConditionTests(unittest.TestCase):
@@ -491,9 +576,9 @@ class WorkflowConditionTests(unittest.TestCase):
         self.assertIn("python3 scripts/validate_packages_id_set.py", source)
         self.assertIn("exclude_ids:", source)
         self.assertIn("EXCLUDE_IDS: ${{ inputs.exclude_ids }}", source)
-        candidate = Path(__file__).resolve().parents[1] / ".github/workflows/publish-consolidated-original-candidate.yml"
-        self.assertNotIn("exclude_ids", candidate.read_text(encoding="utf-8"))
-        self.assertNotIn("EXCLUDE_IDS", candidate.read_text(encoding="utf-8"))
+        # Feedz never sets EXCLUDE_IDS, in the candidate-promotion Feedz job either.
+        feedz = source[source.index("  publish_candidate_feedz:"):source.index("  publish_candidate_nuget:")]
+        self.assertNotIn("EXCLUDE_IDS", feedz)
         compile_if = (
             "if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish_nuget"
             " && startsWith(github.ref, 'refs/tags/3.10.') && !contains(github.ref_name, '-')) }}"

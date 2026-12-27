@@ -1,4 +1,6 @@
 using System.Runtime.CompilerServices;
+using Elsa.Caching;
+using Elsa.Common.Multitenancy;
 using Elsa.Common.DistributedHosting;
 using Elsa.Expressions.Contracts;
 using Elsa.Extensions;
@@ -12,7 +14,9 @@ using Elsa.Workflows.Runtime.Comparers;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Notifications;
+using Elsa.Workflows.Runtime.Stores;
 using Medallion.Threading;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Open.Linq.AsyncExtensions;
@@ -21,7 +25,7 @@ using Elsa.Common.Serialization;
 namespace Elsa.Workflows.Runtime;
 
 /// <inheritdoc />
-public class TriggerIndexer : ITriggerIndexer
+public partial class TriggerIndexer : ITriggerIndexer, ISharedTriggerReconciler
 {
     private readonly IActivityVisitor _activityVisitor;
     private readonly IWorkflowDefinitionService _workflowDefinitionService;
@@ -73,43 +77,85 @@ public class TriggerIndexer : ITriggerIndexer
     /// <inheritdoc />
     public async Task DeleteTriggersAsync(TriggerFilter filter, CancellationToken cancellationToken = default)
     {
-        var triggers = (await _triggerStore.FindManyAsync(filter, cancellationToken)).ToList();
-        var workflowDefinitionVersionIds = triggers.Select(x => x.WorkflowDefinitionVersionId).Distinct().ToList();
+        var triggers = await FindTriggersToDeleteAsync(filter, cancellationToken);
 
-        foreach (var workflowDefinitionVersionId in workflowDefinitionVersionIds)
+        foreach (var group in triggers.GroupBy(trigger => trigger.WorkflowDefinitionVersionId))
         {
             try
             {
-                var workflowGraph = await _workflowDefinitionService.FindWorkflowGraphAsync(workflowDefinitionVersionId, cancellationToken);
-
+                var workflowGraph = await _workflowDefinitionService.FindWorkflowGraphAsync(group.Key, cancellationToken);
                 if (workflowGraph == null)
+                {
+                    if (filter.RequireCompleteCleanup)
+                    {
+                        throw new InvalidOperationException("The workflow graph is unavailable for trigger cleanup.");
+                    }
+
+                    continue;
+                }
+
+                // Without the authority to delete tenant-agnostic definitions, the version is not deleted: these are the tenant's copies of its triggers.
+                if (IsSharedDefinition(workflowGraph.Workflow) && !SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition)))
                     continue;
 
-                await DeleteTriggersAsync(workflowGraph.Workflow, cancellationToken);
+                await RemoveTriggersAsync(workflowGraph.Workflow, group.ToList(), filter.RequireCompleteCleanup, cancellationToken);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!filter.RequireCompleteCleanup && ex is not OperationCanceledException)
             {
-                _logger.LogWarning(ex, "Failed to load workflow graph for workflow definition version {WorkflowDefinitionVersionId}. Skipping trigger deletion for this workflow.", workflowDefinitionVersionId);
+                _logger.LogWarning(ex, "Failed to clean up triggers for workflow definition version {WorkflowDefinitionVersionId}.", group.Key);
             }
+        }
+
+        await DeleteTenantCopiesOfDeletedSharedDefinitionsAsync(filter, cancellationToken);
+
+        // Retry this signal even when the trigger rows were removed by a prior attempt.
+        if (filter.RequireCompleteCleanup && _serviceProvider.GetService<ICacheManager>() is { } cacheManager)
+        {
+            await cacheManager.TriggerTokenAsync(CachingTriggerStore.RequiredRemovalCacheInvalidationTokenKey);
         }
     }
 
     /// <inheritdoc />
-    public async Task<IndexedWorkflowTriggers> IndexTriggersAsync(WorkflowDefinition definition, CancellationToken cancellationToken = default)
+    public Task<IndexedWorkflowTriggers> IndexTriggersAsync(WorkflowDefinition definition, CancellationToken cancellationToken = default)
+    {
+        return IndexTriggersAsync(definition, true, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The scheduled triggers of a tenant-agnostic workflow definition are reconciled for every active tenant.
+    /// </remarks>
+    public Task<IndexedWorkflowTriggers> IndexTriggersAsync(Workflow workflow, CancellationToken cancellationToken = default)
+    {
+        return IndexTriggersAsync(workflow, true, cancellationToken);
+    }
+
+    /// <summary>
+    /// Indexes the triggers of the specified workflow definition. For a tenant-agnostic definition, <paramref name="allTenants"/> selects
+    /// whether its scheduled triggers are reconciled for every active tenant or for the current tenant only.
+    /// </summary>
+    internal async Task<IndexedWorkflowTriggers> IndexTriggersAsync(WorkflowDefinition definition, bool allTenants, CancellationToken cancellationToken)
     {
         var workflowGraph = await _workflowDefinitionService.MaterializeWorkflowAsync(definition, cancellationToken);
-        return await IndexTriggersAsync(workflowGraph.Workflow, cancellationToken);
+        return await IndexTriggersAsync(workflowGraph.Workflow, allTenants, cancellationToken);
     }
 
-    /// <inheritdoc />
-    public async Task<IndexedWorkflowTriggers> IndexTriggersAsync(Workflow workflow, CancellationToken cancellationToken = default)
+    /// <inheritdoc cref="IndexTriggersAsync(WorkflowDefinition, bool, CancellationToken)"/>
+    internal async Task<IndexedWorkflowTriggers> IndexTriggersAsync(Workflow workflow, bool allTenants, CancellationToken cancellationToken)
     {
         // Use distributed lock to prevent concurrent trigger indexing race conditions
-        var lockResource = $"trigger-indexer:{workflow.Identity.DefinitionId}";
-        await using (await _distributedLockProvider.AcquireLockAsync(lockResource, _lockingOptions.LockAcquisitionTimeout, cancellationToken))
+        await using (await AcquireDefinitionLockAsync(workflow.Identity.DefinitionId, cancellationToken))
         {
-            return await IndexTriggersInternalAsync(workflow, cancellationToken);
+            return IsSharedDefinition(workflow)
+                ? await IndexSharedDefinitionTriggersAsync(workflow, allTenants, cancellationToken)
+                : await IndexTriggersInternalAsync(workflow, cancellationToken);
         }
+    }
+
+    private async Task<IAsyncDisposable> AcquireDefinitionLockAsync(string definitionId, CancellationToken cancellationToken)
+    {
+        var lockResource = $"trigger-indexer:{definitionId}";
+        return await _distributedLockProvider.AcquireLockAsync(lockResource, _lockingOptions.LockAcquisitionTimeout, cancellationToken);
     }
 
     private async Task<IndexedWorkflowTriggers> IndexTriggersInternalAsync(Workflow workflow, CancellationToken cancellationToken)
@@ -132,6 +178,11 @@ public class TriggerIndexer : ITriggerIndexer
 
         // Publish event.
         await _notificationSender.SendAsync(new WorkflowTriggersIndexed(indexedWorkflow), cancellationToken);
+
+        // A tenant whose own definition is no longer published stops overriding a tenant-agnostic definition with the same ID.
+        if (IsTenancyEnabled && !workflow.Publication.IsPublished)
+            await ReconcileTenantCopiesOfPublishedSharedDefinitionAsync(workflow.Identity.DefinitionId, false, cancellationToken);
+
         return indexedWorkflow;
     }
 
@@ -141,23 +192,20 @@ public class TriggerIndexer : ITriggerIndexer
         return await GetTriggersInternalAsync(workflow, cancellationToken).ToListAsync(cancellationToken);
     }
     
-    private async Task DeleteTriggersAsync(Workflow workflow, CancellationToken cancellationToken = default)
-    {
-        var emptyTriggerList = new List<StoredTrigger>(0);
-        var currentTriggers = await GetCurrentTriggersAsync(workflow.Identity.DefinitionId, cancellationToken).ToList();
-        var diff = Diff.For(currentTriggers, emptyTriggerList, _triggerEqualityComparer);
-        await _triggerStore.ReplaceAsync(diff.Removed, diff.Added, cancellationToken);
-        var indexedWorkflow = new IndexedWorkflowTriggers(workflow, emptyTriggerList, currentTriggers, emptyTriggerList);
-        await _notificationSender.SendAsync(new WorkflowTriggersIndexed(indexedWorkflow), cancellationToken);
-    }
-
     private async Task<IEnumerable<StoredTrigger>> GetCurrentTriggersAsync(string workflowDefinitionId, CancellationToken cancellationToken)
     {
         var filter = new TriggerFilter
         {
             WorkflowDefinitionId = workflowDefinitionId
         };
-        return await _triggerStore.FindManyAsync(filter, cancellationToken);
+        var triggers = await _triggerStore.FindManyAsync(filter, cancellationToken);
+
+        // The tenant's view includes the rows of tenant-agnostic definitions, which are never the tenant's own current rows.
+        if (!IsTenancyEnabled)
+            return triggers;
+
+        var tenantId = CurrentTenantId;
+        return triggers.Where(x => IsOwnedBy(x, tenantId)).ToList();
     }
 
     private async IAsyncEnumerable<StoredTrigger> GetTriggersInternalAsync(Workflow workflow, [EnumeratorCancellation] CancellationToken cancellationToken = default)

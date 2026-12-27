@@ -1,3 +1,4 @@
+using System.Data;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Text.Json.Serialization;
@@ -5,6 +6,7 @@ using Elsa.Common.Entities;
 using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
+using Elsa.Persistence.EFCore.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
@@ -14,6 +16,8 @@ using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
 using JetBrains.Annotations;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Open.Linq.AsyncExtensions;
 
@@ -125,6 +129,164 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
     }
 
     /// <inheritdoc />
+    public async Task<bool> TryAddAsync(WorkflowDefinition definition, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await store.AddAsync(definition, OnSaveAsync, cancellationToken);
+            return true;
+        }
+        catch (DbUpdateException ex) when (DbExceptionClassifier.IsDuplicateKey(ex))
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> TryRetractAsync(WorkflowDefinition expected, CancellationToken cancellationToken = default)
+    {
+        await using var dbContext = await store.CreateDbContextAsync(cancellationToken);
+        var updated = await dbContext.WorkflowDefinitions.WhereTenantCanWrite(dbContext)
+            .Where(x => x.Id == expected.Id && x.DefinitionId == expected.DefinitionId && x.Version == expected.Version &&
+                        x.TenantId == expected.TenantId && x.IsPublished && x.IsReadonly == expected.IsReadonly &&
+                        (x.IsSystem == expected.IsSystem || (!expected.IsSystem && x.IsSystem == null!)))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.IsPublished, false), cancellationToken);
+
+        return updated == 1;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>In a joined ambient transaction, a write failure aborts the transaction and propagates the exception.</remarks>
+    public Task<bool> TryPublishAsync(WorkflowDefinition definition, Func<IReadOnlyCollection<WorkflowDefinition>, bool> matchesExpected,
+        CancellationToken cancellationToken = default) =>
+        TryWriteLatestAsync(definition, matchesExpected, promoteDraft: false, cancellationToken);
+
+    /// <inheritdoc />
+    /// <remarks>In a joined ambient transaction, a write failure aborts the transaction and propagates the exception.</remarks>
+    public Task<bool> TryPromoteExistingDraftAsync(WorkflowDefinition definition, Func<IReadOnlyCollection<WorkflowDefinition>, bool> matchesExpected,
+        CancellationToken cancellationToken = default) =>
+        TryWriteLatestAsync(definition, matchesExpected, promoteDraft: true, cancellationToken);
+
+    private async Task<bool> TryWriteLatestAsync(WorkflowDefinition definition, Func<IReadOnlyCollection<WorkflowDefinition>, bool> matchesExpected,
+        bool promoteDraft, CancellationToken cancellationToken)
+    {
+        await using var dbContext = await store.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await BeginOwnTransactionAsync(dbContext, IsolationLevel.Serializable, cancellationToken);
+        // Compare and retire only the versions of the tenant that owns the proposed version (TenantVisibility.CanReplace).
+        // The tenant view also shows the "*" versions that share the definition ID; a tenant override must leave them published.
+        var ownerTenantId = definition.TenantId.NormalizeTenantId();
+        var ownerIsDefaultTenant = ownerTenantId == Tenant.DefaultTenantId;
+        var versions = dbContext.WorkflowDefinitions.Where(version => version.DefinitionId == definition.DefinitionId &&
+            (version.TenantId == ownerTenantId || ownerIsDefaultTenant && version.TenantId == null) &&
+            (version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished)));
+        var current = await versions.AsTracking().ToListAsync(cancellationToken);
+        if (current.Count == 0 || await versions.WhereTenantCanWrite(dbContext).CountAsync(cancellationToken) != current.Count)
+            return false;
+
+        foreach (var version in current)
+            await OnLoadAsync(dbContext, version, cancellationToken);
+        if (!matchesExpected(current))
+            return false;
+
+        var replacing = current.SingleOrDefault(version => version.Id == definition.Id);
+        if (promoteDraft && (current.Count != 2 || replacing == null || replacing.IsLatest || replacing.IsPublished || replacing.IsReadonly ||
+                             replacing.IsSystem || current.Any(version => version.TenantId.NormalizeTenantId() != replacing.TenantId.NormalizeTenantId()) ||
+                             !definition.IsLatest || definition.IsPublished))
+        {
+            return false;
+        }
+
+        if (replacing != null)
+        {
+            if (replacing.TenantId != definition.TenantId || replacing.Version != definition.Version)
+                return false;
+
+            var entry = dbContext.Entry(replacing);
+            entry.CurrentValues.SetValues(definition);
+            entry.Property("Data").CurrentValue = SerializeState(definition);
+            entry.Property("UsableAsActivity").CurrentValue = definition.Options.UsableAsActivity;
+        }
+        else
+        {
+            if (definition.TenantId.NormalizeTenantId() != dbContext.TenantId.NormalizeTenantId() &&
+                !(definition.TenantId == Tenant.AgnosticTenantId && SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition))))
+                return false;
+
+            dbContext.WorkflowDefinitions.Add(definition);
+            await OnSaveAsync(dbContext, definition, cancellationToken);
+        }
+
+        foreach (var version in current.Where(version => version.Id != definition.Id))
+        {
+            if (!promoteDraft)
+            {
+                version.IsPublished = false;
+            }
+            version.IsLatest = false;
+        }
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await CommitOwnTransactionAsync(transaction, cancellationToken);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException) when (transaction != null)
+        {
+            return false;
+        }
+        catch (DbUpdateException exception) when (transaction != null && DbExceptionClassifier.IsDuplicateKey(exception))
+        {
+            return false;
+        }
+        catch (Exception exception) when (transaction == null)
+        {
+            AbortJoinedTransaction(exception);
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
+    public bool SupportsDeletion(WorkflowDefinitionDeletionPlan plan) => true;
+
+    /// <inheritdoc />
+    /// <remarks>In a joined ambient transaction, a write failure aborts the transaction and propagates the exception.</remarks>
+    public async Task<bool> TryDeleteAsync(WorkflowDefinitionDeletionPlan plan, CancellationToken cancellationToken = default)
+    {
+        await using var dbContext = await store.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await BeginOwnTransactionAsync(dbContext, IsolationLevel.Serializable, cancellationToken);
+        var current = await dbContext.WorkflowDefinitions.AsTracking().Where(version => plan.DefinitionIds.Contains(version.DefinitionId)).ToListAsync(cancellationToken);
+        if (!plan.Matches(current))
+            return false;
+
+        var removedIds = plan.Deleted.Select(version => version.Id).ToArray();
+        var promotedIds = plan.Promoted.Select(version => version.Id).ToArray();
+        var changedIds = removedIds.Concat(promotedIds).ToArray();
+        if (await dbContext.WorkflowDefinitions.WhereTenantCanWrite(dbContext).CountAsync(version => changedIds.Contains(version.Id), cancellationToken) != changedIds.Length)
+            return false;
+
+        dbContext.WorkflowDefinitions.RemoveRange(current.Where(version => removedIds.Contains(version.Id)));
+        foreach (var survivor in current.Where(version => promotedIds.Contains(version.Id)))
+            survivor.IsLatest = true;
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await CommitOwnTransactionAsync(transaction, cancellationToken);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException) when (transaction != null)
+        {
+            return false;
+        }
+        catch (Exception exception) when (transaction == null)
+        {
+            AbortJoinedTransaction(exception);
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
     public async Task SaveManyAsync(IEnumerable<WorkflowDefinition> definitions, CancellationToken cancellationToken = default)
     {
         await store.SaveManyAsync(definitions, OnSaveAsync, cancellationToken);
@@ -138,14 +300,14 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         CancellationToken cancellationToken = default)
     {
         await using var dbContext = await store.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await using var transaction = await BeginOwnTransactionAsync(dbContext, null, cancellationToken);
 
         var queryable = Filter(dbContext.WorkflowDefinitions.AsTracking(), filter);
 
         if (filter.TenantAgnostic)
             queryable = queryable.IgnoreQueryFilters();
 
-        var current = await queryable.OrderBy(x => x.CreatedAt).FirstOrDefaultAsync(cancellationToken);
+        var current = await queryable.WhereTenantCanWrite(dbContext).OrderBy(x => x.CreatedAt).FirstOrDefaultAsync(cancellationToken);
 
         if (current == null)
             return WorkflowDefinitionUpdateResult.NotFound();
@@ -155,11 +317,7 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         if (!matchesExpected(current))
             return WorkflowDefinitionUpdateResult.Conflict();
 
-        var expectedId = current.Id;
-        var expectedVersion = current.Version;
-        var expectedStringData = current.StringData;
-        var expectedName = current.Name;
-        var expectedDescription = current.Description;
+        var expected = current.ShallowClone();
         var expectedData = (string?)dbContext.Entry(current).Property("Data").CurrentValue;
 
         // Preserve shadow state while loading, then keep the callback outside change tracking.
@@ -169,31 +327,44 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         var nextData = SerializeState(next);
         var nextUsableAsActivity = next.Options.UsableAsActivity;
 
-        if (next.Id != expectedId)
+        if (next.Id != expected.Id)
         {
-            var unmarked = await dbContext.WorkflowDefinitions
-                .Where(MatchesLoadedSnapshot(expectedId, expectedVersion, expectedStringData, expectedName, expectedDescription, expectedData))
-                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.IsLatest, false), cancellationToken);
+            try
+            {
+                var unmarked = await dbContext.WorkflowDefinitions.WhereTenantCanWrite(dbContext)
+                    .Where(MatchesLoadedSnapshot(dbContext, expected, expectedData))
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.IsLatest, false), cancellationToken);
 
-            if (unmarked == 0)
-                return WorkflowDefinitionUpdateResult.Conflict();
+                if (unmarked == 0)
+                    return WorkflowDefinitionUpdateResult.Conflict();
 
-            next.TenantId ??= dbContext.TenantId.NormalizeTenantId();
-            dbContext.WorkflowDefinitions.Add(next);
-            dbContext.Entry(next).Property("Data").CurrentValue = nextData;
-            dbContext.Entry(next).Property("UsableAsActivity").CurrentValue = nextUsableAsActivity;
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+                next.TenantId ??= dbContext.TenantId.NormalizeTenantId();
+                dbContext.WorkflowDefinitions.Add(next);
+                dbContext.Entry(next).Property("Data").CurrentValue = nextData;
+                dbContext.Entry(next).Property("UsableAsActivity").CurrentValue = nextUsableAsActivity;
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception exception) when (transaction == null)
+            {
+                AbortJoinedTransaction(exception);
+                throw;
+            }
+
+            await CommitOwnTransactionAsync(transaction, cancellationToken);
             return WorkflowDefinitionUpdateResult.Updated(next);
         }
 
-        var updated = await dbContext.WorkflowDefinitions
-            .Where(MatchesLoadedSnapshot(expectedId, expectedVersion, expectedStringData, expectedName, expectedDescription, expectedData))
+        var updated = await dbContext.WorkflowDefinitions.WhereTenantCanWrite(dbContext)
+            .Where(MatchesLoadedSnapshot(dbContext, expected, expectedData))
             .ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(x => x.Name, next.Name)
                     .SetProperty(x => x.Description, next.Description)
                     .SetProperty(x => x.StringData, next.StringData)
+                    .SetProperty(x => x.MaterializerName, next.MaterializerName)
+                    .SetProperty(x => x.OriginalSource, next.OriginalSource)
+                    .SetProperty(x => x.ToolVersion, next.ToolVersion)
+                    .SetProperty(x => x.IsReadonly, next.IsReadonly)
                     .SetProperty(x => EF.Property<string?>(x, "Data"), nextData)
                     .SetProperty(x => EF.Property<bool?>(x, "UsableAsActivity"), nextUsableAsActivity),
                 cancellationToken);
@@ -201,30 +372,106 @@ public class EFCoreWorkflowDefinitionStore(EntityStore<ManagementElsaDbContext, 
         if (updated == 0)
             return WorkflowDefinitionUpdateResult.Conflict();
 
-        await transaction.CommitAsync(cancellationToken);
+        await CommitOwnTransactionAsync(transaction, cancellationToken);
         return WorkflowDefinitionUpdateResult.Updated(next);
     }
 
     /// <summary>
-    /// The loaded snapshot <see cref="TryUpdateLatestAsync"/> will only overwrite: identity, the ETag-covered
-    /// graph, the serialized <c>Data</c> blob (source XML, variables, options) and the name/description columns
-    /// a metadata-only save changes. The row must still be <c>IsLatest</c> so a published→draft loser
-    /// is Conflict rather than a unique-key failure on <c>(DefinitionId, Version)</c>. Zero rows means
-    /// another writer got there first.
+    /// Begins a transaction this store owns, or returns <c>null</c> after joining the caller's ambient transaction.
     /// </summary>
-    private static Expression<Func<WorkflowDefinition, bool>> MatchesLoadedSnapshot(
-        string expectedId,
-        int expectedVersion,
-        string? expectedStringData,
-        string? expectedName,
-        string? expectedDescription,
-        string? expectedData) =>
-        x => x.Id == expectedId
-             && x.Version == expectedVersion
+    /// <remarks>
+    /// EF Core cannot begin a transaction on a connection enlisted in an ambient <see cref="System.Transactions.Transaction"/>.
+    /// Inside one, the writes join it and the caller decides whether they commit. The connection is enlisted explicitly,
+    /// because a connection string can turn automatic enlistment off (<c>Enlist=false</c>), and a write that did not join
+    /// would commit on its own and survive the caller's rollback. A connection that cannot enlist fails before writing.
+    /// A method that needs serializable isolation refuses a weaker ambient transaction rather than run with less
+    /// protection than it relies on.
+    /// </remarks>
+    private static async Task<IDbContextTransaction?> BeginOwnTransactionAsync(DbContext dbContext, IsolationLevel? isolationLevel, CancellationToken cancellationToken)
+    {
+        var ambientTransaction = System.Transactions.Transaction.Current;
+
+        if (ambientTransaction == null)
+        {
+            return isolationLevel is { } level
+                ? await dbContext.Database.BeginTransactionAsync(level, cancellationToken)
+                : await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        }
+
+        if (isolationLevel == IsolationLevel.Serializable && ambientTransaction.IsolationLevel != System.Transactions.IsolationLevel.Serializable)
+            throw new InvalidOperationException("This workflow definition write requires a serializable transaction when it runs inside an ambient transaction.");
+
+        await dbContext.Database.OpenConnectionAsync(cancellationToken);
+
+        try
+        {
+            dbContext.Database.GetDbConnection().EnlistTransaction(ambientTransaction);
+        }
+        catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException)
+        {
+            throw new InvalidOperationException("This workflow definition write runs inside an ambient transaction, but its database connection could not join it.", exception);
+        }
+
+        // EF Core does not see an explicit enlistment, and would otherwise begin its own transaction for a multi-statement save.
+        dbContext.Database.AutoTransactionBehavior = AutoTransactionBehavior.Never;
+        return null;
+    }
+
+    /// <summary>
+    /// Aborts the caller's ambient transaction after a joined write failed part of the way through.
+    /// </summary>
+    /// <remarks>
+    /// A write of several statements has no transaction of its own inside an ambient one, and some databases (Oracle)
+    /// keep the statements that succeeded. Rethrowing alone would let a caller that handles the exception complete its
+    /// scope and commit half of the write, for example a definition with no latest version. Aborting the transaction
+    /// makes the caller's scope throw <see cref="System.Transactions.TransactionAbortedException"/> instead.
+    /// </remarks>
+    private static void AbortJoinedTransaction(Exception exception) => System.Transactions.Transaction.Current?.Rollback(exception);
+
+    /// <summary>
+    /// Commits a transaction this store began. A joined ambient transaction is committed by its owner.
+    /// </summary>
+    private static Task CommitOwnTransactionAsync(IDbContextTransaction? transaction, CancellationToken cancellationToken) =>
+        transaction?.CommitAsync(cancellationToken) ?? Task.CompletedTask;
+
+    /// <summary>
+    /// Compares the stored graph, metadata and access flags before applying a draft mutation.
+    /// </summary>
+    private static Expression<Func<WorkflowDefinition, bool>> MatchesLoadedSnapshot(DbContext dbContext, WorkflowDefinition expected, string? expectedData)
+    {
+        var matchesColumns = MatchesLoadedColumns(expected, expectedData);
+        var matchesGraph = MatchesLoadedGraph(dbContext, expected.StringData);
+        var row = matchesColumns.Parameters[0];
+        var graph = ReplacingExpressionVisitor.Replace(matchesGraph.Parameters[0], row, matchesGraph.Body);
+        return Expression.Lambda<Func<WorkflowDefinition, bool>>(Expression.AndAlso(matchesColumns.Body, graph), row);
+    }
+
+    /// <summary>
+    /// Compares the stored graph exactly. Where the provider stores it in a native JSON column, this goes through
+    /// <see cref="WorkflowDefinitionDbFunctions.JsonTextEquals"/>, which compares the database's own serialization of
+    /// both sides. A null graph is compared with <c>IS NULL</c>.
+    /// </summary>
+    private static Expression<Func<WorkflowDefinition, bool>> MatchesLoadedGraph(DbContext dbContext, string? expectedStringData)
+    {
+        if (expectedStringData == null || dbContext.Model.FindDbFunction(WorkflowDefinitionDbFunctions.JsonTextEqualsMethod) == null)
+            return x => x.StringData == expectedStringData;
+
+        return x => WorkflowDefinitionDbFunctions.JsonTextEquals(x.StringData, expectedStringData);
+    }
+
+    private static Expression<Func<WorkflowDefinition, bool>> MatchesLoadedColumns(WorkflowDefinition expected, string? expectedData) =>
+        x => x.Id == expected.Id
+             && x.Version == expected.Version
              && x.IsLatest
-             && x.StringData == expectedStringData
-             && x.Name == expectedName
-             && x.Description == expectedDescription
+             && x.Name == expected.Name
+             && x.Description == expected.Description
+             && x.MaterializerName == expected.MaterializerName
+             && x.OriginalSource == expected.OriginalSource
+             && x.ToolVersion == expected.ToolVersion
+             && x.IsReadonly == expected.IsReadonly
+             && (x.IsSystem == expected.IsSystem || (!expected.IsSystem && x.IsSystem == null!))
+             && x.IsPublished == expected.IsPublished
+             && x.TenantId == expected.TenantId
              && EF.Property<string?>(x, "Data") == expectedData;
 
     /// <inheritdoc />

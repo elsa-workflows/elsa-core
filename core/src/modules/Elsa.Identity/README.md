@@ -100,7 +100,7 @@ Code-first hosts do not bind a `DefaultAdminUser` configuration section automati
 - If a user with `AdminUserName` already exists, it is left unchanged. Changing `AdminPassword` later does not change the stored password, so rotate the password with `PUT /identity/users/{id}`.
 - If `AdminUserName` or `AdminPassword` is empty, the role is still created or updated, but user creation is skipped with a warning.
 - Do not keep development defaults in production, and prefer environment variables or a secret manager for admin credentials.
-- If no users exist and neither a default admin (`AdminUserName` and `AdminPassword`) nor an admin API key is configured, startup logs an error naming both options. Until one of them is configured, unauthenticated requests to permission-protected management endpoints get 401, and authenticated callers without the required permission get 403.
+- Startup logs an error when no recognized sign-in path is configured and the user store is empty. A recognized path is a configuration-backed user with a name, password hash and salt while the configuration-based user provider is the active provider (`UsersOptions`. The elsa-server template binds `Identity:Users` only with the static feature model; the shell feature model uses the store-based provider and does not bind that section); an admin user name and password while the admin user provider is the active provider (`AdminUserProviderOptions`, the `Identity:AdminUser` section the server host binds); a seeded administrator (`AdminUserName` and `AdminPassword`); or an admin API key. Options that remain after `UseStoreBasedUserProvider()` do not count, and a configuration user with no password hash or salt does not count. When the same name appears more than once, only the first entry for that name is checked, in configuration order. A later duplicate with a password hash and salt does not count when that first entry lacks credentials. A store that already contains users is outside this check, including when those users have no local credentials and external authentication is unavailable. The error names the seeded-admin and API-key options. Until one of these paths is in place, unauthenticated requests to permission-protected management endpoints get 401, and authenticated callers without the required permission get 403.
 
 ## Admin API Key Bootstrap
 
@@ -111,14 +111,26 @@ You can also bootstrap with the built-in `AdminApiKeyProvider`. It accepts one e
 
 Enabling the admin API key replaces the default, application-based `DefaultApiKeyProvider`. While it is enabled, API keys issued to applications through `/identity/applications` are not accepted. Treat the admin key as a bootstrap or break-glass credential: create users, roles and applications with it, then turn it off.
 
+Tenant registry operations require both the relevant `tenants` permission and a trusted host administrator claim. The configured admin API key carries host authority. A deployment that uses a custom authentication scheme can issue `elsa:host_administrator` with the value `true` to host operators. Tenant-bound credentials and wildcard permissions inside a tenant cannot confer host authority. Tenant IDs and ownership are immutable, and the default tenant cannot be deleted through the registry API.
+
+Tenant API responses contain directory metadata and an empty configuration object. Configuration supplied in create and update requests is write-only. Omit configuration during a metadata update to preserve the stored values, or supply an explicit configuration object to replace them.
+
 Turning it off:
 
 - Code-first hosts: delete the `UseAdminApiKey(...)` or `UseDevelopmentAdminApiKey()` call, or switch back with `UseApiKeyAuthorization<DefaultApiKeyProvider>()`. Do not use `UseAdminApiKey("")`: it keeps the admin provider active, and that provider then rejects every API key.
 - Shell-based hosts: clear `AdminApiKey` and leave `UseDevelopmentAdminApiKey` off. This restores `DefaultApiKeyProvider`.
 
+An application API key authenticates in the tenant recorded on the application. A stored application in a named tenant needs a matching request hint, such as a tenant header enabled in the resolver pipeline, or an existing tenant context for credential lookup. A configured key can identify its tenant directly. Tenant-bound requests require a registered tenant and compatible request hints, including in deployments that otherwise allow default fallback.
+
 ## Secret Hashing
 
 New identity passwords, client secrets, and API keys are hashed with PBKDF2-SHA256 using 600,000 iterations, a per-record salt, and version metadata. Existing legacy SHA-256 hashes remain valid and are upgraded opportunistically after a successful user login or API-key validation.
+
+## Local password attempt limits
+
+The built-in credentials validator shares a failure budget across direct and broker-local sign-in. The default limits are 10 failed or concurrent attempts per tenant and username, and 100 per server-observed source address, in a one-minute window. The process tracks at most 4,096 accounts and 4,096 sources per window. After a limit is reached, the route returns its ordinary invalid-credentials response. Successful validation releases its own reservation.
+
+Configure `LocalPasswordAttemptOptions` in code-first hosts or `Identity:LocalPasswordAttempts` in shell hosts. A multi-node deployment that needs one shared budget should register a distributed `ILocalPasswordAttemptLimiter` before enabling Identity, or apply equivalent limits across both routes at a trusted ingress. Custom credentials validators and direct callers that construct the validator themselves must opt into the shared limiter or provide equivalent protection. When using a reverse proxy, configure ASP.NET Core forwarded headers to trust only the intended proxies so the server-observed source address represents the caller.
 
 ## External Authentication Compatibility
 
