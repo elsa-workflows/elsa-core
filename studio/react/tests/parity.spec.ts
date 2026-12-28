@@ -221,7 +221,9 @@ test("workflow settings, variable defaults and outcomes reach the normal save fl
 test("the add button on an activity port is large enough and visible when focused", async ({ page }) => {
   await editorFixture(page);
   const add = page.locator('.react-flow__node[data-id="alpha"]').getByRole("button", { name: "Add activity after Done", exact: true });
-  await expect(add).toHaveCSS("opacity", "0");
+  // Without hover, as in headless Firefox on Linux, the button is always visible.
+  const canHover = await page.evaluate(() => !matchMedia("(hover: none)").matches);
+  await expect(add).toHaveCSS("opacity", canHover ? "0" : "1");
   await add.focus();
   await expect(add).toHaveCSS("opacity", "1");
   const size = await add.evaluate((button: HTMLElement) => [button.offsetWidth, button.offsetHeight]);
