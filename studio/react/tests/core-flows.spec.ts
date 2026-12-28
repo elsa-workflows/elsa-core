@@ -334,3 +334,35 @@ test("sign-in, list, create, edit, save, publish, run, journal and settings", as
   await expect(page.getByRole("heading", { name: "Appearance", exact: true })).toBeVisible();
   await expect(page.getByRole("radiogroup", { name: "Appearance mode" })).toBeVisible();
 });
+
+test("the sign-in page names the connected server at every width", async ({ page }) => {
+  await installStudioBackend(page);
+  for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto("/studio-preview/login");
+    await expect(page.getByLabel("Username", { exact: true })).toBeVisible();
+    await expect(page.getByText(api, { exact: true }).filter({ visible: true })).toHaveCount(1);
+  }
+});
+
+test("the empty workflow list and an empty search offer a next step", async ({ page }) => {
+  await installStudioBackend(page);
+  await page.goto("/studio-preview/");
+  await signIn(page);
+  await page.getByRole("link", { name: "Definitions", exact: true }).click();
+  await page.getByRole("button", { name: "Create your first workflow", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "Create workflow", exact: true });
+  await expect(create).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(create).toHaveCount(0);
+
+  const search = page.getByPlaceholder("Search by name, description or id…");
+  await search.fill("no-such-workflow");
+  await expect(page.getByText("No workflows match your search.", { exact: true })).toBeVisible();
+  await page.getByRole("cell").getByRole("button", { name: "Clear search", exact: true }).click();
+  await expect(search).toHaveValue("");
+  await expect(page.getByText("No workflows yet", { exact: true })).toBeVisible();
+
+  await page.getByRole("tab", { name: "Drafts", exact: true }).click();
+  await expect(page.getByText("No workflows match this filter.", { exact: true })).toBeVisible();
+});

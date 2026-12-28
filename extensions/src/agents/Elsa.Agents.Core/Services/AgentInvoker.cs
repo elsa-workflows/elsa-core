@@ -1,6 +1,5 @@
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
-using Microsoft.SemanticKernel.Connectors.OpenAI;
 using Microsoft.SemanticKernel.PromptTemplates.Handlebars;
 
 #pragma warning disable SKEXP0010
@@ -36,30 +35,12 @@ public class AgentInvoker(IKernelConfigProvider kernelConfigProvider, IAgentFact
 
         var templateFactory = new HandlebarsPromptTemplateFactory();
         var promptTemplate = templateFactory.Create(promptTemplateConfig);
-        var executionSettings = agentConfig.ExecutionSettings;
-        var promptExecutionSettings = new OpenAIPromptExecutionSettings
-        {
-            Temperature = executionSettings.Temperature,
-            TopP = executionSettings.TopP,
-            MaxTokens = executionSettings.MaxTokens,
-            PresencePenalty = executionSettings.PresencePenalty,
-            FrequencyPenalty = executionSettings.FrequencyPenalty,
-            ResponseFormat = executionSettings.ResponseFormat,
-            ChatSystemPrompt = agentConfig.PromptTemplate,
-            FunctionChoiceBehavior = FunctionChoiceBehavior.Auto()
-        };
-        
-        var promptExecutionSettingsDictionary = new Dictionary<string, PromptExecutionSettings>
-        {
-            [PromptExecutionSettings.DefaultServiceId] = promptExecutionSettings,
-        };
-        
-        var kernelArguments = new KernelArguments(request.Input, promptExecutionSettingsDictionary);
+        var kernelArguments = new KernelArguments(request.Input) { ExecutionSettings = agent.Arguments?.ExecutionSettings };
         var renderedPrompt = await promptTemplate.RenderAsync(agent.Kernel, kernelArguments, request.CancellationToken);
 
         chatHistory.AddUserMessage(renderedPrompt);
 
-        if (executionSettings.ResponseFormat == "json_object")
+        if (agentConfig.ExecutionSettings.ResponseFormat == "json_object")
         {
             chatHistory.AddSystemMessage(
                 """"

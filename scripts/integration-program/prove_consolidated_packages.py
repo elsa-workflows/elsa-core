@@ -10,6 +10,8 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import http.client
+import math
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -20,13 +22,19 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
 from source_frameworks import GUARD_ASSET, expected_package_frameworks, manifest_frameworks, required_guard_assets, source_frameworks
 
-_CI = Path(__file__).resolve().parents[1] / "ci"
+_SCRIPTS = Path(__file__).resolve().parents[1]
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+from release_trains import inventory_baseline_name
+
+_CI = _SCRIPTS / "ci"
 if str(_CI) not in sys.path:
     sys.path.insert(0, str(_CI))
 from select_pr_suites import matches_path, pattern_regex
@@ -126,6 +134,10 @@ def validate_mode(version: str, mode: str) -> None:
         require(bool(PROOF_VERSION.fullmatch(version)), "Version must be 3.10.0-proof.<positive run>.<positive attempt>")
     else:
         require(bool(CANDIDATE_VERSION.fullmatch(version)), "Candidate requires a stable 3.10.x or 3.11.x version, or a stable or preview 3.12.x version")
+
+
+def candidate_inventory_baseline(root: Path, version: str) -> Path:
+    return root / "scripts/integration-program" / inventory_baseline_name(version)
 
 
 def mode_properties(mode: str, enabled: bool = True) -> list[str]:
@@ -978,6 +990,51 @@ def verify_external_document(root: Path, row: dict, framework: str, document: di
             "feed": GENERATOR_FEED, "embedded": True, "remote_fetched": False}
 
 
+TRANSIENT_SOURCE_HTTP_CODES = {429, 502, 503, 504}
+SOURCE_FETCH_ATTEMPTS = 4
+MAX_RETRY_AFTER_SECONDS = 30
+
+
+def source_retry_delay(attempt: int, error: BaseException) -> float:
+    """Exponential backoff (1s, 2s, 4s), or a numeric Retry-After capped at 30s when the server sends one."""
+    delay = float(2 ** attempt)
+    if not isinstance(error, urllib.error.HTTPError) or not error.headers:
+        return delay
+    try:
+        requested = float(error.headers.get('Retry-After'))
+    except (TypeError, ValueError):
+        return delay
+    if not math.isfinite(requested):
+        return delay
+    return min(MAX_RETRY_AFTER_SECONDS, max(0.0, requested))
+
+
+def read_remote_source(open_source, url: str, blob_size: int, reject_redirects: bool, *, sleep=time.sleep) -> bytes:
+    """Fetch a remote SourceLink document, retrying transient HTTP and network failures a bounded number of times.
+
+    The last error is re-raised unchanged once retries are exhausted or the error is not transient.
+    """
+    for attempt in range(SOURCE_FETCH_ATTEMPTS):
+        failure = None
+        try:
+            with open_source(url, timeout=45) as response:
+                require(not reject_redirects or response.geturl() == url, 'Remote source redirected')
+                return response.read(blob_size + 1) if reject_redirects else response.read()
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code not in TRANSIENT_SOURCE_HTTP_CODES or attempt == SOURCE_FETCH_ATTEMPTS - 1:
+                raise
+            failure = error
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+            # URLError and TimeoutError are OSError subclasses; HTTPError is handled above.
+            if attempt == SOURCE_FETCH_ATTEMPTS - 1:
+                raise
+            failure = error
+        delay = source_retry_delay(attempt, failure)
+        print(f'Transient remote source error for {url}; retrying in {delay:g}s', file=sys.stderr, flush=True)
+        sleep(delay)
+
+
 class RejectSourceRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         fp.close()
@@ -1005,9 +1062,7 @@ def verify_tracked_document(root: Path, commit: str, relative: str, document: di
         if remote_key not in cache:
             open_source = (urllib.request.build_opener(RejectSourceRedirects()).open
                            if reject_redirects else urllib.request.urlopen)
-            with open_source(url, timeout=45) as response:
-                require(not reject_redirects or response.geturl() == url, 'Remote source redirected')
-                data = response.read(len(blob_bytes) + 1) if reject_redirects else response.read()
+            data = read_remote_source(open_source, url, len(blob_bytes), reject_redirects)
             cache[remote_key] = data
         require(cache[remote_key] == blob_bytes and hashlib.new(algorithm, cache[remote_key]).hexdigest() == checksum,
                 f'Remote source checksum mismatch: {url}')
@@ -1175,9 +1230,9 @@ def main(*, mode: str = "proof") -> None:
     args = parser.parse_args()
     validate_mode(args.version, mode)
     root = args.source_root.resolve(strict=True)
-    baseline_name = ("consolidated-3.11-candidate-inventory-baseline.json" if args.version.startswith("3.11.")
-                     else "consolidated-candidate-inventory-baseline.json")
-    baseline = getattr(args, "baseline", None) or root / "scripts/integration-program" / baseline_name
+    baseline = getattr(args, "baseline", None)
+    if baseline is None and mode == "candidate":
+        baseline = candidate_inventory_baseline(root, args.version)
     for name in ("IsPackable", "PackageVersion", "GeneratePackageOnBuild", "TargetFramework", "TargetFrameworks", "Version", "Configuration", "ConsolidatedPackageProof", "ConsolidatedReleaseCandidate"):
         require(name not in os.environ, f"Proof refuses an inherited MSBuild override: {name}")
     output = args.output.resolve()

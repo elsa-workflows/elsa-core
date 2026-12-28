@@ -112,8 +112,9 @@ public class InMemoryLabelStore : ILabelStore
     public Task<Page<Label>> ListAsync(PageArgs? pageArgs = default, CancellationToken cancellationToken = default)
     {
         var query = _labelStore.List().AsQueryable().WhereVisibleToTenant(CurrentTenantId).OrderBy(x => x.Name);
+        var totalCount = query.Count();
         var page = query.ToPage(pageArgs);
-        return Task.FromResult(Page.Of(page.Items.Select(Clone).ToList(), page.TotalCount));
+        return Task.FromResult(Page.Of(page.Items.Select(Clone).ToList(), totalCount));
     }
 
     /// <inheritdoc />

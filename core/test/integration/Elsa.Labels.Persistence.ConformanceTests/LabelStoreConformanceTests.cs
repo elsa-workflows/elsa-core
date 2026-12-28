@@ -119,16 +119,17 @@ public abstract class LabelStoreConformanceTests
         await scenario.Labels.SaveAsync(Label("label-a", "Apple", "tenant-a"));
         await scenario.Labels.SaveAsync(Label("label-m", "Mango", "tenant-a"));
 
-        var all = (await scenario.Labels.ListAsync()).Items.Select(x => x.Name).ToList();
-        Assert.Equal(["Apple", "Mango", "Zebra"], all);
+        var all = await scenario.Labels.ListAsync();
+        Assert.Equal(["Apple", "Mango", "Zebra"], all.Items.Select(x => x.Name).ToList());
+        Assert.Equal(3, all.TotalCount);
 
-        // Page.TotalCount is not a shared contract: Memory ToPage counts after Skip/Take,
-        // EF PaginateAsync counts the unpaged query.
         var firstPage = await scenario.Labels.ListAsync(PageArgs.FromRange(0, 2));
         Assert.Equal(["Apple", "Mango"], firstPage.Items.Select(x => x.Name).ToList());
+        Assert.Equal(3, firstPage.TotalCount);
 
         var secondPage = await scenario.Labels.ListAsync(PageArgs.FromRange(2, 2));
         Assert.Equal(["Zebra"], secondPage.Items.Select(x => x.Name).ToList());
+        Assert.Equal(3, secondPage.TotalCount);
     }
 
     [Fact]

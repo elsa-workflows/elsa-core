@@ -37,12 +37,14 @@ for (const path of ["src", "packages/sdk/src", "packages/ui/src", "packages/auth
   }
   visit(source);
 }
-const english = Object.fromEntries([...keys].sort().map(key => [key, key]));
 const directory = join(root, "packages/sdk/src/locales");
 if (write) {
-  writeFileSync(join(directory, "en.json"), JSON.stringify(english, null, 2) + "\n");
-  const previous = JSON.parse(readFileSync(join(directory, "nl.json"), "utf8"));
-  writeFileSync(join(directory, "nl.json"), JSON.stringify(Object.fromEntries(Object.keys(english).map(key => [key, previous[key] ?? key])), null, 2) + "\n");
+  // Keep existing values, including English copy that was reworded without renaming its key.
+  for (const culture of ["en", "nl"]) {
+    const path = join(directory, `${culture}.json`);
+    const previous = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify(Object.fromEntries([...keys].sort().map(key => [key, previous[key] ?? key])), null, 2) + "\n");
+  }
 }
 const placeholders = value => [...value.matchAll(/\{\{\s*([^{}]+)\s*\}\}/g)].map(match => match[1].trim()).sort().join(",");
 for (const culture of ["en", "nl"]) {
