@@ -19,7 +19,10 @@ public class SecretKeyRotationTests
         var environment = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production }).Environment;
         var validator = new ValidateSecretsOptions(environment);
 
-        Assert.True(validator.Validate(null, new SecretsOptions()).Failed);
+        var missingKey = validator.Validate(null, new SecretsOptions());
+        Assert.True(missingKey.Failed);
+        Assert.Contains("SecretsOptions.EncryptionKey", missingKey.FailureMessage);
+        Assert.Contains("quickstart.md#configure-the-encryption-key", missingKey.FailureMessage);
         Assert.True(validator.Validate(null, new SecretsOptions { EncryptionKey = "CHANGE_ME_TO_A_SECURE_RANDOM_KEY"u8.ToArray() }).Failed);
         Assert.True(validator.Validate(null, new SecretsOptions { EncryptionKey = NewKey }).Succeeded);
     }
