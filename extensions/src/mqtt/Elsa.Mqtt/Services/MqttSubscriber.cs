@@ -255,7 +255,7 @@ public class MqttSubscriber : IDisposable
 
             await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
 
-            if (_disposed || _mqttClient.IsConnected)
+            if (_disposed)
             {
                 return;
             }
@@ -264,26 +264,35 @@ public class MqttSubscriber : IDisposable
             {
                 if (_reconnectAsync is not null)
                 {
+                    // When a publish has reconnected the client, this only waits until that is done, including OnConnectedAsync.
                     await _reconnectAsync(CancellationToken.None);
                 }
-                else
+                else if (!_mqttClient.IsConnected)
                 {
                     await _mqttClient.ReconnectAsync();
                 }
 
+                // ReconnectAsync does not throw when the broker refuses the connection.
+                if (!_mqttClient.IsConnected)
+                {
+                    throw new InvalidOperationException($"MQTT connection '{_connectionName}' is still not connected.");
+                }
+
+                // OnConnectedAsync runs before the connect call returns and restores the subscriptions.
+                // This subscribes only to the topics that are missing because restoring them failed.
+                await UpdateTopicSubscriptionsAsync();
+
                 Interlocked.Exchange(ref _reconnectAttempts, 0);
                 _logger.LogInformation(
-                    "Reconnected to MQTT broker on connection '{Connection}'. Restoring topic subscriptions.",
+                    "MQTT connection '{Connection}' and its topic subscriptions are restored.",
                     _connectionName);
-
-                await UpdateTopicSubscriptionsAsync(resubscribeAll: true);
 
                 return;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex,
-                    "Failed to reconnect to MQTT broker on connection '{Connection}' (attempt {Attempt}).",
+                    "Failed to restore MQTT connection '{Connection}' or its topic subscriptions (attempt {Attempt}).",
                     _connectionName, attempt);
             }
         }

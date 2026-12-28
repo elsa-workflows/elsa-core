@@ -1,4 +1,5 @@
 using Elsa.Mqtt.Models;
+using Elsa.Mqtt.Options;
 using Elsa.Mqtt.Services;
 using Elsa.Mqtt.Stimuli;
 using Microsoft.Extensions.DependencyInjection;
@@ -165,6 +166,58 @@ public class MqttSubscriberTests
         await _mqttClient.DidNotReceive().UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>());
     }
 
+    // ---------- Reconnect ----------
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reconnect_RestoresEachSubscriptionOnce(bool reconnectThroughFactory)
+    {
+        using var connection = new ReconnectableConnection(reconnectThroughFactory);
+        await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
+        await connection.Subscriber.BindBookmarkAsync(MakeBookmarkBinding("bm1", ["commands/+"]));
+        connection.SubscribeCalls.Clear();
+
+        await connection.DropAsync();
+
+        Assert.True(connection.IsConnected);
+        var topics = Assert.Single(connection.SubscribeCalls);
+        Assert.Equal(["commands/+", "sensors/temp"], topics.Order());
+    }
+
+    [Fact]
+    public async Task Reconnect_RetriesSubscriptions_WhenRestoringFailsAfterPublishReconnected()
+    {
+        using var connection = new ReconnectableConnection(reconnectThroughFactory: true);
+        await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
+        connection.SubscribeCalls.Clear();
+        connection.FailNextSubscribe = true;
+
+        // The reconnect loop waits for its back-off delay while a publish reconnects the shared client.
+        var reconnectLoop = connection.DropAsync();
+        await connection.Factory.CreateClientAsync("Default");
+        await reconnectLoop;
+
+        Assert.Equal(1, connection.ConnectCount);
+        Assert.Equal(2, connection.SubscribeCalls.Count);
+        Assert.All(connection.SubscribeCalls, topics => Assert.Equal(["sensors/temp"], topics));
+    }
+
+    [Fact]
+    public async Task Reconnect_TriesAgain_WhenBrokerRefusesConnection()
+    {
+        using var connection = new ReconnectableConnection(reconnectThroughFactory: false);
+        await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
+        connection.SubscribeCalls.Clear();
+        connection.RefuseNextConnect = true;
+
+        await connection.DropAsync();
+
+        Assert.True(connection.IsConnected);
+        Assert.Equal(2, connection.ConnectCount);
+        Assert.Single(connection.SubscribeCalls);
+    }
+
     // ---------- Helpers ----------
 
     private static MqttTriggerBinding MakeTriggerBinding(string triggerId, ICollection<string> topics) =>
@@ -180,4 +233,98 @@ public class MqttSubscriberTests
             CorrelationId: null,
             BookmarkId: bookmarkId,
             Stimulus: new MqttMessageReceivedStimulus { ConnectionName = "Default", Topics = topics });
+
+    /// <summary>
+    /// A subscriber on a client that can lose its connection. As MQTTnet does, the client awaits the ConnectedAsync handlers before ConnectAsync returns.
+    /// </summary>
+    private sealed class ReconnectableConnection : IDisposable
+    {
+        private readonly IMqttClient _client = Substitute.For<IMqttClient>();
+        private Func<MqttClientConnectedEventArgs, Task> _connected = _ => Task.CompletedTask;
+        private Func<MqttClientDisconnectedEventArgs, Task> _disconnected = _ => Task.CompletedTask;
+
+        public ReconnectableConnection(bool reconnectThroughFactory)
+        {
+            _client.IsConnected.Returns(_ => IsConnected);
+            _client.Options.Returns(new MqttClientOptions());
+            _client.When(x => x.ConnectedAsync += Arg.Any<Func<MqttClientConnectedEventArgs, Task>>())
+                .Do(call => _connected = call.Arg<Func<MqttClientConnectedEventArgs, Task>>());
+            _client.When(x => x.DisconnectedAsync += Arg.Any<Func<MqttClientDisconnectedEventArgs, Task>>())
+                .Do(call => _disconnected = call.Arg<Func<MqttClientDisconnectedEventArgs, Task>>());
+            _client.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(_ => ConnectAsync());
+            _client.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>())
+                .Returns(call => Subscribe(call.Arg<MqttClientSubscribeOptions>()));
+
+            var options = new MqttOptions().AddDefaultConnection(new MqttConnectionOptions { Host = "localhost", Port = 1883 });
+            Factory = new Mqtt.Services.MqttClientFactory(Microsoft.Extensions.Options.Options.Create(options), () => _client);
+            Factory.CreateClientAsync("Default").GetAwaiter().GetResult();
+            ConnectCount = 0;
+
+            Subscriber = new MqttSubscriber(
+                connectionName: "Default",
+                mqttClient: _client,
+                scopeFactory: Substitute.For<IServiceScopeFactory>(),
+                logger: Substitute.For<ILogger<MqttSubscriber>>(),
+                maxReconnectAttempts: 5,
+                reconnectBaseDelay: TimeSpan.FromMilliseconds(50),
+                reconnectAsync: reconnectThroughFactory ? ct => Factory.CreateClientAsync("Default", ct) : null);
+        }
+
+        public MqttSubscriber Subscriber { get; }
+        public Mqtt.Services.MqttClientFactory Factory { get; }
+        public bool IsConnected { get; private set; }
+        public bool FailNextSubscribe { get; set; }
+        public bool RefuseNextConnect { get; set; }
+        public int ConnectCount { get; private set; }
+        public List<List<string>> SubscribeCalls { get; } = [];
+
+        /// <summary>
+        /// Drops the connection. The returned task completes when the reconnect loop of the subscriber ends.
+        /// </summary>
+        public Task DropAsync()
+        {
+            IsConnected = false;
+            return _disconnected(new MqttClientDisconnectedEventArgs(true, null, MqttClientDisconnectReason.UnspecifiedError, null, null, null));
+        }
+
+        public void Dispose()
+        {
+            Subscriber.Dispose();
+            Factory.Dispose();
+        }
+
+        private async Task<MqttClientConnectResult> ConnectAsync()
+        {
+            ConnectCount++;
+
+            if (RefuseNextConnect)
+            {
+                RefuseNextConnect = false;
+                return new MqttClientConnectResult { ResultCode = MqttClientConnectResultCode.ServerUnavailable };
+            }
+
+            IsConnected = true;
+            var result = new MqttClientConnectResult();
+            await _connected(new MqttClientConnectedEventArgs(result));
+            return result;
+        }
+
+        private Task<MqttClientSubscribeResult> Subscribe(MqttClientSubscribeOptions options)
+        {
+            if (!IsConnected)
+            {
+                throw new InvalidOperationException("The MQTT client is not connected.");
+            }
+
+            SubscribeCalls.Add(options.TopicFilters.Select(f => f.Topic).ToList());
+
+            if (FailNextSubscribe)
+            {
+                FailNextSubscribe = false;
+                throw new TimeoutException("The broker did not acknowledge the subscription.");
+            }
+
+            return Task.FromResult<MqttClientSubscribeResult>(null!);
+        }
+    }
 }
