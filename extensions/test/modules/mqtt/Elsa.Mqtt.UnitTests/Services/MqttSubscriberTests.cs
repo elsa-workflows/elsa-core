@@ -18,6 +18,9 @@ public class MqttSubscriberTests
 
     public MqttSubscriberTests()
     {
+        _mqttClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(CreateSubscribeResult(call.Arg<MqttClientSubscribeOptions>(), _ => MqttClientSubscribeResultCode.GrantedQoS1)));
+
         _subscriber = new MqttSubscriber(
             connectionName: "Default",
             mqttClient: _mqttClient,
@@ -188,19 +191,74 @@ public class MqttSubscriberTests
     [Fact]
     public async Task Reconnect_RetriesSubscriptions_WhenRestoringFailsAfterPublishReconnected()
     {
-        using var connection = new ReconnectableConnection(reconnectThroughFactory: true);
+        var allowSubscriberReconnect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var connection = new ReconnectableConnection(
+            reconnectThroughFactory: true,
+            beforeSubscriberReconnectAsync: () => allowSubscriberReconnect.Task);
         await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
         connection.SubscribeCalls.Clear();
         connection.FailNextSubscribe = true;
 
-        // The reconnect loop waits for its back-off delay while a publish reconnects the shared client.
+        // Gate the subscriber's reconnect callback until the publish reconnect finishes, so the publish owns the reconnect deterministically.
         var reconnectLoop = connection.DropAsync();
         await connection.Factory.CreateClientAsync("Default");
+        allowSubscriberReconnect.SetResult();
         await reconnectLoop;
 
         Assert.Equal(1, connection.ConnectCount);
         Assert.Equal(2, connection.SubscribeCalls.Count);
         Assert.All(connection.SubscribeCalls, topics => Assert.Equal(["sensors/temp"], topics));
+    }
+
+    [Fact]
+    public async Task Reconnect_SchedulesSubscriptionRecovery_WhenPublishReconnectsAfterDisconnectLoopExhausted()
+    {
+        var secondSubscribeCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var connection = new ReconnectableConnection(
+            reconnectThroughFactory: true,
+            maxReconnectAttempts: 1,
+            onSubscribeCall: callCount =>
+            {
+                if (callCount == 2)
+                {
+                    secondSubscribeCompleted.TrySetResult();
+                }
+            });
+        await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
+        connection.SubscribeCalls.Clear();
+        connection.ResetSubscribeCallCount();
+        connection.RefuseNextConnect = true;
+
+        // Exhaust the finite reconnect loop first.
+        await connection.DropAsync();
+        Assert.False(connection.IsConnected);
+
+        // Now a publish reconnects the client, and subscription restoration fails inside OnConnectedAsync.
+        connection.FailNextSubscribe = true;
+        await connection.Factory.CreateClientAsync("Default");
+
+        await secondSubscribeCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(connection.IsConnected);
+        Assert.Equal(2, connection.SubscribeCalls.Count);
+        Assert.All(connection.SubscribeCalls, topics => Assert.Equal(["sensors/temp"], topics));
+    }
+
+    [Fact]
+    public async Task Reconnect_OnlyRecordsGrantedTopics_AndRetriesRejectedTopics()
+    {
+        using var connection = new ReconnectableConnection(reconnectThroughFactory: true);
+        await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
+        await connection.Subscriber.BindBookmarkAsync(MakeBookmarkBinding("bm1", ["commands/+"]));
+        connection.SubscribeCalls.Clear();
+        connection.RejectNextSubscribeTopics.Add("commands/+");
+
+        await connection.DropAsync();
+
+        Assert.True(connection.IsConnected);
+        Assert.Equal(2, connection.SubscribeCalls.Count);
+        Assert.Equal(["commands/+", "sensors/temp"], connection.SubscribeCalls[0].Order());
+        Assert.Equal(["commands/+"], connection.SubscribeCalls[1]);
     }
 
     [Fact]
@@ -234,17 +292,35 @@ public class MqttSubscriberTests
             BookmarkId: bookmarkId,
             Stimulus: new MqttMessageReceivedStimulus { ConnectionName = "Default", Topics = topics });
 
+    private static MqttClientSubscribeResult CreateSubscribeResult(
+        MqttClientSubscribeOptions options,
+        Func<string, MqttClientSubscribeResultCode> resultCodeSelector)
+    {
+        var items = options.TopicFilters
+            .Select(f => new MqttClientSubscribeResultItem(f, resultCodeSelector(f.Topic)))
+            .ToList();
+
+        return new MqttClientSubscribeResult(0, items, null, []);
+    }
+
     /// <summary>
     /// A subscriber on a client that can lose its connection. As MQTTnet does, the client awaits the ConnectedAsync handlers before ConnectAsync returns.
     /// </summary>
     private sealed class ReconnectableConnection : IDisposable
     {
         private readonly IMqttClient _client = Substitute.For<IMqttClient>();
+        private readonly Action<int>? _onSubscribeCall;
+        private int _subscribeCallCount;
         private Func<MqttClientConnectedEventArgs, Task> _connected = _ => Task.CompletedTask;
         private Func<MqttClientDisconnectedEventArgs, Task> _disconnected = _ => Task.CompletedTask;
 
-        public ReconnectableConnection(bool reconnectThroughFactory)
+        public ReconnectableConnection(
+            bool reconnectThroughFactory,
+            int maxReconnectAttempts = 5,
+            Func<Task>? beforeSubscriberReconnectAsync = null,
+            Action<int>? onSubscribeCall = null)
         {
+            _onSubscribeCall = onSubscribeCall;
             _client.IsConnected.Returns(_ => IsConnected);
             _client.Options.Returns(new MqttClientOptions());
             _client.When(x => x.ConnectedAsync += Arg.Any<Func<MqttClientConnectedEventArgs, Task>>())
@@ -265,9 +341,19 @@ public class MqttSubscriberTests
                 mqttClient: _client,
                 scopeFactory: Substitute.For<IServiceScopeFactory>(),
                 logger: Substitute.For<ILogger<MqttSubscriber>>(),
-                maxReconnectAttempts: 5,
+                maxReconnectAttempts: maxReconnectAttempts,
                 reconnectBaseDelay: TimeSpan.FromMilliseconds(50),
-                reconnectAsync: reconnectThroughFactory ? ct => Factory.CreateClientAsync("Default", ct) : null);
+                reconnectAsync: reconnectThroughFactory
+                    ? async ct =>
+                    {
+                        if (beforeSubscriberReconnectAsync is not null)
+                        {
+                            await beforeSubscriberReconnectAsync();
+                        }
+
+                        await Factory.CreateClientAsync("Default", ct);
+                    }
+                    : null);
         }
 
         public MqttSubscriber Subscriber { get; }
@@ -275,8 +361,11 @@ public class MqttSubscriberTests
         public bool IsConnected { get; private set; }
         public bool FailNextSubscribe { get; set; }
         public bool RefuseNextConnect { get; set; }
+        public HashSet<string> RejectNextSubscribeTopics { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int ConnectCount { get; private set; }
         public List<List<string>> SubscribeCalls { get; } = [];
+
+        public void ResetSubscribeCallCount() => Interlocked.Exchange(ref _subscribeCallCount, 0);
 
         /// <summary>
         /// Drops the connection. The returned task completes when the reconnect loop of the subscriber ends.
@@ -317,14 +406,27 @@ public class MqttSubscriberTests
             }
 
             SubscribeCalls.Add(options.TopicFilters.Select(f => f.Topic).ToList());
+            var callCount = Interlocked.Increment(ref _subscribeCallCount);
 
-            if (FailNextSubscribe)
+            try
             {
-                FailNextSubscribe = false;
-                throw new TimeoutException("The broker did not acknowledge the subscription.");
-            }
+                if (FailNextSubscribe)
+                {
+                    FailNextSubscribe = false;
+                    throw new TimeoutException("The broker did not acknowledge the subscription.");
+                }
 
-            return Task.FromResult<MqttClientSubscribeResult>(null!);
+                var result = CreateSubscribeResult(options, topic =>
+                    RejectNextSubscribeTopics.Remove(topic)
+                        ? MqttClientSubscribeResultCode.UnspecifiedError
+                        : MqttClientSubscribeResultCode.GrantedQoS1);
+
+                return Task.FromResult(result);
+            }
+            finally
+            {
+                _onSubscribeCall?.Invoke(callCount);
+            }
         }
     }
 }
