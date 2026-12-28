@@ -334,3 +334,13 @@ test("sign-in, list, create, edit, save, publish, run, journal and settings", as
   await expect(page.getByRole("heading", { name: "Appearance", exact: true })).toBeVisible();
   await expect(page.getByRole("radiogroup", { name: "Appearance mode" })).toBeVisible();
 });
+
+test("the sign-in page names the connected server at every width", async ({ page }) => {
+  await installStudioBackend(page);
+  for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto("/studio-preview/login");
+    await expect(page.getByLabel("Username", { exact: true })).toBeVisible();
+    await expect(page.getByText(/^https?:\/\//).filter({ visible: true })).toHaveCount(1);
+  }
+});
