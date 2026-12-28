@@ -3,6 +3,9 @@
 ## Configure the module
 
 ```csharp
+// The host supplies the base64-encoded key. The variable name is only an example.
+var encryptionKey = Environment.GetEnvironmentVariable("SECRETS_ENCRYPTION_KEY");
+
 services.AddElsa(elsa =>
 {
     elsa.UseSecrets(secrets =>
@@ -10,7 +13,9 @@ services.AddElsa(elsa =>
         secrets.ConfigureOptions = options =>
         {
             options.ConfigurationSectionName = "Elsa:Secrets";
-            options.EncryptionKey = Convert.FromBase64String(configuration["SecretsEncryptionKey"]!);
+
+            if (!string.IsNullOrWhiteSpace(encryptionKey))
+                options.EncryptionKey = Convert.FromBase64String(encryptionKey);
         };
     });
 });
@@ -35,8 +40,8 @@ openssl rand -base64 32
 Keep the key outside source control, for example in an environment variable or a secret manager, and use the
 same key on every node. Provide it in one of these ways:
 
-- **In code:** decode it and assign it to `SecretsOptions.EncryptionKey`, as shown above. `SecretsEncryptionKey`
-  is only an example name; Elsa doesn't read it by itself.
+- **In code:** decode it and assign it to `SecretsOptions.EncryptionKey`, as shown above. Elsa doesn't
+  read the `SECRETS_ENCRYPTION_KEY` variable by itself.
 - **In a shell-based host:** set `EncryptionKey` on the shell's `Secrets` feature to the base64 value. For the
   default shell, the environment variable is `CShells__Shells__Default__Features__Secrets__EncryptionKey`.
 
