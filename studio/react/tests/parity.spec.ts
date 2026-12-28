@@ -233,6 +233,18 @@ test("saving is a separate button from the save status", async ({ page }) => {
   await expect(save).toBeDisabled();
 });
 
+test("the add button on an activity port is large enough and visible when focused", async ({ page }) => {
+  await editorFixture(page);
+  const add = page.locator('.react-flow__node[data-id="alpha"]').getByRole("button", { name: "Add activity after Done", exact: true });
+  // Without hover, as in headless Firefox on Linux, the button is always visible.
+  const canHover = await page.evaluate(() => !matchMedia("(hover: none)").matches);
+  await expect(add).toHaveCSS("opacity", canHover ? "0" : "1");
+  await add.focus();
+  await expect(add).toHaveCSS("opacity", "1");
+  const size = await add.evaluate((button: HTMLElement) => [button.offsetWidth, button.offsetHeight]);
+  expect(Math.min(...size)).toBeGreaterThanOrEqual(24);
+});
+
 test("version viewing is read-only and deletion targets the selected draft version", async ({ page }) => {
   const fixture = await editorFixture(page);
   await page.getByRole("tab", { name: "Versions", exact: true }).click();
