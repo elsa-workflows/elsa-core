@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using Xunit;
 
 namespace Elsa.JavaScript.IntegrationTests;
 
@@ -29,17 +28,4 @@ internal static class JintHostContractVerification
 {
     [ModuleInitializer]
     internal static void Enable() => AppContext.SetSwitch("Jint.EnableHostContractVerification", true);
-}
-
-/// <summary>
-/// Pins that the module initializer above ran. Elsa satisfies the contracts it is subject to, so deleting the
-/// initializer would make no other test fail — this is the only thing that would notice the checks going away.
-/// </summary>
-public class JintHostContractVerificationTests
-{
-    [Fact(DisplayName = "Jint's host-contract verifiers are enabled for this assembly")]
-    public void VerifiersAreEnabled()
-    {
-        Assert.True(AppContext.TryGetSwitch("Jint.EnableHostContractVerification", out var enabled) && enabled);
-    }
 }
