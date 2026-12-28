@@ -33,10 +33,26 @@ function literalList(input: unknown): unknown[] {
   catch { return []; }
 }
 
+const HTTP_FLOW_TYPES = ["Elsa.FlowSendHttpRequest", "Elsa.DownloadHttpFile"];
+const HTTP_FLOW_OUTCOMES = ["Unmatched status code", "Failed to connect", "Timeout", DEFAULT_DONE_PORT];
+
+/** Subclasses have their own type name but inherit the wrapped input. `Elsa.SendHttpRequest` doesn't wrap it: its status codes are embedded branches. */
+function isHttpFlowActivity(activity: Activity, descriptor: ActivityDescriptor | undefined) {
+  return HTTP_FLOW_TYPES.includes(activity.type) || !!descriptor?.inputs?.some((i) => i.name === "ExpectedStatusCodes" && i.isWrapped === true);
+}
+
+function httpFlowOutcomes(activity: Activity): string[] {
+  // The server defaults an input that was never set to 200; an emptied list stays empty.
+  const codes = activity.expectedStatusCodes == null ? [200] : literalList(activity.expectedStatusCodes);
+  const valid = codes.filter((c) => typeof c === "number" || (typeof c === "string" && c.trim() !== "")).map(Number).filter(Number.isInteger);
+  return [...valid.map(String), ...HTTP_FLOW_OUTCOMES];
+}
+
 /**
  * Mirrors the studio's activity port providers:
  *  - every `Flow` port of the descriptor is an outgoing handle;
  *  - `Elsa.FlowSwitch` adds one handle per case label;
+ *  - HTTP flow activities add one handle per expected status code, then their fixed outcomes;
  *  - any input with the `dynamic-outcomes` UI hint adds a handle per listed outcome;
  *  - with no flow ports the activity exposes a single `Done` handle unless it is terminal;
  *  - `Embedded` ports are nested slots rather than handles.
@@ -55,6 +71,8 @@ export function computePorts(activity: Activity, descriptor: ActivityDescriptor 
     const names = cases.map((c) => c.label).filter((l): l is string => !!l);
     outPorts.unshift(...names.map((n) => ({ name: n, displayName: n })));
   }
+
+  if (isHttpFlowActivity(activity, descriptor)) outPorts.unshift(...httpFlowOutcomes(activity).map((name) => ({ name, displayName: name })));
 
   for (const input of descriptor?.inputs ?? []) {
     if (input.uiHint !== "dynamic-outcomes") continue;
