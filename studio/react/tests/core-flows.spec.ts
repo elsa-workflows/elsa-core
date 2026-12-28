@@ -344,3 +344,25 @@ test("the sign-in page names the connected server at every width", async ({ page
     await expect(page.getByText(api, { exact: true }).filter({ visible: true })).toHaveCount(1);
   }
 });
+
+test("the empty workflow list and an empty search offer a next step", async ({ page }) => {
+  await installStudioBackend(page);
+  await page.goto("/studio-preview/");
+  await signIn(page);
+  await page.getByRole("link", { name: "Definitions", exact: true }).click();
+  await page.getByRole("button", { name: "Create your first workflow", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "Create workflow", exact: true });
+  await expect(create).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(create).toHaveCount(0);
+
+  const search = page.getByPlaceholder("Search by name, description or id…");
+  await search.fill("no-such-workflow");
+  await expect(page.getByText("No workflows match your search.", { exact: true })).toBeVisible();
+  await page.getByRole("cell").getByRole("button", { name: "Clear search", exact: true }).click();
+  await expect(search).toHaveValue("");
+  await expect(page.getByText("No workflows yet", { exact: true })).toBeVisible();
+
+  await page.getByRole("tab", { name: "Drafts", exact: true }).click();
+  await expect(page.getByText("No workflows match this filter.", { exact: true })).toBeVisible();
+});

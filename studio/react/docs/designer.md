@@ -74,9 +74,9 @@ requests and time stop large hierarchies cleanly and mark truncated branches.
 
 ## Input syntaxes
 
-Every activity input can be a literal or an expression. The syntax switcher next to a field offers
-JavaScript, Liquid, C# and Python, plus two bindings that are edited with a picker rather than as
-text:
+Every activity input can be a literal or an expression. The switcher next to a field shows the
+current syntax and offers JavaScript, Liquid, C# and Python, plus two bindings that are edited with
+a picker rather than as text:
 
 - **Variable** binds the input to a workflow variable.
 - **Workflow input** binds it to an input declared on the workflow.
