@@ -96,6 +96,48 @@ class Stable311Tests(unittest.TestCase):
                     write_package(tags, license_xml, assets)
                     self.assertEqual(valid, not react_preview_errors(directory))
 
+
+class Stable312Tests(unittest.TestCase):
+    def test_stable_patches_and_previews_share_the_reviewed_312_inventory(self):
+        expected_file = Path(__file__).with_name("validate_packages_id_set_312.txt")
+        for version in ("3.12.0", "3.12.1", "3.12.0-preview.1", "3.12.4-preview.12"):
+            with self.subTest(version=version):
+                self.assertEqual(expected_file, expected_ids_file(version))
+
+    def test_inventory_extends_stable_311_with_the_rebus_packages(self):
+        previous = set(load_expected_ids(expected_ids_file("3.11.0")))
+        expected = set(load_expected_ids(expected_ids_file("3.12.0")))
+        self.assertEqual(256, len(expected))
+        self.assertTrue(previous <= expected)
+        self.assertEqual({
+            "Elsa.Alterations.Rebus",
+            "Elsa.Caching.Distributed.Rebus",
+            "Elsa.ServiceBus.Rebus",
+            "Elsa.ServiceBus.Rebus.AzureServiceBus",
+            "Elsa.ServiceBus.Rebus.RabbitMq",
+        }, expected - previous)
+
+    def test_baseline_packages_match_the_reviewed_312_id_set(self):
+        baseline = json.loads((Path(__file__).resolve().parent / "integration-program/consolidated-3.12-candidate-inventory-baseline.json").read_text())
+        expected = load_expected_ids(expected_ids_file("3.12.0"))
+        self.assertEqual(sorted(expected), sorted(row["id"] for row in baseline["packages"]))
+        self.assertEqual(256, baseline["evidence"]["package_count"])
+        self.assertEqual(len(baseline["packages"]), baseline["evidence"]["package_count"])
+        self.assertEqual(len(baseline["exclusions"]), baseline["evidence"]["exclusion_count"])
+
+    def test_unsupported_312_shapes_have_no_inventory(self):
+        for version in ("3.12.0-preview.0", "3.12.0-preview.01", "3.12.0-rc1", "3.13.0", "3.12"):
+            with self.subTest(version=version), self.assertRaises(SystemExit):
+                expected_ids_file(version)
+
+    def test_310_and_311_selection_is_unchanged(self):
+        self.assertEqual(DEFAULT_EXPECTED, expected_ids_file(None))
+        self.assertEqual(DEFAULT_EXPECTED, expected_ids_file("3.10.1"))
+        self.assertEqual(Path(__file__).with_name("validate_packages_id_set_311.txt"), expected_ids_file("3.11.4"))
+        with self.assertRaises(SystemExit):
+            expected_ids_file("3.11.0-preview.1")
+
+
 class IdSetTests(unittest.TestCase):
     def setUp(self):
         self.expected = load_expected_ids(DEFAULT_EXPECTED)

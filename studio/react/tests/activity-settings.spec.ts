@@ -1,15 +1,18 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-async function chooseOption(page: Page, name: string | RegExp) {
-  const option = page.getByRole("option", typeof name === "string" ? { name, exact: true } : { name });
-  await expect(option).toBeVisible();
-  await option.click();
-}
-
 async function openChoice(page: Page, control: Locator, name: string | RegExp) {
   await expect(control).toBeEnabled();
   await control.click();
-  await chooseOption(page, name);
+  await expect(control).toHaveAttribute("aria-expanded", "true");
+  // A previous choice's listbox can still be mounted while its close animation
+  // finishes, so page-wide option lookups can hit the closing list. The Base UI
+  // trigger exposes the listbox it owns through aria-controls only while it is
+  // open, so anchor the option to that list and never to a closing popup.
+  const listId = await control.getAttribute("aria-controls");
+  const list = page.locator(`[id="${listId}"]`);
+  const option = list.getByRole("option", typeof name === "string" ? { name, exact: true } : { name });
+  await expect(option).toBeVisible();
+  await option.click();
 }
 
 const descriptor = { typeName: "Example.Reusable", name: "Reusable", displayName: "Reusable task", version: 1, category: "Tests", kind: "Task",

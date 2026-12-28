@@ -20,7 +20,7 @@ IMAGE = 'sha256:' + 'd' * 64
 PROJECT = 'core/test/integration/Fixture/Fixture.csproj'
 WORKER = 'core/test/workers/Worker/bin/Release/net10.0/Worker.dll'
 HOSTED = {'GITHUB_REPOSITORY': 'elsa-workflows/elsa-core', 'GITHUB_RUN_ID': '123',
-          'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_EVENT_NAME': 'workflow_dispatch'}
+          'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_EVENT_NAME': 'schedule'}
 
 
 def manifest():

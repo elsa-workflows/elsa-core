@@ -4,6 +4,7 @@ using Elsa.Features.Attributes;
 using Elsa.Features.Services;
 using Elsa.Agents.Activities.ActivityProviders;
 using Elsa.Agents.Activities.Handlers;
+using Elsa.Agents.Activities.Services;
 using Elsa.Workflows.Management.Features;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,6 +24,7 @@ public class AgentActivitiesFeature(IModule module) : FeatureBase(module)
     {
         Services
             .AddActivityProvider<AgentActivityProvider>()
+            .AddSingleton<AgentActivityRegistryRefresher>()
             .AddNotificationHandler<RefreshActivityRegistry>()
             ;
     }
