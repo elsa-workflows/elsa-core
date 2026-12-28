@@ -4,6 +4,7 @@ using Elsa.Workflows.Attributes;
 using Elsa.Workflows.UIHints;
 using Elsa.Workflows.Models;
 using JetBrains.Annotations;
+using WorkflowDefinitionActivityType = Elsa.Workflows.Management.Activities.WorkflowDefinitionActivity.WorkflowDefinitionActivity;
 
 namespace Elsa.Workflows.Management.Activities.SetOutput;
 
@@ -40,7 +41,7 @@ public class SetOutput : CodeActivity
     {
         var outputName = OutputName.Get(context);
         var outputValue = OutputValue.GetOrDefault(context);
-        var ancestorContext = context.ParentActivityExecutionContext?.GetAncestors().FirstOrDefault(x => x.ActivityDescriptor.Outputs.Any(y => y.Name == outputName));
+        var ancestorContext = context.ParentActivityExecutionContext?.GetAncestors().FirstOrDefault(x => FindOutputDescriptor(x, outputName) != null);
 
         if (ancestorContext != null)
             SetAncestorActivityOutput(context, ancestorContext, outputValue);
@@ -51,15 +52,14 @@ public class SetOutput : CodeActivity
     private void SetAncestorActivityOutput(ActivityExecutionContext context, ActivityExecutionContext ancestorContext, object? outputValue)
     {
         var ancestorActivity = ancestorContext.Activity;
-        var ancestorActivityDescriptor = ancestorContext.ActivityDescriptor;
         var outputName = OutputName.Get(context);
-        var ancestorOutputDescriptor = ancestorActivityDescriptor.Outputs.FirstOrDefault(x => x.Name == outputName);
+        var ancestorOutputDescriptor = FindOutputDescriptor(ancestorContext, outputName);
 
         if (ancestorOutputDescriptor == null)
             return;
         
         var ancestorOutput = (Output)ancestorOutputDescriptor.ValueGetter(ancestorActivity)!;
-        ancestorContext.Set(ancestorOutput, outputValue, outputName);
+        ancestorContext.Set(ancestorOutput, outputValue, ancestorOutputDescriptor.Name);
 
         // If the ancestor activity is the root workflow, we need to update the workflow execution context's output collection as well.
         if (ancestorContext.ParentActivityExecutionContext == null)
@@ -75,12 +75,29 @@ public class SetOutput : CodeActivity
             // Also set the output on the composite activity's output property.
             var compositeActivityContext = ancestorContext;
             var compositeActivity = compositeActivityContext.Activity;
-            var compositeActivityDescriptor = compositeActivityContext.ActivityDescriptor;
-            var compositeOutputDescriptor = compositeActivityDescriptor.Outputs.FirstOrDefault(x => x.Name == outputName);
+            var compositeOutputDescriptor = FindOutputDescriptor(compositeActivityContext, outputName);
             var compositeOutput = (Output?)compositeOutputDescriptor?.ValueGetter(compositeActivity);
                 
             if(compositeOutput != null)
                 ancestorContext.ParentActivityExecutionContext.Set(compositeOutput, outputValue);
         }
+    }
+
+    // A workflow-as-activity exposes an output under a disambiguated property name when it shares its name with an input.
+    // For a workflow-as-activity, resolve the declared output name first; another output's descriptor may claim the
+    // same descriptor name after reserved-property prefixing (for example declared outputs "Name" and "_Name").
+    private static OutputDescriptor? FindOutputDescriptor(ActivityExecutionContext context, string outputName) =>
+        FindOutputDescriptor(context.ActivityDescriptor, context.Activity, outputName);
+
+    internal static OutputDescriptor? FindOutputDescriptor(ActivityDescriptor activityDescriptor, IActivity activity, string outputName)
+    {
+        if (activity is WorkflowDefinitionActivityType workflowDefinitionActivity)
+        {
+            var declared = workflowDefinitionActivity.FindOutputDescriptor(activityDescriptor, outputName);
+            if (declared != null)
+                return declared;
+        }
+
+        return activityDescriptor.Outputs.FirstOrDefault(x => x.Name == outputName);
     }
 }
