@@ -106,7 +106,7 @@ Elsa is continually evolving, and while it offers powerful capabilities, there a
 
 - Documentation is still a work in progress.
 - Starting workflows from the designer is currently supported only for workflows that do not require input and do not start with a trigger; this is planned for a future release.
-- UI input validation is not yet implemented.
+- The designer does not yet validate activity input values.
 
 ## Features
 
