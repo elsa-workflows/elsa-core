@@ -105,16 +105,14 @@ Prefer a guided path? The [Elsa+ training courses](https://www.elsaworkflows.io/
 Elsa is continually evolving, and while it offers powerful capabilities, there are some known limitations and ongoing work:
 
 - Documentation is still a work in progress.
-- Input/Output is not yet implemented in the Workflow Instance Viewer.
 - Starting workflows from the designer is currently supported only for workflows that do not require input and do not start with a trigger; this is planned for a future release.
-- The designer currently only supports Flowchart activities. Support for Sequence and StateMachine activities is planned for a future release.
 - UI input validation is not yet implemented.
 
 ## Features
 
 Elsa offers a wide range of features for building and executing workflows, including:
 
-- Execution of workflows in any .NET application with support for .NET 6 and beyond.
+- Execution of workflows in any .NET application with support for .NET 9 and .NET 10.
 - Support for both short-running and long-running workflows.
 - A programming model loosely inspired by Windows Workflow Foundation.
 - A web-based drag & drop designer with support for custom activities.

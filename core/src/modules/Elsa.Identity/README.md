@@ -14,7 +14,7 @@ Elsa supports bootstrapping an initial admin role and user through the `DefaultA
 
 This is the recommended way to initialize identity access. Identity management endpoints are authorized by their own permissions. Elsa 3.9 removed the `SecurityRoot` policy and the localhost permission grant ([#8003](https://github.com/elsa-workflows/elsa-core/pull/8003)), so a fresh instance has no network-position shortcut. Configure a seeded administrator (below) or an [admin API key](#admin-api-key-bootstrap) instead. See [the authorization migration guide](../../../docs/migrations/authorization-model.md#the-securityroot-policy-and-the-localhost-grant-are-gone) for the full list of removed types and toggles.
 
-See `doc/adr/0010-default-admin-user-bootstrap-for-initial-identity-access.md` for the architectural decision.
+See `docs/adr/0010-default-admin-user-bootstrap-for-initial-identity-access.md` for the architectural decision.
 
 ### New shell functionality (recommended)
 

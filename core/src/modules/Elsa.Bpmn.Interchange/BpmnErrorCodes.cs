@@ -8,7 +8,7 @@ namespace Elsa.Bpmn.Interchange;
 /// <remarks>
 /// Studio (and any other caller) matches on these codes rather than on the message text, so a rewording of a
 /// message never breaks a caller that only reads the code. Treat every value here as a compatibility surface: once
-/// published, a code must not be renamed or reused for a different refusal. See doc/wiki/bpmn-workflows.md's REST
+/// published, a code must not be renamed or reused for a different refusal. See core/docs/wiki/bpmn-workflows.md's REST
 /// endpoints section for the endpoint(s) each code is sent from and what "data" (if any) it carries.
 /// </remarks>
 public static class BpmnErrorCodes

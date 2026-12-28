@@ -4,7 +4,7 @@ namespace Elsa.Studio.Workflows.Domain.Models.Bpmn;
 /// The stable, machine-readable codes Studio recognizes on a BPMN interchange refusal's error envelope, mirroring
 /// elsa-core's own <c>Elsa.Bpmn.Interchange.BpmnErrorCodes</c> (the source of truth for these values and for exactly
 /// which endpoint sends each one, in what shape). See that type, and its accompanying
-/// <c>doc/wiki/bpmn-workflows.md</c> "Error codes on refusals" section, for the full envelope this code lives
+/// <c>core/docs/wiki/bpmn-workflows.md</c> "Error codes on refusals" section, for the full envelope this code lives
 /// alongside (<c>statusCode</c>, <c>message</c>, <c>errors</c>, plus the additive <c>code</c> and <c>data</c>
 /// <see cref="Elsa.Studio.Workflows.Domain.Models.ValidationErrors"/> also carries).
 /// </summary>
