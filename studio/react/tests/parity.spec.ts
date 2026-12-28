@@ -196,6 +196,16 @@ test("workflow settings, variable defaults and outcomes reach the normal save fl
   await expect(page.getByRole("tabpanel", { name: "I/O", exact: true }).getByText("Rejected", { exact: true })).toBeVisible();
 });
 
+test("the add button on an activity port is large enough and visible when focused", async ({ page }) => {
+  await editorFixture(page);
+  const add = page.locator('.react-flow__node[data-id="alpha"]').getByRole("button", { name: "Add activity after Done", exact: true });
+  await expect(add).toHaveCSS("opacity", "0");
+  await add.focus();
+  await expect(add).toHaveCSS("opacity", "1");
+  const size = await add.evaluate((button: HTMLElement) => [button.offsetWidth, button.offsetHeight]);
+  expect(Math.min(...size)).toBeGreaterThanOrEqual(24);
+});
+
 test("version viewing is read-only and deletion targets the selected draft version", async ({ page }) => {
   const fixture = await editorFixture(page);
   await page.getByRole("tab", { name: "Versions", exact: true }).click();

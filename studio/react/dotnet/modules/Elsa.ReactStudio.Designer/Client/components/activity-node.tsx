@@ -232,7 +232,7 @@ function ActivityNodeComponent({ data, selected }: NodeProps<ActivityFlowNode>) 
                     type="button"
                     aria-label={_t("Add activity after {{value0}}", { value0: port.displayName })}
                     title={_t("Add activity after {{value0}}", { value0: port.displayName })}
-                    className="nodrag absolute -right-8 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full border bg-card text-muted-foreground opacity-0 shadow-sm transition-opacity hover:border-primary hover:text-primary group-hover/node:opacity-100 data-[selected=true]:opacity-100"
+                    className="nodrag absolute -right-8 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-full border bg-card text-muted-foreground opacity-0 shadow-sm outline-none transition-opacity hover:border-primary hover:text-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/node:opacity-100 data-[selected=true]:opacity-100 [@media(hover:none)]:opacity-100"
                     data-selected={selected}
                     onClick={(e) => {
                       e.stopPropagation();
