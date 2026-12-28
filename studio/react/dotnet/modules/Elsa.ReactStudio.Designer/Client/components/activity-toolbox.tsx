@@ -36,8 +36,8 @@ export function ActivityToolbox({ className, onCollapse }: { className?: string;
   const _t = useTranslation();
   const { registry, store } = useDesigner();
   const [search, setSearch] = useState("");
-  // Categories start collapsed so the toolbox reads as a short index; a search expands the matches.
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  // Only the basic building blocks start open, so new authors see activities to add while the rest reads as a short index.
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ Primitives: true });
   const flow = useReactFlow();
 
   const groups = useMemo(() => {
