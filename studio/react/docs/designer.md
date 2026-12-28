@@ -101,6 +101,7 @@ The keyboard icon in the editor header lists them in the app.
 
 ## Saving
 
-Auto-save is on by default and can be turned off from the overflow menu. Leaving with unsaved changes
+The header shows whether the workflow has unsaved changes, next to a Save button. Auto-save is on by
+default and can be turned off from the overflow menu. Leaving with unsaved changes
 asks for confirmation. Publishing creates a new version; older versions stay available from the
 Versions tab and can be viewed or reverted.
