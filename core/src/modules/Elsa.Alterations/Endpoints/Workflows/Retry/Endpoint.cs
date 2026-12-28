@@ -3,6 +3,7 @@ using Elsa.Abstractions;
 using Elsa.Alterations.AlterationTypes;
 using Elsa.Alterations.Core.Contracts;
 using Elsa.Alterations.Core.Results;
+using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
@@ -74,8 +75,12 @@ public class Retry : ElsaEndpoint<Request, Response>
 
         // Otherwise, retry every activity that raised an incident. Prefer the incident's activity instance ID so the
         // faulted execution is scheduled again instead of a new instance of the activity; fall back to the activity ID
-        // for incidents recorded without an activity instance ID.
-        return workflowInstance.WorkflowState.Incidents
+        // for incidents recorded without an activity instance ID. Incidents remain in the workflow state after a
+        // successful retry while completed execution contexts are not persisted, so skip an incident whose execution
+        // context is no longer present and faulted.
+        var state = workflowInstance.WorkflowState;
+        return state.Incidents
+            .Where(incident => incident.ActivityInstanceId == null || state.ActivityExecutionContexts.Any(x => x.Id == incident.ActivityInstanceId && x.Status == ActivityStatus.Faulted))
             .Select(incident => incident.ActivityInstanceId != null
                 ? new ScheduleActivity { ActivityInstanceId = incident.ActivityInstanceId }
                 : new ScheduleActivity { ActivityId = incident.ActivityId })

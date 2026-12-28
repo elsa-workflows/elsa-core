@@ -61,6 +61,8 @@ public class RetryEndpointTests : IAsyncLifetime
                 .UseWorkflows()
                 .UseAlterations()
                 .AddWorkflow<FailOnceWorkflow>()
+                .AddWorkflow<FailTwiceWorkflow>()
+                .AddWorkflow<FaultedRootWorkflow>()
                 .AddWorkflow<CompletedWorkflow>()
                 .AddActivitiesFrom<FailOnceActivity>());
 
@@ -194,26 +196,54 @@ public class RetryEndpointTests : IAsyncLifetime
         Assert.Equal(WorkflowSubStatus.Cancelled, reloaded.SubStatus);
     }
 
-    [Theory]
-    [InlineData("missing-activity-instance", "FailOnce", "No existing activity execution context was found and no activity ID was specified")]
-    [InlineData(null, "MissingActivity", "Activity with ID MissingActivity not found")]
-    public async Task Retry_WhenIncidentTargetCannotBeResolved_Then_AlterationFailsAndInstanceStaysFaulted(string? activityInstanceId, string activityId, string expectedError)
+    [Fact]
+    public async Task Retry_WhenIncidentActivityInstanceIsMissing_Then_SkipsItAndInstanceStaysFaulted()
     {
         var instanceIds = await StartFaultedInstancesAsync(1);
         var instance = Assert.Single(await FindInstancesAsync(instanceIds));
 
-        // Point the incident at a target that cannot be scheduled: an unknown activity instance, or an unknown
-        // activity ID when the incident has no activity instance ID and falls back to the node ID.
+        // An incident whose activity execution context is no longer present cannot be retried. Completed execution
+        // contexts are not persisted, so this is what remains in the state after an earlier retry succeeded.
         instance.WorkflowState.Incidents =
         [
-            new ActivityIncident(activityId, activityId, nameof(FailOnceActivity), "Transient test failure", null, DateTimeOffset.UtcNow, activityInstanceId)
+            new ActivityIncident("FailOnce", "FailOnce", nameof(FailOnceActivity), "Transient test failure", null, DateTimeOffset.UtcNow, "missing-activity-instance")
         ];
         await Services.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(instance);
 
         var response = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = instanceIds });
         var body = await response.Content.ReadAsStringAsync();
         Assert.True(response.StatusCode == HttpStatusCode.OK, body);
-        Assert.Contains(expectedError, body);
+        Assert.DoesNotContain("No existing activity execution context", body);
+
+        using var document = JsonDocument.Parse(body);
+        var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+        Assert.False(result.GetProperty("isSuccessful").GetBoolean());
+        Assert.False(result.GetProperty("workflowHasScheduledWork").GetBoolean());
+
+        Assert.Equal(1, _probe.GetAttempts(instance.Id));
+        var reloaded = Assert.Single(await FindInstancesAsync(instanceIds));
+        Assert.Equal(WorkflowStatus.Finished, reloaded.Status);
+        Assert.Equal(WorkflowSubStatus.Faulted, reloaded.SubStatus);
+        Assert.NotNull(reloaded.WorkflowState.FinishedAt);
+    }
+
+    [Fact]
+    public async Task Retry_WhenIncidentFallsBackToMissingActivityId_Then_AlterationFailsAndInstanceStaysFaulted()
+    {
+        var instanceIds = await StartFaultedInstancesAsync(1);
+        var instance = Assert.Single(await FindInstancesAsync(instanceIds));
+
+        // An incident without an activity instance ID falls back to scheduling by node ID, which fails for an unknown node.
+        instance.WorkflowState.Incidents =
+        [
+            new ActivityIncident("MissingActivity", "MissingActivity", nameof(FailOnceActivity), "Transient test failure", null, DateTimeOffset.UtcNow)
+        ];
+        await Services.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(instance);
+
+        var response = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = instanceIds });
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+        Assert.Contains("Activity with ID MissingActivity not found", body);
 
         using var document = JsonDocument.Parse(body);
         var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
@@ -256,6 +286,107 @@ public class RetryEndpointTests : IAsyncLifetime
             var reloaded = Assert.Single(await FindInstancesAsync(instanceIds));
             return _probe.GetAttempts(instance.Id) == 2 && reloaded.Status == WorkflowStatus.Finished && reloaded.SubStatus == WorkflowSubStatus.Finished;
         });
+    }
+
+    [Fact]
+    public async Task Retry_WhenEarlierIncidentWasResolvedAndALaterActivityFaults_Then_RetriesOnlyTheFaultedActivity()
+    {
+        var runtime = Services.GetRequiredService<IWorkflowRuntime>();
+        var client = await runtime.CreateClientAsync();
+        var run = await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(FailTwiceWorkflow), VersionOptions.Published)
+        });
+
+        Assert.Equal(WorkflowStatus.Finished, run.Status);
+        Assert.Equal(WorkflowSubStatus.Faulted, run.SubStatus);
+        var instanceId = run.WorkflowInstanceId;
+        Assert.Equal(1, _probe.GetActivityAttempts(instanceId, "First"));
+        Assert.Equal(0, _probe.GetActivityAttempts(instanceId, "Second"));
+
+        // First retry: the stored incident still points at the first activity, which succeeds; the second activity faults.
+        var firstResponse = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = new[] { instanceId } });
+        var firstBody = await firstResponse.Content.ReadAsStringAsync();
+        Assert.True(firstResponse.StatusCode == HttpStatusCode.OK, firstBody);
+
+        await WaitUntilAsync(async () =>
+        {
+            var instance = Assert.Single(await FindInstancesAsync([instanceId]));
+            return instance.Status == WorkflowStatus.Finished
+                   && instance.SubStatus == WorkflowSubStatus.Faulted
+                   && _probe.GetActivityAttempts(instanceId, "First") == 2
+                   && _probe.GetActivityAttempts(instanceId, "Second") == 1
+                   && instance.WorkflowState.Incidents.Count == 2;
+        });
+
+        // The first activity's execution context is gone, but its incident remains in the state. The second retry
+        // must skip it and schedule the activity that is actually faulted.
+        var secondResponse = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = new[] { instanceId } });
+        var secondBody = await secondResponse.Content.ReadAsStringAsync();
+        Assert.True(secondResponse.StatusCode == HttpStatusCode.OK, secondBody);
+
+        using (var document = JsonDocument.Parse(secondBody))
+        {
+            var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+            Assert.True(result.GetProperty("isSuccessful").GetBoolean());
+            Assert.True(result.GetProperty("workflowHasScheduledWork").GetBoolean());
+        }
+
+        await WaitUntilAsync(async () =>
+        {
+            var instance = Assert.Single(await FindInstancesAsync([instanceId]));
+            return instance.Status == WorkflowStatus.Finished
+                   && instance.SubStatus == WorkflowSubStatus.Finished
+                   && _probe.GetActivityAttempts(instanceId, "Second") == 2;
+        });
+
+        Assert.Equal(2, _probe.GetActivityAttempts(instanceId, "First"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retry_WhenNoParentAcceptsTheScheduleSignal_Then_AlterationFailsAndInstanceStaysFaulted(bool useActivityIdFallback)
+    {
+        var runtime = Services.GetRequiredService<IWorkflowRuntime>();
+        var client = await runtime.CreateClientAsync();
+        var run = await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(FaultedRootWorkflow), VersionOptions.Published)
+        });
+
+        Assert.Equal(WorkflowStatus.Finished, run.Status);
+        Assert.Equal(WorkflowSubStatus.Faulted, run.SubStatus);
+        var instanceId = run.WorkflowInstanceId;
+        Assert.Equal(1, _probe.GetActivityAttempts(instanceId, "Root"));
+
+        if (useActivityIdFallback)
+        {
+            // Drop the activity instance ID so the plan falls back to scheduling a new activity instance by node ID.
+            var instance = Assert.Single(await FindInstancesAsync([instanceId]));
+            var incident = Assert.Single(instance.WorkflowState.Incidents);
+            instance.WorkflowState.Incidents =
+            [
+                new ActivityIncident(incident.ActivityId, incident.ActivityNodeId, incident.ActivityType, incident.Message, incident.Exception, incident.Timestamp)
+            ];
+            await Services.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(instance);
+        }
+
+        var response = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = new[] { instanceId } });
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+        Assert.Contains("no parent activity accepted the schedule signal", body);
+
+        using var document = JsonDocument.Parse(body);
+        var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+        Assert.False(result.GetProperty("isSuccessful").GetBoolean());
+        Assert.False(result.GetProperty("workflowHasScheduledWork").GetBoolean());
+
+        Assert.Equal(1, _probe.GetActivityAttempts(instanceId, "Root"));
+        var reloaded = Assert.Single(await FindInstancesAsync([instanceId]));
+        Assert.Equal(WorkflowStatus.Finished, reloaded.Status);
+        Assert.Equal(WorkflowSubStatus.Faulted, reloaded.SubStatus);
+        Assert.NotNull(reloaded.WorkflowState.FinishedAt);
     }
 
     private async Task<List<string>> StartFaultedInstancesAsync(int count)
@@ -319,16 +450,25 @@ public class RetryEndpointTests : IAsyncLifetime
     public sealed class RetryProbe
     {
         private readonly ConcurrentDictionary<string, int> _attempts = new();
+        private readonly ConcurrentDictionary<(string WorkflowInstanceId, string ActivityId), int> _activityAttempts = new();
 
-        public int RegisterAttempt(string workflowInstanceId) => _attempts.AddOrUpdate(workflowInstanceId, 1, (_, attempts) => attempts + 1);
+        public int RegisterAttempt(ActivityExecutionContext context)
+        {
+            var workflowInstanceId = context.WorkflowExecutionContext.Id;
+            var activityId = context.Activity.Id;
+            _attempts.AddOrUpdate(workflowInstanceId, 1, (_, attempts) => attempts + 1);
+            return _activityAttempts.AddOrUpdate((workflowInstanceId, activityId), 1, (_, attempts) => attempts + 1);
+        }
+
         public int GetAttempts(string workflowInstanceId) => _attempts.TryGetValue(workflowInstanceId, out var attempts) ? attempts : 0;
+        public int GetActivityAttempts(string workflowInstanceId, string activityId) => _activityAttempts.TryGetValue((workflowInstanceId, activityId), out var attempts) ? attempts : 0;
     }
 
     public sealed class FailOnceActivity : CodeActivity
     {
         protected override void Execute(ActivityExecutionContext context)
         {
-            var attempts = context.GetRequiredService<RetryProbe>().RegisterAttempt(context.WorkflowExecutionContext.Id);
+            var attempts = context.GetRequiredService<RetryProbe>().RegisterAttempt(context);
 
             if (attempts == 1)
                 throw new InvalidOperationException("Transient test failure");
@@ -347,6 +487,30 @@ public class RetryEndpointTests : IAsyncLifetime
                     new WriteLine("Done")
                 }
             };
+        }
+    }
+
+    public sealed class FailTwiceWorkflow : WorkflowBase
+    {
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.Root = new Sequence
+            {
+                Activities =
+                {
+                    new FailOnceActivity { Id = "First" },
+                    new FailOnceActivity { Id = "Second" },
+                    new WriteLine("Done")
+                }
+            };
+        }
+    }
+
+    public sealed class FaultedRootWorkflow : WorkflowBase
+    {
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.Root = new FailOnceActivity { Id = "Root" };
         }
     }
 

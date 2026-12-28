@@ -36,14 +36,21 @@ public class ScheduleActivityHandler : AlterationHandlerBase<ScheduleActivity>
 
         if (existingActivityExecutionContext != null)
         {
+            // Schedule the activity execution context. Only reset the activity and reopen the workflow once the
+            // parent accepted the signal, so an unhandled signal leaves the instance finished and faulted.
+            var parentContext = existingActivityExecutionContext.ParentActivityExecutionContext;
+
+            if (parentContext == null || !await parentContext.TrySendSignalAsync(new ScheduleChildActivity(existingActivityExecutionContext)))
+            {
+                context.Fail($"Activity execution context {existingActivityExecutionContext.Id} could not be scheduled because no parent activity accepted the schedule signal");
+                return;
+            }
+
             // If the activity is in a faulted state, reset it to Running.
             if (existingActivityExecutionContext.Status == ActivityStatus.Faulted)
                 existingActivityExecutionContext.TransitionTo(ActivityStatus.Running);
 
-            // Schedule the activity execution context.
-            var parentContext = existingActivityExecutionContext.ParentActivityExecutionContext;
             ReopenFaultedWorkflow(workflowExecutionContext);
-            await parentContext!.SendSignalAsync(new ScheduleChildActivity(existingActivityExecutionContext));
             context.Succeed();
             return;
         }
@@ -80,15 +87,21 @@ public class ScheduleActivityHandler : AlterationHandlerBase<ScheduleActivity>
             return;
         }
 
+        if (!await parentExecutionContext.TrySendSignalAsync(new ScheduleChildActivity(activityNode.Activity)))
+        {
+            context.Fail($"Activity with ID {activityId} could not be scheduled because no parent activity accepted the schedule signal");
+            return;
+        }
+
         ReopenFaultedWorkflow(workflowExecutionContext);
-        await parentExecutionContext.SendSignalAsync(new ScheduleChildActivity(activityNode.Activity));
         context.Succeed();
     }
 
     private static void ReopenFaultedWorkflow(WorkflowExecutionContext workflowExecutionContext)
     {
-        // Reopen the faulted instance only once the activity is ready to be scheduled, so a failed alteration
-        // leaves the instance finished and faulted instead of running with no scheduled work.
+        // Reopen the faulted instance only once this alteration's activity is ready to be scheduled, so a lookup or
+        // scheduling failure in this alteration leaves the instance finished and faulted. Earlier alterations in
+        // the same plan may already have reopened the instance and scheduled work.
         if (workflowExecutionContext.Status == WorkflowStatus.Finished)
             workflowExecutionContext.TransitionTo(WorkflowSubStatus.Executing);
     }
