@@ -7,7 +7,11 @@ services.AddElsa(elsa =>
 {
     elsa.UseSecrets(secrets =>
     {
-        secrets.ConfigureOptions = options => options.ConfigurationSectionName = "Elsa:Secrets";
+        secrets.ConfigureOptions = options =>
+        {
+            options.ConfigurationSectionName = "Elsa:Secrets";
+            options.EncryptionKey = Convert.FromBase64String(configuration["SecretsEncryptionKey"]!);
+        };
     });
 });
 ```
@@ -19,6 +23,28 @@ The v1 Core/server feature provides:
 - Metadata-only management APIs.
 - Runtime latest-active resolution by immutable technical name.
 - Studio management and picker UX in the paired `elsa-studio` module.
+
+## Configure the encryption key
+
+The encrypted store needs an AES key of 16, 24, or 32 random bytes. Generate a 32-byte key as base64:
+
+```bash
+openssl rand -base64 32
+```
+
+Keep the key outside source control, for example in an environment variable or a secret manager, and use the
+same key on every node. Provide it in one of these ways:
+
+- **In code:** decode it and assign it to `SecretsOptions.EncryptionKey`, as shown above. `SecretsEncryptionKey`
+  is only an example name; Elsa doesn't read it by itself.
+- **In a shell-based host:** set `EncryptionKey` on the shell's `Secrets` feature to the base64 value. For the
+  default shell, the environment variable is `CShells__Shells__Default__Features__Secrets__EncryptionKey`.
+
+Without a valid key, creating or rotating a secret fails. In Development and Demo environments the host still
+starts, so the error appears on the first create. In any other hosted environment the host doesn't start.
+
+Losing the key makes existing encrypted secrets unreadable. To replace it, see
+[Rotate the encrypted store key](#rotate-the-encrypted-store-key).
 
 ## Reference a secret from workflow or module settings
 
