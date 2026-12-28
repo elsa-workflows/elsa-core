@@ -235,6 +235,28 @@ test("version viewing is read-only and deletion targets the selected draft versi
   await expect(page.getByRole("tabpanel", { name: "Versions", exact: true }).getByRole("row").filter({ hasText: "v2" })).toHaveCount(0);
 });
 
+test("the shortcuts dialog lists this platform's keys and a working box selection", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "Linux x86_64" }));
+  await editorFixture(page);
+  await page.getByRole("button", { name: "Keyboard shortcuts", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Shortcuts", exact: true });
+  await expect(dialog.getByText("Ctrl+Z / Ctrl+Shift+Z", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Shift + drag", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/[⌘⇧⌫]/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  const alpha = (await page.locator('.react-flow__node[data-id="alpha"]').boundingBox())!;
+  const beta = (await page.locator('.react-flow__node[data-id="beta"]').boundingBox())!;
+  await page.keyboard.down("Shift");
+  await page.mouse.move(alpha.x - 15, alpha.y - 30);
+  await page.mouse.down();
+  await page.mouse.move(beta.x + beta.width + 15, beta.y + beta.height + 30, { steps: 10 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await expect(page.locator(".react-flow__node.selected")).toHaveCount(2);
+});
+
 test("canvas keyboard copy/paste, undo and redo update the saved graph", async ({ page }) => {
   const fixture = await editorFixture(page);
   await page.locator('.react-flow__node[data-id="alpha"]').click();
