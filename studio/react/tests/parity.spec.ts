@@ -248,6 +248,13 @@ test("the designer canvas shows a focus indicator for keyboard users only", asyn
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expect(canvas).toBeFocused();
-  expect(await ring()).toContain("inset");
+  const themeRing = await canvas.evaluate(target => {
+    const probe = target.appendChild(document.createElement("div"));
+    probe.style.boxShadow = "inset 0 0 0 3px var(--ring)";
+    const shadow = getComputedStyle(probe).boxShadow;
+    probe.remove();
+    return shadow;
+  });
+  expect(await ring()).toContain(themeRing);
   expect(await contrast(canvas, "--ring", "--elsa-canvas")).toBeGreaterThanOrEqual(3);
 });
