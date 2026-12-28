@@ -293,7 +293,8 @@ export function createDesignerStore(initialRoot: Activity, readOnly = false): De
         const container = get().container();
         if (clipboard.length === 0 || !(isFlowchart(container) || isSequence(container))) return;
         const idMap = new Map<string, string>();
-        let pasteRoot = root;
+        const reservedDescendants = clipboard.flatMap((a) => childActivities(a));
+        let pasteRoot = updateContainer(root, path, (c) => ({ ...c, activities: [...(c as Flowchart | Sequence).activities, ...reservedDescendants] }));
         const clones = clipboard.map((a) => {
           const clone = cloneActivity(a, container.nodeId, pasteRoot, (a.name ?? a.type).replace(/\d+$/, ""));
           const pos = a.metadata?.designer?.position ?? { x: 0, y: 0 };

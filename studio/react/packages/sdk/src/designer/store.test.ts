@@ -82,6 +82,25 @@ describe("designer history and clipboard parity", () => {
     expect(current(store)).toEqual(pasted);
   });
 
+  it("reserves descendant names from every clipboard item after a cut", () => {
+    const initial: Flowchart = { id: "root", nodeId: "root", type: "Elsa.Flowchart", version: 1, activities: [
+      { id: "first", type: "Elsa.WriteLine", version: 1, name: "Task2" },
+      { id: "second", type: "Elsa.WriteLine", version: 1, name: "Task3" },
+      { id: "nested", type: "Elsa.Sequence", version: 1, name: "Sequence1", activities: [
+        { id: "inner", type: "Elsa.WriteLine", version: 1, name: "Task1" },
+      ] },
+    ], connections: [] };
+    const store = createDesignerStore(initial);
+    store.getState().select(["first", "second", "nested"]);
+    store.getState().cut();
+
+    store.getState().paste();
+
+    const pasted = current(store).activities;
+    expect(pasted.map(activity => activity.name)).toEqual(["Task2", "Task3", "Sequence1"]);
+    expect((pasted[2].activities as Activity[]).map(activity => activity.name)).toEqual(["Task1"]);
+  });
+
   it("cuts the selection and its edges, supports undo, and retains a pasteable clipboard", () => {
     const store = createDesignerStore(graph());
     const original = structuredClone(current(store));
