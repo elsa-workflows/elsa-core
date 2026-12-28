@@ -167,6 +167,97 @@ public class RetryEndpointTests : IAsyncLifetime
         Assert.Equal(WorkflowSubStatus.Finished, reloaded.SubStatus);
     }
 
+    [Fact]
+    public async Task Retry_WhenInstanceCancelled_Then_FailsTheAlterationInsteadOfRetrying()
+    {
+        var instanceIds = await StartFaultedInstancesAsync(1);
+        var instance = Assert.Single(await FindInstancesAsync(instanceIds));
+
+        // Simulate a cancelled instance that still carries an incident.
+        instance.WorkflowState.SubStatus = WorkflowSubStatus.Cancelled;
+        instance.SubStatus = WorkflowSubStatus.Cancelled;
+        await Services.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(instance);
+
+        var response = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = instanceIds });
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+        Assert.Contains("Cancelled and cannot be retried", body);
+
+        using var document = JsonDocument.Parse(body);
+        var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+        Assert.False(result.GetProperty("isSuccessful").GetBoolean());
+        Assert.False(result.GetProperty("workflowHasScheduledWork").GetBoolean());
+
+        Assert.Equal(1, _probe.GetAttempts(instance.Id));
+        var reloaded = Assert.Single(await FindInstancesAsync(instanceIds));
+        Assert.Equal(WorkflowStatus.Finished, reloaded.Status);
+        Assert.Equal(WorkflowSubStatus.Cancelled, reloaded.SubStatus);
+    }
+
+    [Theory]
+    [InlineData("missing-activity-instance", "FailOnce", "No existing activity execution context was found and no activity ID was specified")]
+    [InlineData(null, "MissingActivity", "Activity with ID MissingActivity not found")]
+    public async Task Retry_WhenIncidentTargetCannotBeResolved_Then_AlterationFailsAndInstanceStaysFaulted(string? activityInstanceId, string activityId, string expectedError)
+    {
+        var instanceIds = await StartFaultedInstancesAsync(1);
+        var instance = Assert.Single(await FindInstancesAsync(instanceIds));
+
+        // Point the incident at a target that cannot be scheduled: an unknown activity instance, or an unknown
+        // activity ID when the incident has no activity instance ID and falls back to the node ID.
+        instance.WorkflowState.Incidents =
+        [
+            new ActivityIncident(activityId, activityId, nameof(FailOnceActivity), "Transient test failure", null, DateTimeOffset.UtcNow, activityInstanceId)
+        ];
+        await Services.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(instance);
+
+        var response = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = instanceIds });
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+        Assert.Contains(expectedError, body);
+
+        using var document = JsonDocument.Parse(body);
+        var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+        Assert.False(result.GetProperty("isSuccessful").GetBoolean());
+        Assert.False(result.GetProperty("workflowHasScheduledWork").GetBoolean());
+
+        Assert.Equal(1, _probe.GetAttempts(instance.Id));
+        var reloaded = Assert.Single(await FindInstancesAsync(instanceIds));
+        Assert.Equal(WorkflowStatus.Finished, reloaded.Status);
+        Assert.Equal(WorkflowSubStatus.Faulted, reloaded.SubStatus);
+        Assert.NotNull(reloaded.WorkflowState.FinishedAt);
+    }
+
+    [Fact]
+    public async Task Retry_WhenIncidentHasNoActivityInstanceId_Then_FallsBackToActivityId()
+    {
+        var instanceIds = await StartFaultedInstancesAsync(1);
+        var instance = Assert.Single(await FindInstancesAsync(instanceIds));
+
+        // Simulate an incident recorded without an activity instance ID, which falls back to scheduling by activity ID.
+        var incident = Assert.Single(instance.WorkflowState.Incidents);
+        instance.WorkflowState.Incidents =
+        [
+            new ActivityIncident(incident.ActivityId, incident.ActivityNodeId, incident.ActivityType, incident.Message, incident.Exception, incident.Timestamp)
+        ];
+        await Services.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(instance);
+
+        var response = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = instanceIds });
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+
+        using var document = JsonDocument.Parse(body);
+        var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean());
+        Assert.True(result.GetProperty("workflowHasScheduledWork").GetBoolean());
+
+        // The fallback path schedules a new activity instance by node ID, which runs the activity and finishes.
+        await WaitUntilAsync(async () =>
+        {
+            var reloaded = Assert.Single(await FindInstancesAsync(instanceIds));
+            return _probe.GetAttempts(instance.Id) == 2 && reloaded.Status == WorkflowStatus.Finished && reloaded.SubStatus == WorkflowSubStatus.Finished;
+        });
+    }
+
     private async Task<List<string>> StartFaultedInstancesAsync(int count)
     {
         var runtime = Services.GetRequiredService<IWorkflowRuntime>();

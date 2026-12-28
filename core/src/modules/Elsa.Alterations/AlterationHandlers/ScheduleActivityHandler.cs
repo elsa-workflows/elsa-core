@@ -25,16 +25,11 @@ public class ScheduleActivityHandler : AlterationHandlerBase<ScheduleActivity>
 
         var workflowExecutionContext = context.WorkflowExecutionContext;
 
-        if (workflowExecutionContext.Status == WorkflowStatus.Finished)
+        // Only a faulted instance can be retried; a completed or cancelled instance stays finished.
+        if (workflowExecutionContext.Status == WorkflowStatus.Finished && workflowExecutionContext.SubStatus != WorkflowSubStatus.Faulted)
         {
-            // Only a faulted instance can be retried. Reopen it so the scheduled work can run again.
-            if (workflowExecutionContext.SubStatus != WorkflowSubStatus.Faulted)
-            {
-                context.Fail($"Workflow instance is {workflowExecutionContext.SubStatus} and cannot be retried");
-                return;
-            }
-
-            workflowExecutionContext.TransitionTo(WorkflowSubStatus.Executing);
+            context.Fail($"Workflow instance is {workflowExecutionContext.SubStatus} and cannot be retried");
+            return;
         }
 
         var existingActivityExecutionContext = GetActivityExecutionContext(context, alteration);
@@ -47,6 +42,7 @@ public class ScheduleActivityHandler : AlterationHandlerBase<ScheduleActivity>
 
             // Schedule the activity execution context.
             var parentContext = existingActivityExecutionContext.ParentActivityExecutionContext;
+            ReopenFaultedWorkflow(workflowExecutionContext);
             await parentContext!.SendSignalAsync(new ScheduleChildActivity(existingActivityExecutionContext));
             context.Succeed();
             return;
@@ -84,8 +80,17 @@ public class ScheduleActivityHandler : AlterationHandlerBase<ScheduleActivity>
             return;
         }
 
+        ReopenFaultedWorkflow(workflowExecutionContext);
         await parentExecutionContext.SendSignalAsync(new ScheduleChildActivity(activityNode.Activity));
         context.Succeed();
+    }
+
+    private static void ReopenFaultedWorkflow(WorkflowExecutionContext workflowExecutionContext)
+    {
+        // Reopen the faulted instance only once the activity is ready to be scheduled, so a failed alteration
+        // leaves the instance finished and faulted instead of running with no scheduled work.
+        if (workflowExecutionContext.Status == WorkflowStatus.Finished)
+            workflowExecutionContext.TransitionTo(WorkflowSubStatus.Executing);
     }
 
     private static ActivityExecutionContext? GetActivityExecutionContext(AlterationContext context, ScheduleActivity alteration)
