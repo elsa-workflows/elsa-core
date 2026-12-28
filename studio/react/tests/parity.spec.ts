@@ -234,3 +234,27 @@ test("canvas keyboard copy/paste, undo and redo update the saved graph", async (
   await page.reload();
   await expect(page.locator(".react-flow__node")).toHaveCount(3);
 });
+
+test("the designer canvas shows a focus indicator for keyboard users only", async ({ page }) => {
+  await editorFixture(page);
+  const flow = page.locator(".react-flow").first();
+  const canvas = flow.locator("xpath=..");
+  const ring = () => canvas.evaluate(target => getComputedStyle(target, "::after").boxShadow);
+
+  await flow.locator(".react-flow__pane").click({ position: { x: 5, y: 200 } });
+  await expect(canvas).toBeFocused();
+  expect(await ring()).toBe("none");
+
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(canvas).toBeFocused();
+  const themeRing = await canvas.evaluate(target => {
+    const probe = target.appendChild(document.createElement("div"));
+    probe.style.boxShadow = "inset 0 0 0 3px var(--ring)";
+    const shadow = getComputedStyle(probe).boxShadow;
+    probe.remove();
+    return shadow;
+  });
+  expect(await ring()).toContain(themeRing);
+  expect(await contrast(canvas, "--ring", "--elsa-canvas")).toBeGreaterThanOrEqual(3);
+});
