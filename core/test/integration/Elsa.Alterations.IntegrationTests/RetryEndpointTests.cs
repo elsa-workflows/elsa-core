@@ -10,6 +10,8 @@ using Elsa.Extensions;
 using Elsa.Testing.Shared;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities;
+using Elsa.Workflows.Activities.Flowchart.Activities;
+using Elsa.Workflows.Activities.Flowchart.Models;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
@@ -63,6 +65,7 @@ public class RetryEndpointTests : IAsyncLifetime
                 .AddWorkflow<FailOnceWorkflow>()
                 .AddWorkflow<FailTwiceWorkflow>()
                 .AddWorkflow<FaultedRootWorkflow>()
+                .AddWorkflow<FailOnceFlowchartWorkflow>()
                 .AddWorkflow<CompletedWorkflow>()
                 .AddActivitiesFrom<FailOnceActivity>());
 
@@ -214,6 +217,7 @@ public class RetryEndpointTests : IAsyncLifetime
         var body = await response.Content.ReadAsStringAsync();
         Assert.True(response.StatusCode == HttpStatusCode.OK, body);
         Assert.DoesNotContain("No existing activity execution context", body);
+        Assert.Contains("No retryable incidents were found", body);
 
         using var document = JsonDocument.Parse(body);
         var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
@@ -389,6 +393,51 @@ public class RetryEndpointTests : IAsyncLifetime
         Assert.NotNull(reloaded.WorkflowState.FinishedAt);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retry_WhenFaultedActivityIsDirectChildOfFlowchart_Then_SchedulesAndDispatches(bool useActivityIdFallback)
+    {
+        var runtime = Services.GetRequiredService<IWorkflowRuntime>();
+        var client = await runtime.CreateClientAsync();
+        var run = await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(FailOnceFlowchartWorkflow), VersionOptions.Published)
+        });
+
+        Assert.Equal(WorkflowStatus.Finished, run.Status);
+        Assert.Equal(WorkflowSubStatus.Faulted, run.SubStatus);
+        var instanceId = run.WorkflowInstanceId;
+        Assert.Equal(1, _probe.GetActivityAttempts(instanceId, "Flow"));
+
+        if (useActivityIdFallback)
+        {
+            // Drop the activity instance ID so the plan falls back to scheduling a new activity instance by node ID.
+            var instance = Assert.Single(await FindInstancesAsync([instanceId]));
+            var incident = Assert.Single(instance.WorkflowState.Incidents);
+            instance.WorkflowState.Incidents =
+            [
+                new ActivityIncident(incident.ActivityId, incident.ActivityNodeId, incident.ActivityType, incident.Message, incident.Exception, incident.Timestamp)
+            ];
+            await Services.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(instance);
+        }
+
+        var response = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = new[] { instanceId } });
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+
+        using var document = JsonDocument.Parse(body);
+        var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean(), body);
+        Assert.True(result.GetProperty("workflowHasScheduledWork").GetBoolean(), body);
+
+        await WaitUntilAsync(async () =>
+        {
+            var instance = Assert.Single(await FindInstancesAsync([instanceId]));
+            return _probe.GetActivityAttempts(instanceId, "Flow") == 2 && instance.Status == WorkflowStatus.Finished && instance.SubStatus == WorkflowSubStatus.Finished;
+        });
+    }
+
     private async Task<List<string>> StartFaultedInstancesAsync(int count)
     {
         var runtime = Services.GetRequiredService<IWorkflowRuntime>();
@@ -511,6 +560,20 @@ public class RetryEndpointTests : IAsyncLifetime
         protected override void Build(IWorkflowBuilder builder)
         {
             builder.Root = new FailOnceActivity { Id = "Root" };
+        }
+    }
+
+    public sealed class FailOnceFlowchartWorkflow : WorkflowBase
+    {
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            var failOnce = new FailOnceActivity { Id = "Flow" };
+            var end = new End { Id = "End" };
+            builder.Root = new Flowchart
+            {
+                Activities = { failOnce, end },
+                Connections = { new Connection(failOnce, end) }
+            };
         }
     }
 

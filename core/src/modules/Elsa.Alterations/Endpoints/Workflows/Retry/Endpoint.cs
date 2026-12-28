@@ -11,6 +11,7 @@ using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Contracts;
 using Elsa.Workflows.Runtime.Requests;
 using JetBrains.Annotations;
+using Microsoft.Extensions.Logging;
 
 namespace Elsa.Alterations.Endpoints.Workflows.Retry;
 
@@ -55,6 +56,15 @@ public class Retry : ElsaEndpoint<Request, Response>
             
             // Run the plan against this instance only.
             var results = await _alterationRunner.RunAsync([workflowInstance.Id], alterations, cancellationToken);
+
+            // Report why nothing was scheduled when the plan is empty, so callers can tell "nothing to retry"
+            // from an unexplained unsuccessful result.
+            if (alterations.Count == 0)
+            {
+                foreach (var result in results)
+                    result.Log.Add("No retryable incidents were found for this workflow instance.", LogLevel.Error);
+            }
+
             allResults.AddRange(results);
             
             // Schedule updated workflow only when the alteration succeeded and scheduled work can resume.
