@@ -8,7 +8,7 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
-  CloudUpload,
+  Copy,
   Download,
   FileUp,
   Loader2,
@@ -262,7 +262,7 @@ export function EditorHeader(p: EditorHeaderProps) {
                 >
                   {_t("Auto-save")}</DropdownMenuCheckboxItem>
                 <DropdownMenuItem onClick={p.onSaveAs}>
-                  <CloudUpload /> {_t("Save as…")}</DropdownMenuItem>
+                  <Copy /> {_t("Save as…")}</DropdownMenuItem>
               </>
             )}
             {p.canRetract && definition.isPublished && !p.viewingOldVersion && (

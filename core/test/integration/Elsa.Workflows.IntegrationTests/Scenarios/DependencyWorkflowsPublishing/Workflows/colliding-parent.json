@@ -1,0 +1,66 @@
+{
+  "id": "colliding-parent-v1",
+  "definitionId": "colliding-parent",
+  "name": "CollidingParent",
+  "createdAt": "2026-12-26T10:00:00+00:00",
+  "version": 1,
+  "toolVersion": "3.6.0.0",
+  "variables": [],
+  "inputs": [
+    {
+      "uiHint": "singleline",
+      "type": "String",
+      "name": "Data",
+      "displayName": "Data"
+    }
+  ],
+  "outputs": [
+    {
+      "type": "String",
+      "name": "Data",
+      "displayName": "Data"
+    }
+  ],
+  "outcomes": [],
+  "customProperties": {},
+  "isReadonly": false,
+  "isSystem": false,
+  "isLatest": true,
+  "isPublished": true,
+  "options": {
+    "usableAsActivity": true,
+    "autoUpdateConsumingWorkflows": false
+  },
+  "root": {
+    "id": "Flowchart1",
+    "nodeId": "Workflow1:Flowchart1",
+    "name": "Flowchart1",
+    "type": "Elsa.Flowchart",
+    "version": 1,
+    "metadata": {},
+    "customProperties": {
+      "notFoundConnections": [],
+      "canStartWorkflow": false,
+      "runAsynchronously": false
+    },
+    "activities": [
+      {
+        "workflowDefinitionId": "colliding-child",
+        "workflowDefinitionVersionId": "colliding-child-v1",
+        "latestAvailablePublishedVersion": 1,
+        "latestAvailablePublishedVersionId": "colliding-child-v1",
+        "id": "ChildActivity1",
+        "nodeId": "Workflow1:Flowchart1:ChildActivity1",
+        "name": "CollidingChild1",
+        "type": "CollidingChild",
+        "version": 1,
+        "customProperties": {
+          "canStartWorkflow": false,
+          "runAsynchronously": false
+        },
+        "metadata": {}
+      }
+    ],
+    "connections": []
+  }
+}

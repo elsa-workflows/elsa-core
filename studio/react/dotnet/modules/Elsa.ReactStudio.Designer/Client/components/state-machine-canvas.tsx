@@ -221,7 +221,7 @@ export function StateMachineCanvas({ minimap = true, onToggleMinimap, onOpenTool
   const isEmpty = sm.states.length === 0;
 
   return (
-    <div ref={wrapperRef} className={cn("relative h-full w-full min-h-[320px] outline-none", className)} tabIndex={0} onKeyDown={onKeyDown}>
+    <div ref={wrapperRef} className={cn("relative h-full w-full min-h-[320px] outline-none after:pointer-events-none after:absolute after:inset-0 after:z-[1] focus-visible:after:ring-3 focus-visible:after:ring-ring focus-visible:after:ring-inset", className)} tabIndex={0} onKeyDown={onKeyDown}>
       <ReactFlow<StateFlowNode, TransitionFlowEdge>
         nodes={nodes}
         edges={edges}

@@ -10,7 +10,7 @@ namespace Elsa.Agents.Persistence.EFCore;
 /// An EF Core implementation of <see cref="IServiceStore"/>.
 /// </summary>
 [UsedImplicitly]
-public class EFCoreAgentStore(EntityStore<AgentsDbContext, AgentDefinition> store) : IAgentStore
+public class EFCoreAgentStore(EntityStore<AgentsDbContext, AgentDefinition> store) : ITenantScopedAgentStore
 {
     public Task AddAsync(AgentDefinition entity, CancellationToken cancellationToken = default)
     {

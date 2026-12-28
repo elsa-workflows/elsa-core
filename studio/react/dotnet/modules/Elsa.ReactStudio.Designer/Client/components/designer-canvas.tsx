@@ -401,7 +401,7 @@ export function DesignerCanvas({ className, minimap = true, onToggleMinimap, onO
   }, [lastAddedId, lastAddedSource, flow, store]);
 
   return (
-    <div ref={wrapperRef} className={cn("relative h-full w-full min-h-[320px] outline-none", className)} tabIndex={0} onKeyDown={onKeyDown}>
+    <div ref={wrapperRef} className={cn("relative h-full w-full min-h-[320px] outline-none after:pointer-events-none after:absolute after:inset-0 after:z-[1] focus-visible:after:ring-3 focus-visible:after:ring-ring focus-visible:after:ring-inset", className)} tabIndex={0} onKeyDown={onKeyDown}>
       <ReactFlow<CanvasNode, CanvasEdge>
         nodes={decorations.nodes.length ? [...decorations.nodes, ...nodes] : nodes}
         edges={[...edges, ...dataEdges, ...decorations.edges]}
