@@ -49,16 +49,16 @@ public class Retry : ElsaEndpoint<Request, Response>
 
         foreach (var workflowInstance in workflowInstances)
         {
-            // Setup an alteration plan.
-            var activityIds = GetActivityIds(request, workflowInstance).ToList();
-            var alterations = activityIds.Select(activityId => new ScheduleActivity { ActivityId = activityId }).Cast<IAlteration>().ToList();
+            // Setup an alteration plan for this instance's faulted activities.
+            var alterations = CreateAlterations(request, workflowInstance);
             
-            // Run the plan.
-            var results = await _alterationRunner.RunAsync(request.WorkflowInstanceIds, alterations, cancellationToken);
+            // Run the plan against this instance only.
+            var results = await _alterationRunner.RunAsync([workflowInstance.Id], alterations, cancellationToken);
             allResults.AddRange(results);
             
-            // Schedule updated workflow.
-            await _workflowDispatcher.DispatchAsync(new DispatchWorkflowInstanceRequest(workflowInstance.Id), cancellationToken: cancellationToken);
+            // Schedule updated workflow only when the alteration succeeded and scheduled work can resume.
+            foreach (var result in results.Where(x => x is { IsSuccessful: true, WorkflowHasScheduledWork: true }))
+                await _workflowDispatcher.DispatchAsync(new DispatchWorkflowInstanceRequest(result.WorkflowInstanceId), cancellationToken: cancellationToken);
         }
         
         // Write response.
@@ -66,13 +66,21 @@ public class Retry : ElsaEndpoint<Request, Response>
         await Send.OkAsync(response, cancellationToken);
     }
 
-    private IEnumerable<string> GetActivityIds(Request request, WorkflowInstance workflowInstance)
+    private static List<IAlteration> CreateAlterations(Request request, WorkflowInstance workflowInstance)
     {
         // If activity IDs are explicitly specified, use them.
         if (request.ActivityIds?.Any() == true)
-            return request.ActivityIds;
+            return request.ActivityIds.Select(activityId => (IAlteration)new ScheduleActivity { ActivityId = activityId }).ToList();
 
-        // Otherwise, select IDs of all faulted activities.
-        return workflowInstance.WorkflowState.Incidents.Select(x => x.ActivityId).Distinct().ToList();
+        // Otherwise, retry every activity that raised an incident. Prefer the incident's activity instance ID so the
+        // faulted execution is scheduled again instead of a new instance of the activity; fall back to the activity ID
+        // for incidents recorded without an activity instance ID.
+        return workflowInstance.WorkflowState.Incidents
+            .Select(incident => incident.ActivityInstanceId != null
+                ? new ScheduleActivity { ActivityInstanceId = incident.ActivityInstanceId }
+                : new ScheduleActivity { ActivityId = incident.ActivityId })
+            .DistinctBy(alteration => (alteration.ActivityInstanceId, alteration.ActivityId))
+            .Cast<IAlteration>()
+            .ToList();
     }
 }

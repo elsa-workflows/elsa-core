@@ -24,6 +24,19 @@ public class ScheduleActivityHandler : AlterationHandlerBase<ScheduleActivity>
         }
 
         var workflowExecutionContext = context.WorkflowExecutionContext;
+
+        if (workflowExecutionContext.Status == WorkflowStatus.Finished)
+        {
+            // Only a faulted instance can be retried. Reopen it so the scheduled work can run again.
+            if (workflowExecutionContext.SubStatus != WorkflowSubStatus.Faulted)
+            {
+                context.Fail($"Workflow instance is {workflowExecutionContext.SubStatus} and cannot be retried");
+                return;
+            }
+
+            workflowExecutionContext.TransitionTo(WorkflowSubStatus.Executing);
+        }
+
         var existingActivityExecutionContext = GetActivityExecutionContext(context, alteration);
 
         if (existingActivityExecutionContext != null)
