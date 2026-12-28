@@ -39,6 +39,7 @@ import {
 } from "@elsa-workflows/react-studio-ui/tooltip";
 import { cn } from "@elsa-workflows/react-studio-ui/utils";
 import { useWorkflowEditor } from "../editor-context";
+import { formatShortcut } from "@elsa-workflows/react-studio-sdk/utils/shortcut";
 import { useDesignerState } from "@elsa-workflows/react-studio-sdk/designer/index";
 import { WorkflowDefinitionRoutes } from "../routes";
 import { IssuesPopover } from "./issues-popover";
@@ -223,9 +224,9 @@ export function EditorHeader(p: EditorHeaderProps) {
                 </span>
               </TooltipTrigger>
               <TooltipContent>
-                {p.state.autoSave
+                {formatShortcut(p.state.autoSave
                   ? _t("Auto-save is on · ⌘S saves now")
-                  : _t("Auto-save is off · ⌘S saves")}
+                  : _t("Auto-save is off · ⌘S saves"))}
               </TooltipContent>
             </Tooltip>
             {p.canPublish && (

@@ -3,7 +3,9 @@ import { useTranslation } from "@elsa-workflows/react-studio-sdk/localization";
 
 
 import { useId, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { Checkbox } from "@elsa-workflows/react-studio-ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@elsa-workflows/react-studio-ui/collapsible";
 import { Input } from "@elsa-workflows/react-studio-ui/input";
 import { ScrollArea } from "@elsa-workflows/react-studio-ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@elsa-workflows/react-studio-ui/tabs";
@@ -57,6 +59,8 @@ function PropertiesTab() {
   const logPersistence = useLogPersistenceStrategies();
   const commit = useWorkflowCommitStrategies();
   const options = definition.options ?? {};
+  // Start open when a strategy is already set, so existing configuration isn't hidden.
+  const hasRuntimeStrategy = !!(options.activationStrategyType || options.incidentStrategyType || options.logPersistenceStrategyType || options.commitStrategyName);
   const setOption = (patch: Record<string, unknown>) => updateDefinition((d) => ({ options: { ...d.options, ...patch } }));
   const strategyOptions = (items: { typeName?: string; name?: string; displayName: string }[]) =>
     items.map((i) => ({ value: (i.typeName ?? i.name)!, label: i.displayName }));
@@ -75,25 +79,6 @@ function PropertiesTab() {
 
       <section className="flex flex-col gap-3">
         <h3 className="text-sm font-semibold">{_t("Settings")}</h3>
-        <Field htmlFor={`${id}-activation`} label={_t("Activation strategy")} hint={_t("Controls when a new instance may be created.")}>
-          <SimpleSelect id={`${id}-activation`} value={options.activationStrategyType} allowEmpty disabled={readOnly} options={strategyOptions(activation.items)} onChange={(v) => setOption({ activationStrategyType: v })} />
-        </Field>
-        <Field htmlFor={`${id}-incident`} label={_t("Incident strategy")}>
-          <SimpleSelect id={`${id}-incident`} value={options.incidentStrategyType} allowEmpty disabled={readOnly} options={strategyOptions(incidents.items)} onChange={(v) => setOption({ incidentStrategyType: v })} />
-        </Field>
-        <Field htmlFor={`${id}-logs`} label={_t("Log persistence strategy")}>
-          <SimpleSelect
-            id={`${id}-logs`}
-            value={typeof options.logPersistenceStrategyType === "string" ? options.logPersistenceStrategyType : undefined}
-            allowEmpty
-            disabled={readOnly}
-            options={strategyOptions(logPersistence.items)}
-            onChange={(v) => setOption({ logPersistenceStrategyType: v })}
-          />
-        </Field>
-        <Field htmlFor={`${id}-commit`} label={_t("Commit strategy")}>
-          <SimpleSelect id={`${id}-commit`} value={options.commitStrategyName} allowEmpty disabled={readOnly} options={strategyOptions(commit.items)} onChange={(v) => setOption({ commitStrategyName: v })} />
-        </Field>
         <Field inline label={_t("Usable as activity")} hint={_t("Expose this workflow in the activity toolbox of other workflows.")}>
           <Checkbox aria-label={_t("Usable as activity")} checked={options.usableAsActivity === true} disabled={readOnly} onCheckedChange={(c) => setOption({ usableAsActivity: c === true })} />
         </Field>
@@ -107,6 +92,33 @@ function PropertiesTab() {
             </Field>
           </>
         )}
+        <Collapsible defaultOpen={hasRuntimeStrategy}>
+          <CollapsibleTrigger className="group flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+            <ChevronRight className="size-3.5 transition-transform group-data-panel-open:rotate-90" />
+            {_t("Advanced runtime")}
+          </CollapsibleTrigger>
+          <CollapsibleContent className="mt-3 flex flex-col gap-3">
+            <Field htmlFor={`${id}-activation`} label={_t("Activation strategy")} hint={_t("Controls when a new instance may be created.")}>
+              <SimpleSelect id={`${id}-activation`} value={options.activationStrategyType} allowEmpty disabled={readOnly} options={strategyOptions(activation.items)} onChange={(v) => setOption({ activationStrategyType: v })} />
+            </Field>
+            <Field htmlFor={`${id}-incident`} label={_t("Incident strategy")}>
+              <SimpleSelect id={`${id}-incident`} value={options.incidentStrategyType} allowEmpty disabled={readOnly} options={strategyOptions(incidents.items)} onChange={(v) => setOption({ incidentStrategyType: v })} />
+            </Field>
+            <Field htmlFor={`${id}-logs`} label={_t("Log persistence strategy")}>
+              <SimpleSelect
+                id={`${id}-logs`}
+                value={typeof options.logPersistenceStrategyType === "string" ? options.logPersistenceStrategyType : undefined}
+                allowEmpty
+                disabled={readOnly}
+                options={strategyOptions(logPersistence.items)}
+                onChange={(v) => setOption({ logPersistenceStrategyType: v })}
+              />
+            </Field>
+            <Field htmlFor={`${id}-commit`} label={_t("Commit strategy")}>
+              <SimpleSelect id={`${id}-commit`} value={options.commitStrategyName} allowEmpty disabled={readOnly} options={strategyOptions(commit.items)} onChange={(v) => setOption({ commitStrategyName: v })} />
+            </Field>
+          </CollapsibleContent>
+        </Collapsible>
       </section>
 
       <section className="flex flex-col gap-3">
