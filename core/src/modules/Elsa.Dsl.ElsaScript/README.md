@@ -54,4 +54,4 @@ To load `.elsa` files from blob storage, use [`Elsa.WorkflowProviders.BlobStorag
 
 ## Tests
 
-Parser, compiler and materializer tests are in [`Elsa.Dsl.ElsaScript.IntegrationTests`](../../../test/integration/Elsa.Dsl.ElsaScript.IntegrationTests). Run them from the repository root with `./run-dsl-tests.sh`.
+Parser, compiler and materializer tests are in [`Elsa.Dsl.ElsaScript.IntegrationTests`](../../../test/integration/Elsa.Dsl.ElsaScript.IntegrationTests). Run them from the repository root with `bash run-dsl-tests.sh`.
