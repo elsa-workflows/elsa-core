@@ -29,6 +29,7 @@ import { useViewport } from "@xyflow/react";
 import { Button } from "@elsa-workflows/react-studio-ui/button";
 import { cn } from "@elsa-workflows/react-studio-ui/utils";
 import { DEFAULT_IN_PORT } from "@elsa-workflows/react-studio-api-client/types/activities";
+import { formatShortcut } from "@elsa-workflows/react-studio-sdk/utils/shortcut";
 import { useDesigner, useDesignerState } from "@elsa-workflows/react-studio-sdk/designer/context";
 import { connectionKey, resolveContainer } from "@elsa-workflows/react-studio-sdk/designer/model/flowchart-ops";
 import { autoLayout } from "@elsa-workflows/react-studio-sdk/designer/model/layout";
@@ -529,10 +530,10 @@ export function DesignerCanvas({ className, minimap = true, onToggleMinimap, onO
                 <Plus /> {_t("Add")}<kbd className="ml-1 rounded border bg-muted px-1 text-[10px] font-mono text-muted-foreground">{_t("A")}</kbd>
               </Button>
               <span className="mx-0.5 h-5 w-px bg-border" />
-              <IconButton label={_t("Undo (⌘Z)")} onClick={() => store.getState().undo()} disabled={!canUndo}>
+              <IconButton label={formatShortcut(_t("Undo (⌘Z)"))} onClick={() => store.getState().undo()} disabled={!canUndo}>
                 <Undo2 />
               </IconButton>
-              <IconButton label={_t("Redo (⇧⌘Z)")} onClick={() => store.getState().redo()} disabled={!canRedo}>
+              <IconButton label={formatShortcut(_t("Redo (⇧⌘Z)"))} onClick={() => store.getState().redo()} disabled={!canRedo}>
                 <Redo2 />
               </IconButton>
               <IconButton label={_t("Auto layout")} onClick={runAutoLayout}>
