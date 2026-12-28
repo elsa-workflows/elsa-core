@@ -18,6 +18,7 @@ namespace Elsa.Workflows.Management.Activities.WorkflowDefinitionActivity;
 [Browsable(false)]
 public class WorkflowDefinitionActivity : Composite, IInitializable
 {
+    private Dictionary<string, string> _outputDefinitionNames = new();
     private bool IsInitialized => Root.Id != null!;
 
     /// <summary>
@@ -66,6 +67,8 @@ public class WorkflowDefinitionActivity : Composite, IInitializable
         }
         else
         {
+            _outputDefinitionNames = CreateOutputDefinitionNameMap(workflowDefinition, activityDescriptor);
+
             // Declare input and output variables.
             DeclareInputAsVariables(activityDescriptor, (_, variable) => Variables.Declare(variable));
             DeclareOutputAsVariables(activityDescriptor, (_, variable) => Variables.Declare(variable));
@@ -105,11 +108,11 @@ public class WorkflowDefinitionActivity : Composite, IInitializable
         {
             var output = (Output?)outputDescriptor.ValueGetter(activityExecutionContext.Activity);
             // If direct output mapping is used, we can read the output value directly from the memory.
-            var value = activityExecutionContext.Get(output) ?? activityExecutionContext.Get(outputDescriptor.Name);
+            var value = activityExecutionContext.Get(output) ?? activityExecutionContext.Get(GetOutputDefinitionName(outputDescriptor.Name));
 
             // Make sure to select a parent scope to avoid naming collisions between outputs defined on the current scope and outputs defined on parent scopes.
             var parentActivityExecutionContext = activityExecutionContext.ParentActivityExecutionContext?.GetAncestors()
-                .Any(x => x.ActivityDescriptor.Outputs.Any(y => y.Name == outputDescriptor.Name)) == true
+                .Any(x => HasOutputDefinition(x, GetOutputDefinitionName(outputDescriptor.Name))) == true
                 ? activityExecutionContext.ParentActivityExecutionContext ?? activityExecutionContext
                 : activityExecutionContext;
 
@@ -167,7 +170,7 @@ public class WorkflowDefinitionActivity : Composite, IInitializable
         foreach (var outputDescriptor in activityDescriptor.Outputs)
         {
             var outputName = outputDescriptor.Name;
-            var unsafeOutputName = PropertyNameHelper.GetUnsafePropertyName(typeof(WorkflowDefinitionActivity), outputName);
+            var unsafeOutputName = GetOutputDefinitionName(outputName);
 
             var variable = new Variable
             {
@@ -177,6 +180,40 @@ public class WorkflowDefinitionActivity : Composite, IInitializable
 
             configureVariable(outputDescriptor, variable);
         }
+    }
+
+    /// <summary>
+    /// Returns the descriptor of the output declared by the workflow definition with the specified name.
+    /// </summary>
+    internal OutputDescriptor? FindOutputDescriptor(ActivityDescriptor activityDescriptor, string outputDefinitionName) =>
+        activityDescriptor.Outputs.FirstOrDefault(x => GetOutputDefinitionName(x.Name) == outputDefinitionName);
+
+    /// <summary>
+    /// Returns the name declared by the workflow definition for the specified synthetic output property name.
+    /// An output that shares its name with an input is exposed under a disambiguated property name, but its variable
+    /// and definition name remain the declared one.
+    /// </summary>
+    internal string GetOutputDefinitionName(string outputPropertyName) =>
+        _outputDefinitionNames.TryGetValue(outputPropertyName, out var outputDefinitionName)
+            ? outputDefinitionName
+            : PropertyNameHelper.GetUnsafePropertyName(typeof(WorkflowDefinitionActivity), outputPropertyName);
+
+    private static bool HasOutputDefinition(ActivityExecutionContext context, string outputDefinitionName)
+    {
+        var activityDescriptor = context.ActivityDescriptor;
+        return context.Activity is WorkflowDefinitionActivity workflowDefinitionActivity
+            ? workflowDefinitionActivity.FindOutputDescriptor(activityDescriptor, outputDefinitionName) != null
+            : activityDescriptor.Outputs.Any(x => x.Name == outputDefinitionName);
+    }
+
+    private static Dictionary<string, string> CreateOutputDefinitionNameMap(WorkflowDefinition workflowDefinition, ActivityDescriptor activityDescriptor)
+    {
+        if (workflowDefinition.Outputs.Count != activityDescriptor.Outputs.Count)
+            return new();
+
+        return workflowDefinition.Outputs
+            .Zip(activityDescriptor.Outputs)
+            .ToDictionary(x => x.Second.Name, x => x.First.Name);
     }
 
     internal async Task<WorkflowDefinition?> GetWorkflowDefinitionAsync(IServiceProvider serviceProvider, CancellationToken cancellationToken)

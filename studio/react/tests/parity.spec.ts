@@ -135,6 +135,21 @@ test("a newer draft can run the workflow's published version", async ({ page }) 
   await expect(page.getByText("Workflow started", { exact: true })).toBeVisible();
 });
 
+test("toolbox activities can be found and added with the keyboard", async ({ page }) => {
+  await editorFixture(page);
+  const nodes = page.locator(".react-flow__node");
+  await expect(nodes).toHaveCount(2);
+
+  await page.getByPlaceholder("Search activities…").fill("write");
+  const result = page.getByRole("button", { name: "Write line", exact: true });
+  await result.focus();
+  await page.keyboard.press("Enter");
+  await expect(nodes).toHaveCount(3);
+  await expect(result).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(nodes).toHaveCount(4);
+});
+
 test("workflow forms and lists expose named controls and one main landmark", async ({ page }) => {
   await editorFixture(page);
   await expect(page.getByRole("main")).toHaveCount(1);
@@ -143,6 +158,10 @@ test("workflow forms and lists expose named controls and one main landmark", asy
   const properties = page.getByRole("tabpanel", { name: "Properties", exact: true });
   await expect(properties.getByRole("textbox", { name: "Name *", exact: true })).toHaveValue("Parity workflow");
   await expect(properties.getByRole("textbox", { name: "Description", exact: true })).toBeVisible();
+  const advanced = properties.getByRole("button", { name: "Advanced runtime", exact: true });
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await expect(properties.getByRole("combobox")).toHaveCount(0);
+  await advanced.click();
   for (const name of ["Activation strategy", "Incident strategy", "Log persistence strategy", "Commit strategy"]) {
     await expect(properties.getByRole("combobox", { name, exact: true })).toBeVisible();
   }
@@ -170,6 +189,7 @@ test("workflow settings, variable defaults and outcomes reach the normal save fl
   const panel = page.getByRole("tabpanel", { name: "Properties", exact: true });
   await field(panel, "Name").getByRole("textbox").fill("Audited workflow");
   await field(panel, "Description").getByRole("textbox").fill("Parity description");
+  await panel.getByRole("button", { name: "Advanced runtime", exact: true }).click();
   await choose(page, panel, "Activation strategy", "Activation choice");
   await choose(page, panel, "Incident strategy", "Incident choice");
   await choose(page, panel, "Commit strategy", "Always commit");
@@ -179,6 +199,8 @@ test("workflow settings, variable defaults and outcomes reach the normal save fl
   await expect.poll(() => fixture.saved().options).toMatchObject({ activationStrategyType: "ActivationStrategy", incidentStrategyType: "IncidentStrategy", commitStrategyName: "CommitAlways", usableAsActivity: true, autoUpdateConsumingWorkflows: true, activityCategory: "Parity category" });
   await expect.poll(() => fixture.saved().name).toBe("Audited workflow");
   await expect.poll(() => fixture.saved().description).toBe("Parity description");
+  await page.reload();
+  await expect(panel.getByRole("combobox", { name: "Activation strategy", exact: true })).toContainText("Activation choice");
   await page.getByRole("tab", { name: "Variables", exact: true }).click();
   await page.getByRole("tabpanel", { name: "Variables", exact: true }).getByRole("button", { name: "Edit", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Edit variable", exact: true });
@@ -220,6 +242,28 @@ test("version viewing is read-only and deletion targets the selected draft versi
   await expect(page.getByRole("tabpanel", { name: "Versions", exact: true }).getByRole("row").filter({ hasText: "v2" })).toHaveCount(0);
 });
 
+test("the shortcuts dialog lists this platform's keys and a working box selection", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "Linux x86_64" }));
+  await editorFixture(page);
+  await page.getByRole("button", { name: "Keyboard shortcuts", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Shortcuts", exact: true });
+  await expect(dialog.getByText("Ctrl+Z / Ctrl+Shift+Z", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Shift + drag", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/[⌘⇧⌫]/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  const alpha = (await page.locator('.react-flow__node[data-id="alpha"]').boundingBox())!;
+  const beta = (await page.locator('.react-flow__node[data-id="beta"]').boundingBox())!;
+  await page.keyboard.down("Shift");
+  await page.mouse.move(alpha.x - 15, alpha.y - 30);
+  await page.mouse.down();
+  await page.mouse.move(beta.x + beta.width + 15, beta.y + beta.height + 30, { steps: 10 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await expect(page.locator(".react-flow__node.selected")).toHaveCount(2);
+});
+
 test("canvas keyboard copy/paste, undo and redo update the saved graph", async ({ page }) => {
   const fixture = await editorFixture(page);
   await page.locator('.react-flow__node[data-id="alpha"]').click();
@@ -233,4 +277,28 @@ test("canvas keyboard copy/paste, undo and redo update the saved graph", async (
   await expect.poll(() => (fixture.saved().root.activities as unknown[]).length).toBe(3);
   await page.reload();
   await expect(page.locator(".react-flow__node")).toHaveCount(3);
+});
+
+test("the designer canvas shows a focus indicator for keyboard users only", async ({ page }) => {
+  await editorFixture(page);
+  const flow = page.locator(".react-flow").first();
+  const canvas = flow.locator("xpath=..");
+  const ring = () => canvas.evaluate(target => getComputedStyle(target, "::after").boxShadow);
+
+  await flow.locator(".react-flow__pane").click({ position: { x: 5, y: 200 } });
+  await expect(canvas).toBeFocused();
+  expect(await ring()).toBe("none");
+
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(canvas).toBeFocused();
+  const themeRing = await canvas.evaluate(target => {
+    const probe = target.appendChild(document.createElement("div"));
+    probe.style.boxShadow = "inset 0 0 0 3px var(--ring)";
+    const shadow = getComputedStyle(probe).boxShadow;
+    probe.remove();
+    return shadow;
+  });
+  expect(await ring()).toContain(themeRing);
+  expect(await contrast(canvas, "--ring", "--elsa-canvas")).toBeGreaterThanOrEqual(3);
 });

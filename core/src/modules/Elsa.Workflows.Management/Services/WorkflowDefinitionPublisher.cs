@@ -4,14 +4,17 @@ using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Activities;
+using Elsa.Workflows.Management.Activities.WorkflowDefinitionActivity;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Handlers.Notifications;
 using Elsa.Workflows.Management.Materializers;
 using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Management.Notifications;
 using Elsa.Workflows.Management.Options;
 using Elsa.Workflows.Models;
+using Humanizer;
 using Microsoft.Extensions.Options;
 
 namespace Elsa.Workflows.Management.Services;
@@ -415,7 +418,131 @@ public class WorkflowDefinitionPublisher(
     private async Task<List<WorkflowValidationError>> ValidateForPublicationAsync(WorkflowDefinition definition, CancellationToken cancellationToken)
     {
         var graph = await workflowDefinitionService.MaterializeWorkflowAsync(definition, cancellationToken);
-        return (await workflowValidator.ValidateAsync(graph.Workflow, cancellationToken)).ToList();
+        var validationErrors = (await workflowValidator.ValidateAsync(graph.Workflow, cancellationToken)).ToList();
+        await ApplyPublishedInputOutputCompatibilityAsync(definition, graph.Workflow, validationErrors, cancellationToken);
+        return validationErrors;
+    }
+
+    // Workflows published before input/output name collisions were rejected must stay publishable (for example
+    // during automatic dependency updates), and an added input must not take a property name that a published
+    // output was exposed as. Both checks compare the materialized workflow with the published baseline.
+    private async Task ApplyPublishedInputOutputCompatibilityAsync(
+        WorkflowDefinition definition,
+        Workflow workflow,
+        List<WorkflowValidationError> validationErrors,
+        CancellationToken cancellationToken)
+    {
+        if (workflow.Options.UsableAsActivity != true || string.IsNullOrWhiteSpace(definition.DefinitionId))
+            return;
+
+        var writerTenantId = GetWriterTenantId(definition);
+        var publishedCandidates = (await workflowDefinitionStore.FindManyAsync(new WorkflowDefinitionFilter
+        {
+            DefinitionId = definition.DefinitionId,
+            VersionOptions = VersionOptions.Published
+        }, cancellationToken)).ToList();
+
+        // A tenant view can show the tenant's own published version and a shared "*" one; the compatibility baseline
+        // is the row this publisher owns, falling back to the shared one only when there is no owned row.
+        var publishedDefinition = publishedCandidates.FirstOrDefault(x => TenantVisibility.CanReplace(x.TenantId, writerTenantId))
+            ?? publishedCandidates.FirstOrDefault(x => x.TenantId == Tenant.AgnosticTenantId);
+
+        if (publishedDefinition == null)
+            return;
+
+        AllowPreviouslyPublishedInputOutputNameCollisions(workflow, publishedDefinition, validationErrors);
+
+        // A new declared collision already rejects the publish with its own message; avoid piling a second error on it.
+        if (validationErrors.Any(error => !error.IsWarning && error.Code == ValidateWorkflow.InputOutputNameCollisionCode))
+            return;
+
+        RejectInputsThatTakePublishedOutputPropertyNames(workflow, publishedDefinition, validationErrors);
+    }
+
+    // Report a previously published input/output collision as a warning instead of an error so automatic updates
+    // keep publishing already-published definitions. New collisions stay errors.
+    private static void AllowPreviouslyPublishedInputOutputNameCollisions(
+        Workflow workflow,
+        WorkflowDefinition publishedDefinition,
+        List<WorkflowValidationError> validationErrors)
+    {
+        var collisionErrorIndices = validationErrors
+            .Select((error, index) => (error, index))
+            .Where(x => !x.error.IsWarning && x.error.Code == ValidateWorkflow.InputOutputNameCollisionCode)
+            .Select(x => x.index)
+            .ToList();
+
+        if (collisionErrorIndices.Count == 0)
+            return;
+
+        var currentCollisionNames = PropertyNameHelper.GetCollidingInputOutputNames(
+            typeof(WorkflowDefinitionActivity),
+            workflow.Inputs.Select(x => x.Name),
+            workflow.Outputs.Select(x => x.Name));
+        var publishedCollisionNames = PropertyNameHelper.GetCollidingInputOutputNames(
+            typeof(WorkflowDefinitionActivity),
+            publishedDefinition.Inputs.Select(x => x.Name),
+            publishedDefinition.Outputs.Select(x => x.Name));
+
+        if (currentCollisionNames.Any(name => !publishedCollisionNames.Contains(name)))
+            return;
+
+        foreach (var index in collisionErrorIndices)
+            validationErrors[index] = validationErrors[index] with { IsWarning = true };
+    }
+
+    // A published output is exposed to consumers under its synthetic property name. When a new input or another
+    // output takes that property name, the output has to move to a suffixed name and existing bindings would
+    // silently point at the other property instead of the output. Reject the new version while the output exists.
+    private static void RejectInputsThatTakePublishedOutputPropertyNames(
+        Workflow workflow,
+        WorkflowDefinition publishedDefinition,
+        List<WorkflowValidationError> validationErrors)
+    {
+        var currentInputNames = workflow.Inputs.Select(x => x.Name).ToList();
+        var currentOutputNames = workflow.Outputs.Select(x => x.Name).ToList();
+        var publishedOutputNames = publishedDefinition.Outputs.Select(x => x.Name).ToList();
+        var currentInputPropertyNames = currentInputNames
+            .Select(x => PropertyNameHelper.GetSafePropertyName(typeof(WorkflowDefinitionActivity), x).Camelize())
+            .ToList();
+        var publishedSafeOutputNames = PropertyNameHelper.GetSafeOutputPropertyNames(
+            typeof(WorkflowDefinitionActivity),
+            publishedDefinition.Inputs.Select(x => x.Name).ToList(),
+            publishedOutputNames);
+        var currentSafeOutputNames = PropertyNameHelper.GetSafeOutputPropertyNames(
+            typeof(WorkflowDefinitionActivity),
+            currentInputNames,
+            currentOutputNames);
+
+        for (var index = 0; index < currentOutputNames.Count; index++)
+        {
+            var outputName = currentOutputNames[index];
+            var publishedIndex = publishedOutputNames.IndexOf(outputName);
+            if (publishedIndex < 0)
+                continue;
+
+            var publishedPropertyName = publishedSafeOutputNames[publishedIndex].Camelize();
+            if (currentSafeOutputNames[index].Camelize() == publishedPropertyName)
+                continue;
+
+            var inputIndex = currentInputPropertyNames.IndexOf(publishedPropertyName);
+            if (inputIndex >= 0)
+            {
+                var inputMessage = $"The input '{currentInputNames[inputIndex]}' uses the property name '{publishedSafeOutputNames[publishedIndex]}' that the published output '{outputName}' was exposed as. Rename the input so existing output bindings keep targeting that output.";
+                validationErrors.Add(new(inputMessage) { Code = ValidateWorkflow.InputTakesPublishedOutputPropertyCode });
+                continue;
+            }
+
+            // A later output can claim the escaped name of an earlier output the same way an input can, which
+            // re-points stored consumer bindings to the new output.
+            var otherOutputIndex = Enumerable.Range(0, currentOutputNames.Count)
+                .FirstOrDefault(i => i != index && currentSafeOutputNames[i].Camelize() == publishedPropertyName, -1);
+            if (otherOutputIndex < 0)
+                continue;
+
+            var outputMessage = $"The output '{currentOutputNames[otherOutputIndex]}' uses the property name '{publishedSafeOutputNames[publishedIndex]}' that the published output '{outputName}' was exposed as. Rename the output so existing output bindings keep targeting that output.";
+            validationErrors.Add(new(outputMessage) { Code = ValidateWorkflow.OutputTakesPublishedOutputPropertyCode });
+        }
     }
 
     private WorkflowDefinition Initialize(WorkflowDefinition definition)
