@@ -341,6 +341,6 @@ test("the sign-in page names the connected server at every width", async ({ page
     await page.setViewportSize(viewport);
     await page.goto("/studio-preview/login");
     await expect(page.getByLabel("Username", { exact: true })).toBeVisible();
-    await expect(page.getByText(/^https?:\/\//).filter({ visible: true })).toHaveCount(1);
+    await expect(page.getByText(api, { exact: true }).filter({ visible: true })).toHaveCount(1);
   }
 });
