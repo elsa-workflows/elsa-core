@@ -104,11 +104,19 @@ export function ActivityToolbox({ className, onCollapse }: { className?: string;
                     <Tooltip key={`${d.typeName}:${d.version}`}>
                       <TooltipTrigger
                         render={
+                          // Not a <button>: Firefox doesn't start a drag from one.
                           <div
+                            role="button"
+                            tabIndex={0}
                             draggable
                             onDragStart={(e) => setActivityDragData(e, d)}
                             onDoubleClick={() => addAtCenter(d)}
-                            className="group flex cursor-grab items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted active:cursor-grabbing"
+                            onKeyDown={(e) => {
+                              if ((e.key !== "Enter" && e.key !== " ") || e.repeat) return;
+                              e.preventDefault();
+                              addAtCenter(d);
+                            }}
+                            className="group flex cursor-grab items-center gap-2 rounded px-2 py-1 text-sm outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing"
                           />
                         }
                       >
@@ -121,7 +129,7 @@ export function ActivityToolbox({ className, onCollapse }: { className?: string;
                       <TooltipContent side="right" className="max-w-xs">
                         <div className="font-medium">{d.displayName}</div>
                         {d.description && <div className="text-xs opacity-80">{d.description}</div>}
-                        <div className="mt-1 text-[10px] opacity-60">{d.typeName} {_t("v")}{d.version} {_t("· drag onto the canvas or double-click")}</div>
+                        <div className="mt-1 text-[10px] opacity-60">{d.typeName} {_t("v")}{d.version} {_t("· drag onto the canvas, double-click or press Enter")}</div>
                       </TooltipContent>
                     </Tooltip>
                   );
@@ -130,7 +138,7 @@ export function ActivityToolbox({ className, onCollapse }: { className?: string;
           );
         })}
       </div>
-      <div className="border-t px-3 py-1.5 text-[11px] text-muted-foreground">{_t("Drag onto the canvas or double-click to add")}</div>
+      <div className="border-t px-3 py-1.5 text-[11px] text-muted-foreground">{_t("Drag onto the canvas, double-click or press Enter to add")}</div>
     </div>
   );
 }

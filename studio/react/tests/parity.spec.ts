@@ -135,6 +135,21 @@ test("a newer draft can run the workflow's published version", async ({ page }) 
   await expect(page.getByText("Workflow started", { exact: true })).toBeVisible();
 });
 
+test("toolbox activities can be found and added with the keyboard", async ({ page }) => {
+  await editorFixture(page);
+  const nodes = page.locator(".react-flow__node");
+  await expect(nodes).toHaveCount(2);
+
+  await page.getByPlaceholder("Search activities…").fill("write");
+  const result = page.getByRole("button", { name: "Write line", exact: true });
+  await result.focus();
+  await page.keyboard.press("Enter");
+  await expect(nodes).toHaveCount(3);
+  await expect(result).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(nodes).toHaveCount(4);
+});
+
 test("workflow forms and lists expose named controls and one main landmark", async ({ page }) => {
   await editorFixture(page);
   await expect(page.getByRole("main")).toHaveCount(1);
