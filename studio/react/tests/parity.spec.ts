@@ -158,6 +158,10 @@ test("workflow forms and lists expose named controls and one main landmark", asy
   const properties = page.getByRole("tabpanel", { name: "Properties", exact: true });
   await expect(properties.getByRole("textbox", { name: "Name *", exact: true })).toHaveValue("Parity workflow");
   await expect(properties.getByRole("textbox", { name: "Description", exact: true })).toBeVisible();
+  const advanced = properties.getByRole("button", { name: "Advanced runtime", exact: true });
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await expect(properties.getByRole("combobox")).toHaveCount(0);
+  await advanced.click();
   for (const name of ["Activation strategy", "Incident strategy", "Log persistence strategy", "Commit strategy"]) {
     await expect(properties.getByRole("combobox", { name, exact: true })).toBeVisible();
   }
@@ -185,6 +189,7 @@ test("workflow settings, variable defaults and outcomes reach the normal save fl
   const panel = page.getByRole("tabpanel", { name: "Properties", exact: true });
   await field(panel, "Name").getByRole("textbox").fill("Audited workflow");
   await field(panel, "Description").getByRole("textbox").fill("Parity description");
+  await panel.getByRole("button", { name: "Advanced runtime", exact: true }).click();
   await choose(page, panel, "Activation strategy", "Activation choice");
   await choose(page, panel, "Incident strategy", "Incident choice");
   await choose(page, panel, "Commit strategy", "Always commit");
@@ -194,6 +199,8 @@ test("workflow settings, variable defaults and outcomes reach the normal save fl
   await expect.poll(() => fixture.saved().options).toMatchObject({ activationStrategyType: "ActivationStrategy", incidentStrategyType: "IncidentStrategy", commitStrategyName: "CommitAlways", usableAsActivity: true, autoUpdateConsumingWorkflows: true, activityCategory: "Parity category" });
   await expect.poll(() => fixture.saved().name).toBe("Audited workflow");
   await expect.poll(() => fixture.saved().description).toBe("Parity description");
+  await page.reload();
+  await expect(panel.getByRole("combobox", { name: "Activation strategy", exact: true })).toContainText("Activation choice");
   await page.getByRole("tab", { name: "Variables", exact: true }).click();
   await page.getByRole("tabpanel", { name: "Variables", exact: true }).getByRole("button", { name: "Edit", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Edit variable", exact: true });
