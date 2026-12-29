@@ -1,0 +1,132 @@
+using System.Diagnostics.CodeAnalysis;
+using Bunit;
+using Elsa.Api.Client.Shared.Models;
+using Elsa.Studio.Contracts;
+using Elsa.Studio.Labels.Client;
+using Elsa.Studio.Labels.Models;
+using Elsa.Studio.Localization;
+using Elsa.Studio.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using MudBlazor;
+using MudBlazor.Services;
+using Xunit;
+using LabelsPage = Elsa.Studio.Labels.UI.Pages.Labels;
+
+namespace Elsa.Studio.Administration.Tests;
+
+/// <summary>
+/// Labels can be bulk-deleted from the list, with a confirmation, and the table reloads afterwards.
+/// </summary>
+public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
+{
+    private static readonly Label Urgent = new() { Id = "urgent", Name = "Urgent" };
+    private static readonly Label Backlog = new() { Id = "backlog", Name = "Backlog" };
+    private readonly LabelsApi _api = new([Urgent, Backlog]);
+    private readonly IRenderedComponent<MudPopoverProvider> _popovers;
+    private readonly IRenderedComponent<MudDialogProvider> _dialogs;
+
+    public LabelsDeleteTests()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddMudServices();
+        Services.AddSingleton<ILocalizer>(new TestLocalizer());
+        Services.AddSingleton<IBackendApiClientProvider>(new ApiProvider(_api));
+        _popovers = Render<MudPopoverProvider>();
+        _dialogs = Render<MudDialogProvider>();
+    }
+
+    Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
+    async Task IAsyncLifetime.DisposeAsync() => await base.DisposeAsync();
+
+    [Fact]
+    public void BulkDelete_ConfirmsAndRemovesTheSelectedLabels()
+    {
+        var cut = RenderList("labels:view", "labels:delete");
+
+        cut.Find("tbody .mud-checkbox input").Change(true);
+        OpenBulkDelete(cut);
+        Confirm("Delete");
+
+        cut.WaitForAssertion(() => Assert.DoesNotContain("Urgent", cut.Markup));
+        Assert.Equal(["urgent"], _api.DeletedIds);
+        Assert.Contains("Backlog", cut.Markup);
+    }
+
+    [Fact]
+    public void BulkDelete_ConfirmsAndRemovesEverySelectedLabel()
+    {
+        var cut = RenderList("labels:view", "labels:delete");
+
+        cut.Find("thead .mud-checkbox input").Change(true);
+
+        OpenBulkDelete(cut);
+        Confirm("Delete");
+
+        cut.WaitForAssertion(() => Assert.DoesNotContain("Urgent", cut.Markup));
+        Assert.DoesNotContain("Backlog", cut.Markup);
+        Assert.Equal(["backlog", "urgent"], _api.DeletedIds.OrderBy(id => id).ToArray());
+    }
+
+    [Fact]
+    public void BulkDelete_CancelLeavesTheLabels()
+    {
+        var cut = RenderList("labels:view", "labels:delete");
+
+        cut.Find("tbody .mud-checkbox input").Change(true);
+        OpenBulkDelete(cut);
+        Confirm("Cancel");
+
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+        Assert.Empty(_api.DeletedIds);
+    }
+
+    private IRenderedComponent<LabelsPage> RenderList(params string[] grants)
+    {
+        var cut = Render<LabelsPage>(parameters => parameters.AddCascadingValue(StubPermissionService.Grants(grants)));
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+        return cut;
+    }
+
+    private void OpenBulkDelete(IRenderedComponent<LabelsPage> cut)
+    {
+        _popovers.OpenMenu(cut.FindAll("button").Single(x => x.TextContent.Contains("Bulk actions")))
+            .Single(x => x.TextContent.Trim() == "Delete")
+            .Click();
+    }
+
+    private void Confirm(string label) => _dialogs.WaitForAssertion(() =>
+    {
+        var button = _dialogs.FindAll("button").Single(x => x.TextContent.Trim() == label);
+        button.Click();
+    });
+
+    private sealed class ApiProvider(LabelsApi api) : IBackendApiClientProvider
+    {
+        public Uri Url => new("https://elsa.example.test");
+
+        public ValueTask<T> GetApiAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>(CancellationToken cancellationToken = default) where T : class =>
+            new(api is T match ? match : throw new InvalidOperationException(typeof(T).Name));
+    }
+
+    private sealed class LabelsApi(IEnumerable<Label> initial) : ILabelsApi
+    {
+        private readonly List<Label> _labels = [..initial];
+        public List<string> DeletedIds { get; } = [];
+
+        public Task<ListResponse<Label>> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ListResponse<Label>(_labels.ToList(), _labels.Count));
+
+        public Task<Label> GetAsync(string id, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_labels.Single(x => x.Id == id));
+
+        public Task DeleteAsync(string id, CancellationToken cancellationToken = default)
+        {
+            DeletedIds.Add(id);
+            _labels.RemoveAll(x => x.Id == id);
+            return Task.CompletedTask;
+        }
+
+        public Task UpdateAsync(string id, LabelInputModel model, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<Label> CreateAsync(LabelInputModel? inputModel, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+}
