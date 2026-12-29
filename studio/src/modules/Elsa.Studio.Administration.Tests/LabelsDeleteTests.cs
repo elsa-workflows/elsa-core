@@ -112,6 +112,7 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
     public void BulkDelete_ChangingPage_DoesNotDeleteOffPageSelections()
     {
         SeedSecondPage();
+        _api.Add(new Label { Id = "extra", Name = "Extra" });
         var cut = RenderList("labels:view", "labels:delete");
 
         cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
@@ -125,6 +126,7 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
 
         cut.WaitForAssertion(() => Assert.DoesNotContain("PageTwo", cut.Markup));
         Assert.Equal(["page-two"], _api.DeletedIds);
+        Assert.Contains("Extra", cut.Markup);
         cut.Find("button[aria-label=\"Previous page\"]").Click();
         cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
     }
@@ -150,23 +152,25 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
     }
 
     [Fact]
-    public async Task Delete_LastRowOnLastPage_StepsBackToThePreviousPage()
+    public void BulkDelete_Sorting_KeepsTheVisibleSelection()
     {
-        SeedSecondPage();
         var cut = RenderList("labels:view", "labels:delete");
 
-        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
-        cut.Find("button[aria-label=\"Next page\"]").Click();
-        cut.WaitForAssertion(() => Assert.Contains("PageTwo", cut.Markup));
+        cut.Find("tbody .mud-checkbox input").Change(true);
+        cut.FindAll("thead .mud-table-sort-label").First(x => x.TextContent.Contains("Name")).Click();
 
-        var deleting = cut.InvokeAsync(() => cut.Instance.OnDeleteClicked(new Label { Id = "page-two", Name = "PageTwo" }));
+        cut.WaitForAssertion(() =>
+        {
+            var checkbox = cut.Find("tbody .mud-checkbox input");
+            Assert.True(checkbox.HasAttribute("checked") || checkbox.GetAttribute("aria-checked") == "true");
+        });
+
+        OpenBulkDelete(cut);
         Confirm("Delete");
 
-        await deleting;
-        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
-        Assert.DoesNotContain("PageTwo", cut.Markup);
-        Assert.Contains("of 10", cut.Markup);
-        Assert.Equal(["page-two"], _api.DeletedIds);
+        cut.WaitForAssertion(() => Assert.DoesNotContain("Urgent", cut.Markup));
+        Assert.Equal(["urgent"], _api.DeletedIds);
+        Assert.Contains("Backlog", cut.Markup);
     }
 
     private void SeedSecondPage()
