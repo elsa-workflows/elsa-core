@@ -168,17 +168,29 @@ public partial class Labels
     /// Handles the delete button click for a specific label.
     /// </summary>
     /// <param name="model">The label to delete.</param>
-    private async Task OnDeleteClicked(LabelModel model)
+    internal async Task OnDeleteClicked(LabelModel model)
     {
         var result = await DialogService.ShowMessageBoxAsync("Delete label?", "Are you sure you want to delete this label?", yesText: "Delete", cancelText: "Cancel");
 
         if (result != true)
+        {
             return;
+        }
 
-        var id = model.Id;
         var apiClient = await GetApiAsync();
-        await apiClient.DeleteAsync(id);
-        Reload();
+        try
+        {
+            await apiClient.DeleteAsync(model.Id);
+            _selectedRows.RemoveWhere(x => x.Id == model.Id);
+        }
+        catch (Exception e)
+        {
+            Snackbar.Add(e.ToUserMessage(Localizer), Severity.Error);
+        }
+        finally
+        {
+            await ReloadAfterDeleteAsync();
+        }
     }
 
     /// <summary>
@@ -218,13 +230,22 @@ public partial class Labels
         }
         finally
         {
-            var remainingIds = _selectedRows.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
-            await _table.ReloadServerData();
-            RematchSelectionToLoadedRows(remainingIds);
-            if (_loadedItemCount == 0 && _table.CurrentPage > 0)
-            {
-                _table.NavigateTo(_table.CurrentPage - 1);
-            }
+            await ReloadAfterDeleteAsync();
+        }
+    }
+
+    /// <summary>
+    /// Reloads the table after a delete, rematches the remaining selection by id, and steps back
+    /// when the current page is empty.
+    /// </summary>
+    private async Task ReloadAfterDeleteAsync()
+    {
+        var remainingIds = _selectedRows.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+        await _table.ReloadServerData();
+        RematchSelectionToLoadedRows(remainingIds);
+        if (_loadedItemCount == 0 && _table.CurrentPage > 0)
+        {
+            _table.NavigateTo(_table.CurrentPage - 1);
         }
     }
 

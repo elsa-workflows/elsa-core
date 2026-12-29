@@ -14,4 +14,8 @@
       <ProjectReference Include="../Elsa.Studio.Workflows/Elsa.Studio.Workflows.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="Elsa.Studio.Administration.Tests" />
+    </ItemGroup>
+
 </Project>

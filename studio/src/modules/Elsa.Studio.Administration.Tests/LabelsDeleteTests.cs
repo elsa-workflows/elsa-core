@@ -149,6 +149,26 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
         Assert.Equal(["page-two"], _api.DeletedIds);
     }
 
+    [Fact]
+    public async Task Delete_LastRowOnLastPage_StepsBackToThePreviousPage()
+    {
+        SeedSecondPage();
+        var cut = RenderList("labels:view", "labels:delete");
+
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+        cut.Find("button[aria-label=\"Next page\"]").Click();
+        cut.WaitForAssertion(() => Assert.Contains("PageTwo", cut.Markup));
+
+        var deleting = cut.InvokeAsync(() => cut.Instance.OnDeleteClicked(new Label { Id = "page-two", Name = "PageTwo" }));
+        Confirm("Delete");
+
+        await deleting;
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+        Assert.DoesNotContain("PageTwo", cut.Markup);
+        Assert.Contains("of 10", cut.Markup);
+        Assert.Equal(["page-two"], _api.DeletedIds);
+    }
+
     private void SeedSecondPage()
     {
         for (var i = 1; i <= 8; i++)
