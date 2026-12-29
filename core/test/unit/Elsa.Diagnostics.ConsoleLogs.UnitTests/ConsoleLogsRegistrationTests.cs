@@ -6,10 +6,12 @@ using Elsa.Diagnostics.ConsoleLogs.Contracts;
 using Elsa.Diagnostics.ConsoleLogs.Extensions;
 using Elsa.Diagnostics.ConsoleLogs.RealTime;
 using Elsa.Diagnostics.ConsoleLogs.Services;
+using Elsa.Extensions;
 using Elsa.Workflows;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using ShellConsoleLogsFeature = Elsa.Diagnostics.ConsoleLogs.ShellFeatures.ConsoleLogsFeature;
 
 namespace Elsa.Diagnostics.ConsoleLogs.UnitTests;
 
@@ -111,6 +113,115 @@ public class ConsoleLogsRegistrationTests : IAsyncLifetime
         using var serviceProvider = services.BuildServiceProvider();
 
         Assert.Equal(17, serviceProvider.GetRequiredService<IOptions<ConsoleLogStreaming.Core.Options.ConsoleLogOptions>>().Value.RecentCapacity);
+    }
+
+    [Fact]
+    public async Task UseConsoleLogs_RegistersCaptureHostedService()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        ApplyUseConsoleLogs(services);
+
+        await using var serviceProvider = services.BuildServiceProvider();
+        Assert.Single(GetCaptureHostedServices(serviceProvider));
+    }
+
+    [Fact]
+    public async Task UseConsoleLogs_HostedServiceStartsCapture()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        ApplyUseConsoleLogs(services);
+
+        await using var serviceProvider = services.BuildServiceProvider();
+        var hostedService = Assert.Single(GetCaptureHostedServices(serviceProvider));
+
+        await hostedService.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await AssertCapturedOnceAsync(serviceProvider, $"classic-console-capture-{Guid.NewGuid():N}");
+        }
+        finally
+        {
+            await hostedService.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UseConsoleLogs_AndAddConsoleLogsHost_RegistersSingleHostedServiceAndCapturesOnce(bool hostFirst)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        if (hostFirst)
+            services.AddConsoleLogsHost();
+
+        ApplyUseConsoleLogs(services);
+
+        if (!hostFirst)
+            services.AddConsoleLogsHost();
+
+        await using var serviceProvider = services.BuildServiceProvider();
+        var hostedService = Assert.Single(GetCaptureHostedServices(serviceProvider));
+
+        await hostedService.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await AssertCapturedOnceAsync(serviceProvider, $"classic-dual-console-capture-{Guid.NewGuid():N}");
+        }
+        finally
+        {
+            await hostedService.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ShellFeature_RegistersInitializerWithoutCaptureHostedService()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        new ShellConsoleLogsFeature().ConfigureServices(services);
+
+        await using var serviceProvider = services.BuildServiceProvider();
+        Assert.Empty(GetCaptureHostedServices(serviceProvider));
+        Assert.Contains(serviceProvider.GetServices<IShellInitializer>(), x => x.GetType() == typeof(ConsoleLogCaptureShellInitializer));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AddConsoleLogsServices_AndAddConsoleLogsHost_DoNotDuplicateCapturedLines(bool hostFirst)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        if (hostFirst)
+            services.AddConsoleLogsHost();
+
+        services.AddConsoleLogsServices();
+
+        if (!hostFirst)
+            services.AddConsoleLogsHost();
+
+        await using var serviceProvider = services.BuildServiceProvider();
+        var hostedService = Assert.Single(GetCaptureHostedServices(serviceProvider));
+        var initializer = serviceProvider.GetServices<IShellInitializer>().OfType<ConsoleLogCaptureShellInitializer>().Single();
+
+        await hostedService.StartAsync(CancellationToken.None);
+        await initializer.InitializeAsync(CancellationToken.None);
+
+        try
+        {
+            await AssertCapturedOnceAsync(serviceProvider, $"cshells-dual-console-capture-{Guid.NewGuid():N}");
+        }
+        finally
+        {
+            var drainHandler = serviceProvider.GetServices<IDrainHandler>().OfType<ConsoleLogCaptureShellDrainHandler>().Single();
+            await drainHandler.DrainAsync(new NoopDrainExtensionHandle(), CancellationToken.None);
+            await hostedService.StopAsync(CancellationToken.None);
+        }
     }
 
     [Fact]
@@ -280,6 +391,34 @@ public class ConsoleLogsRegistrationTests : IAsyncLifetime
 
         var line = Assert.Single(lines);
         Assert.Equal("b", line.Text);
+    }
+
+    private static void ApplyUseConsoleLogs(IServiceCollection services)
+    {
+        var module = services.CreateModule();
+        module.UseConsoleLogs();
+        module.Apply();
+    }
+
+    private static IReadOnlyList<IHostedService> GetCaptureHostedServices(IServiceProvider serviceProvider) =>
+        serviceProvider.GetServices<IHostedService>().Where(x => x.GetType() == typeof(ConsoleLogCaptureHostedService)).ToList();
+
+    private static async Task AssertCapturedOnceAsync(IServiceProvider serviceProvider, string line)
+    {
+        Console.WriteLine(line);
+
+        var provider = serviceProvider.GetRequiredService<IConsoleLogProvider>();
+
+        await AssertEventuallyAsync(async () =>
+        {
+            var result = await provider.GetRecentAsync(new()
+            {
+                Query = line,
+                Limit = 10
+            });
+
+            Assert.Single(result.Items, x => x.Text.Contains(line, StringComparison.Ordinal));
+        });
     }
 
     private static void AssertConsoleLogPipelineContributors(IServiceProvider serviceProvider)
