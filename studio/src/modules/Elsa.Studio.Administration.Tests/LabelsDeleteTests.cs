@@ -108,6 +108,57 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
         Assert.Equal(["backlog", "urgent"], _api.DeletedIds.OrderBy(id => id).ToArray());
     }
 
+    [Fact]
+    public void BulkDelete_ChangingPage_DoesNotDeleteOffPageSelections()
+    {
+        SeedSecondPage();
+        var cut = RenderList("labels:view", "labels:delete");
+
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+        cut.Find("tbody .mud-checkbox input").Change(true);
+        cut.Find("button[aria-label=\"Next page\"]").Click();
+
+        cut.WaitForAssertion(() => Assert.Contains("PageTwo", cut.Markup));
+        cut.Find("tbody .mud-checkbox input").Change(true);
+        OpenBulkDelete(cut);
+        Confirm("Delete");
+
+        cut.WaitForAssertion(() => Assert.DoesNotContain("PageTwo", cut.Markup));
+        Assert.Equal(["page-two"], _api.DeletedIds);
+        cut.Find("button[aria-label=\"Previous page\"]").Click();
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+    }
+
+    [Fact]
+    public void BulkDelete_LastPageEmptied_StepsBackToThePreviousPage()
+    {
+        SeedSecondPage();
+        var cut = RenderList("labels:view", "labels:delete");
+
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+        cut.Find("button[aria-label=\"Next page\"]").Click();
+
+        cut.WaitForAssertion(() => Assert.Contains("PageTwo", cut.Markup));
+        cut.Find("tbody .mud-checkbox input").Change(true);
+        OpenBulkDelete(cut);
+        Confirm("Delete");
+
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+        Assert.DoesNotContain("PageTwo", cut.Markup);
+        Assert.Contains("of 10", cut.Markup);
+        Assert.Equal(["page-two"], _api.DeletedIds);
+    }
+
+    private void SeedSecondPage()
+    {
+        for (var i = 1; i <= 8; i++)
+        {
+            _api.Add(new Label { Id = $"l{i}", Name = $"L{i}" });
+        }
+
+        _api.Add(new Label { Id = "page-two", Name = "PageTwo" });
+    }
+
     private IRenderedComponent<LabelsPage> RenderList(params string[] grants)
     {
         var cut = Render<LabelsPage>(parameters => parameters.AddCascadingValue(StubPermissionService.Grants(grants)));
@@ -136,15 +187,27 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
             new(api is T match ? match : throw new InvalidOperationException(typeof(T).Name));
     }
 
-    private sealed class LabelsApi(IEnumerable<Label> initial) : ILabelsApi
+    private sealed class LabelsApi(IEnumerable<Label> initial) : ILabelsApi, ILabelsQueryApi
     {
         private readonly List<Label> _labels = [..initial];
         public List<string> DeletedIds { get; } = [];
         public List<string> MissingDeleteIds { get; } = [];
         public int? FailOnDeleteCall { get; set; }
 
+        public void Add(Label label) => _labels.Add(label);
+
         public Task<ListResponse<Label>> ListAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new ListResponse<Label>(_labels.Select(Copy).ToList(), _labels.Count));
+
+        public Task<ListLabelsResponse> ListAsync(int page, int pageSize, CancellationToken cancellationToken = default)
+        {
+            var items = _labels.Skip(page * pageSize).Take(pageSize).Select(Copy).ToList();
+            return Task.FromResult(new ListLabelsResponse
+            {
+                Items = items,
+                TotalCount = _labels.Count
+            });
+        }
 
         public Task<Label> GetAsync(string id, CancellationToken cancellationToken = default) =>
             Task.FromResult(_labels.Single(x => x.Id == id));

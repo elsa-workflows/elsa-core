@@ -23,6 +23,7 @@ public partial class Labels
     private HashSet<LabelModel> _selectedRows = new();
     private int? _selectionPage;
     private int? _selectionPageSize;
+    private int _loadedItemCount;
 
     /// <summary>
     /// Gets or sets the dialog service for displaying dialogs.
@@ -71,16 +72,18 @@ public partial class Labels
     /// <returns>The table data.</returns>
     private async Task<TableData<LabelModel>> ServerReload(TableState state, CancellationToken cancellationToken)
     {
-        if (_selectionPage is not null && (_selectionPage != state.Page || _selectionPageSize != state.PageSize))
+        var pageSize = state.PageSize > 0 ? state.PageSize : 10;
+        if (_selectionPage is not null && (_selectionPage != state.Page || _selectionPageSize != pageSize))
         {
             _selectedRows.Clear();
         }
 
         _selectionPage = state.Page;
-        _selectionPageSize = state.PageSize;
+        _selectionPageSize = pageSize;
 
         var apiClient = await GetQueryApiAsync();
-        var labels = await apiClient.ListAsync(state.Page, state.PageSize, cancellationToken);
+        var labels = await apiClient.ListAsync(state.Page, pageSize, cancellationToken);
+        _loadedItemCount = labels.Items.Count;
 
         return new TableData<LabelModel>
         {
@@ -218,6 +221,10 @@ public partial class Labels
             var remainingIds = _selectedRows.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
             await _table.ReloadServerData();
             RematchSelectionToLoadedRows(remainingIds);
+            if (_loadedItemCount == 0 && _table.CurrentPage > 0)
+            {
+                _table.NavigateTo(_table.CurrentPage - 1);
+            }
         }
     }
 
