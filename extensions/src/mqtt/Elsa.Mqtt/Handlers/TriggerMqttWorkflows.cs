@@ -4,6 +4,7 @@ using Elsa.Mqtt.Activities;
 using Elsa.Mqtt.Models;
 using Elsa.Mqtt.Notifications;
 using Elsa.Mqtt.Options;
+using Elsa.Mqtt.Services;
 using Elsa.Mqtt.Utilities;
 using Elsa.Tenants.Options;
 using Elsa.Workflows.Helpers;
@@ -32,8 +33,6 @@ internal class TriggerMqttWorkflows(
     INotificationHandler<MqttMessageReceivedNotification>
 {
     private static readonly string ActivityTypeName = ActivityTypeNameHelper.GenerateTypeName<MqttMessageReceived>();
-    private long _lastUnmappedWarningTicks;
-    private const long UnmappedWarningIntervalMs = 30_000;
 
     public async Task HandleAsync(MqttMessageReceivedNotification notification, CancellationToken cancellationToken)
     {
@@ -66,7 +65,7 @@ internal class TriggerMqttWorkflows(
         if (owner == null && (matchingTriggers.Count > 0 || matchingBookmarks.Count > 0))
         {
             if (tenancyEnabled && !options.Value.AllowUnmappedSoleListener && !HasMapping(topic))
-                WarnUnmapped(topic);
+                WarnUnmapped(subscriber, topic);
             else
             {
                 var tenants = matchingTenantIds
@@ -143,14 +142,11 @@ internal class TriggerMqttWorkflows(
     private bool HasMapping(string topic) =>
         options.Value.TopicTenantMappings.Keys.Any(filter => MqttTopicMatcher.IsMatch(filter, topic));
 
-    private void WarnUnmapped(string topic)
+    private void WarnUnmapped(MqttSubscriber subscriber, string topic)
     {
-        var now = Environment.TickCount64;
-        var last = Interlocked.Read(ref _lastUnmappedWarningTicks);
-        if (last != 0 && now - last < UnmappedWarningIntervalMs)
+        if (!subscriber.TryBeginUnmappedWarning())
             return;
 
-        Interlocked.Exchange(ref _lastUnmappedWarningTicks, now);
         logger.LogWarning(
             "MQTT message on topic {Topic} was not delivered because tenancy is enabled and TopicTenantMappings does not name an owner. Configure MqttOptions.TopicTenantMappings for this topic, or set MqttOptions.AllowUnmappedSoleListener to true.",
             topic);
