@@ -558,6 +558,51 @@ public class TriggerMqttWorkflowsTenantTests
     }
 
     [Fact]
+    public async Task TenancyEnabled_UnmappedSoleListener_WarnsOnceAcrossHandlerInstances()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var logger = new ListLogger();
+        var subscriber = CreateSubscriber();
+        await subscriber.BindTriggerAsync(Binding("tenant-a", ["orders"]));
+
+        var invoker = Substitute.For<ITriggerInvoker>();
+        invoker.InvokeAsync(Arg.Any<InvokeTriggerRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                seen.Add(accessor.TenantId);
+                return Task.FromResult(new StartWorkflowResponse
+                {
+                    WorkflowInstanceId = "i",
+                    Status = WorkflowStatus.Finished,
+                    SubStatus = WorkflowSubStatus.Finished
+                });
+            });
+        var tenancy = Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true });
+        var mqttOptions = Microsoft.Extensions.Options.Options.Create(new MqttOptions());
+        var handler1 = new TriggerMqttWorkflows(
+            invoker,
+            Substitute.For<IBookmarkQueue>(),
+            accessor,
+            mqttOptions,
+            logger,
+            tenancy);
+        var handler2 = new TriggerMqttWorkflows(
+            invoker,
+            Substitute.For<IBookmarkQueue>(),
+            accessor,
+            mqttOptions,
+            logger,
+            tenancy);
+
+        await handler1.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+        await handler2.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+
+        Assert.Empty(seen);
+        Assert.Equal(1, logger.Messages.Count(message => message.Contains("TopicTenantMappings", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task TenancyEnabled_AllowUnmappedSoleListener_DeliversToSoleTenant()
     {
         var accessor = new DefaultTenantAccessor();
