@@ -1,6 +1,6 @@
 {
   "evidence": {
-    "exclusion_count": 142,
+    "exclusion_count": 143,
     "package_count": 251,
     "scope": "Evaluated 3.11.0 inventory for review. Package bytes require the sealed candidate and consumer checks.",
     "source_commit": "49e06a9c64ee34d02acdd09ec934243dd8a806ce",
