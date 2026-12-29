@@ -4,7 +4,6 @@ using Elsa.Studio.Contracts;
 using Elsa.Studio.Extensions;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
-using Microsoft.AspNetCore.Components.Web;
 using MudBlazor;
 
 namespace Elsa.Studio.Layouts;
@@ -15,7 +14,7 @@ namespace Elsa.Studio.Layouts;
 public partial class MainLayout : IDisposable
 {
     private bool _drawerOpen = true;
-    private ErrorBoundary? _errorBoundary;
+    private StudioErrorBoundary? _errorBoundary;
 
     [Inject] private IThemeService ThemeService { get; set; } = null!;
     [Inject] private IStudioThemeRegistry ThemeRegistry { get; set; } = null!;

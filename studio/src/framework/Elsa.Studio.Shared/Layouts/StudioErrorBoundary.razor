@@ -1,0 +1,16 @@
+@namespace Elsa.Studio.Layouts
+@using Elsa.Studio.Extensions
+@inherits ErrorBoundary
+
+@if (CurrentException is null || CurrentException.IsMissingMonacoEditor())
+{
+    @ChildContent
+}
+else if (ErrorContent is not null)
+{
+    @ErrorContent(CurrentException)
+}
+else
+{
+    <div class="blazor-error-boundary"></div>
+}

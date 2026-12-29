@@ -4,6 +4,7 @@ using Elsa.Studio.Contracts;
 using Elsa.Studio.Extensions;
 using Elsa.Studio.Localization;
 using Microsoft.AspNetCore.Components;
+using Microsoft.JSInterop;
 using MudBlazor;
 using System.Text.Json;
 using ThrottleDebounce;
@@ -18,6 +19,7 @@ public partial class CodeView : IDisposable
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";
     private StandaloneCodeEditor? _monacoEditor;
     private bool _isInternalContentChange;
+    private bool _isDisposed;
     private string? _lastMonacoEditorContent;
     private string _applyErrorMessage = string.Empty;
     private RateLimitedFunc<Task>? _throttledValueChanged;
@@ -64,16 +66,28 @@ public partial class CodeView : IDisposable
     /// <param name="json">The JSON string representing the new content to display in the code editor.</param>
     public async Task UpdateCodeViewFromEditorAsync(string json)
     {
+        var editor = _monacoEditor;
+        if (_isDisposed || editor is null)
+            return;
+
         _isInternalContentChange = true;
-        if (_monacoEditor is null)
-            return;
+        try
+        {
+            var model = await editor.GetModel();
+            if (json == _lastMonacoEditorContent)
+                return;
 
-        var model = await _monacoEditor.GetModel();
-        if (json == _lastMonacoEditorContent)
-            return;
-
-        _lastMonacoEditorContent = json;
-        await model.SetValue(json);
+            _lastMonacoEditorContent = json;
+            await model.SetValue(json);
+        }
+        catch (JSException exception) when (exception.IsMissingMonacoEditor())
+        {
+            // Navigating away can dispose Monaco while a properties-panel update is still writing into it.
+        }
+        finally
+        {
+            _isInternalContentChange = false;
+        }
     }
 
     private StandaloneEditorConstructionOptions ConfigureMonacoEditor(StandaloneCodeEditor editor)
@@ -123,7 +137,20 @@ public partial class CodeView : IDisposable
 
     private async Task<bool> UpdateEditorFromCodeViewAsync()
     {
-        var value = await _monacoEditor!.GetValue();
+        var editor = _monacoEditor;
+        if (_isDisposed || editor is null)
+            return false;
+
+        string value;
+        try
+        {
+            value = await editor.GetValue();
+        }
+        catch (JSException exception) when (exception.IsMissingMonacoEditor())
+        {
+            return false;
+        }
+
         if (string.Equals(value, _lastMonacoEditorContent))
         {
             UserMessageService.ShowSnackbarTextMessage(Localizer["No changes to apply"], Severity.Info);
@@ -175,10 +202,25 @@ public partial class CodeView : IDisposable
 
     private async Task ReloadMonacoClick()
     {
+        var editor = _monacoEditor;
+        if (_isDisposed || editor is null)
+            return;
+
         _isInternalContentChange = true;
-        var model = await _monacoEditor!.GetModel();
-        await model.SetValue(WorkflowDefinitionSerialized);
-        _lastMonacoEditorContent = WorkflowDefinitionSerialized;
+        try
+        {
+            var model = await editor.GetModel();
+            await model.SetValue(WorkflowDefinitionSerialized);
+            _lastMonacoEditorContent = WorkflowDefinitionSerialized;
+        }
+        catch (JSException exception) when (exception.IsMissingMonacoEditor())
+        {
+            // The editor can be disposed while a reload from the apply-error toolbar is in flight.
+        }
+        finally
+        {
+            _isInternalContentChange = false;
+        }
     }
 
     private async Task OnAutoApplyChanged(bool value)
@@ -191,5 +233,9 @@ public partial class CodeView : IDisposable
             await UpdateEditorFromCodeViewAsync();
     }
 
-    void IDisposable.Dispose() => _throttledValueChanged?.Dispose();
+    void IDisposable.Dispose()
+    {
+        _isDisposed = true;
+        _throttledValueChanged?.Dispose();
+    }
 }

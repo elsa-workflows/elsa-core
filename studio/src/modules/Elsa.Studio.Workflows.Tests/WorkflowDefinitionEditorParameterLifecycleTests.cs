@@ -30,6 +30,16 @@ namespace Elsa.Studio.Workflows.Tests;
 public sealed class WorkflowDefinitionEditorParameterLifecycleTests
 {
     [Fact]
+    public async Task WorkspaceKeepsDesignerAndCodeViewPanelsAlive()
+    {
+        await using var context = CreateContext();
+        var definition = CreateDefinition("initial", "version-1");
+        var cut = RenderWorkspace(context, definition, definition);
+
+        Assert.True(cut.FindComponent<MudDynamicTabs>().Instance.KeepPanelsAlive);
+    }
+
+    [Fact]
     public async Task WorkspacePreservesInternalSelectionWhenIncomingParametersAreUnchanged()
     {
         await using var context = CreateContext();
