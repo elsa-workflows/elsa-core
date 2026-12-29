@@ -252,9 +252,12 @@ public sealed class PermissionGatedActionsTests : BunitContext, IAsyncLifetime
             throw new NotSupportedException();
     }
 
-    private sealed class LabelsApi : ILabelsApi
+    private sealed class LabelsApi : ILabelsApi, ILabelsQueryApi
     {
         public Task<ListResponse<Label>> ListAsync(CancellationToken cancellationToken = default) => Task.FromResult(new ListResponse<Label>([Urgent], 1));
+
+        public Task<ListLabelsResponse> ListAsync(int page, int pageSize, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ListLabelsResponse { Items = [Urgent], TotalCount = 1 });
         public Task<Label> GetAsync(string id, CancellationToken cancellationToken = default) => Task.FromResult(Urgent);
         public Task DeleteAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpdateAsync(string id, LabelInputModel model, CancellationToken cancellationToken = default) => throw new NotSupportedException();
