@@ -6,7 +6,7 @@
     <div style="height: 100%; overflow: hidden;">
         <RadzenSplitter Orientation="Orientation.Horizontal" Style="height: calc(100vh - var(--mud-appbar-height));">
             <RadzenSplitterPane Size="20%" Min="100px">
-                <MudTabs Elevation="0" ApplyEffectsToContainer="true" KeepPanelsAlive="true" @bind-ActivePanelIndex="_leftPanelTabIndex">
+                <MudTabs Elevation="0" ApplyEffectsToContainer="true" KeepPanelsAlive="true" MinimumTabWidth="100px" @bind-ActivePanelIndex="_leftPanelTabIndex">
                     <MudTabPanel Text="@Localizer["Journal"]">
                         <Journal @ref="Journal" JournalEntrySelected="OnWorkflowExecutionLogRecordSelected" GetCustomActivityName="GetCustomActivityName" GetActivityName="GetActivityName"/>
                     </MudTabPanel>
