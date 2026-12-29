@@ -29,4 +29,8 @@
         <ProjectReference Include="../../../../core/src/modules/Elsa.Workflows.Runtime/Elsa.Workflows.Runtime.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="Elsa.ServiceBus.Kafka.UnitTests" />
+    </ItemGroup>
+
 </Project>

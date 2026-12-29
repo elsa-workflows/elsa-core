@@ -32,7 +32,8 @@ public class TriggerWorkflows(
     IOptions<KafkaOptions> options,
     ITenantAccessor tenantAccessor,
     IServiceProvider serviceProvider,
-    ILogger<TriggerWorkflows> logger
+    ILogger<TriggerWorkflows> logger,
+    ITenantFinder? tenantFinder = null
 ) : INotificationHandler<TransportMessageReceived>
 {
     private static readonly string MessageReceivedActivityTypeName = ActivityTypeNameHelper.GenerateTypeName<MessageReceived>();
@@ -67,18 +68,7 @@ public class TriggerWorkflows(
                 Properties = new Dictionary<string, object> { [MessageReceived.InputKey] = transportMessage }
             };
 
-            IDisposable? tenantCtx = null;
-            if (!string.IsNullOrEmpty(binding.TenantId))
-                tenantCtx = tenantAccessor.PushContext(new Tenant { Id = binding.TenantId, Name = binding.TenantId });
-
-            try
-            {
-                await triggerInvoker.InvokeAsync(invokeTriggerRequest, cancellationToken);
-            }
-            finally
-            {
-                tenantCtx?.Dispose();
-            }
+            await RunInBindingTenantAsync(binding.TenantId, () => triggerInvoker.InvokeAsync(invokeTriggerRequest, cancellationToken), cancellationToken);
         }
     }
 
@@ -97,7 +87,8 @@ public class TriggerWorkflows(
                 Options = new ResumeBookmarkOptions { Input = input, Properties = properties },
                 ActivityTypeName = MessageReceivedActivityTypeName
             };
-            await bookmarkQueue.EnqueueAsync(bookmarkQueueItem, cancellationToken);
+
+            await RunInBindingTenantAsync(binding.TenantId, () => bookmarkQueue.EnqueueAsync(bookmarkQueueItem, cancellationToken), cancellationToken);
         }
     }
 
@@ -161,6 +152,15 @@ public class TriggerWorkflows(
 
             if (stimulus.Topics.All(x => x != topic))
                 continue;
+
+            if (!string.IsNullOrEmpty(binding.TenantId))
+            {
+                var tenantHeaderKey = options.Value.TenantHeaderKey;
+                if (!transportMessage.Headers.TryGetValue(tenantHeaderKey, out var tenantHeaderBytes))
+                    continue;
+                if (Encoding.UTF8.GetString(tenantHeaderBytes) != binding.TenantId)
+                    continue;
+            }
 
             if (!string.IsNullOrWhiteSpace(stimulus.SchemaFullName))
             {
@@ -229,19 +229,11 @@ public class TriggerWorkflows(
 
         var boundWorkflowInstanceId = binding.WorkflowInstanceId;
 
-        IDisposable? tenantCtx = null;
-        if (!string.IsNullOrEmpty(binding.TenantId))
-            tenantCtx = tenantAccessor.PushContext(new Tenant { Id = binding.TenantId, Name = binding.TenantId });
-
-        WorkflowInstance? boundWorkflowInstance;
-        try
+        WorkflowInstance? boundWorkflowInstance = null;
+        await RunInBindingTenantAsync(binding.TenantId, async () =>
         {
             boundWorkflowInstance = await workflowInstanceStore.FindAsync(boundWorkflowInstanceId, cancellationToken);
-        }
-        finally
-        {
-            tenantCtx?.Dispose();
-        }
+        }, cancellationToken);
 
         if (boundWorkflowInstance == null)
         {
@@ -280,5 +272,26 @@ public class TriggerWorkflows(
 
         var workflowState = workflowInstance.WorkflowState;
         return await WorkflowExecutionContext.CreateAsync(serviceProvider, workflowDefinition, workflowState, cancellationToken: cancellationToken);
+    }
+
+    private async Task RunInBindingTenantAsync(string? boundTenantId, Func<Task> action, CancellationToken cancellationToken)
+    {
+        var boundId = boundTenantId ?? string.Empty;
+        if (string.Equals(tenantAccessor.TenantId, boundId, StringComparison.Ordinal))
+        {
+            await action();
+            return;
+        }
+
+        Tenant tenant;
+        if (string.IsNullOrEmpty(boundId))
+            tenant = Tenant.Default;
+        else if (tenantFinder != null)
+            tenant = await tenantFinder.FindByIdAsync(boundId, cancellationToken) ?? new Tenant { Id = boundId, Name = boundId };
+        else
+            tenant = new Tenant { Id = boundId, Name = boundId };
+
+        using (tenantAccessor.PushContext(tenant))
+            await action();
     }
 }

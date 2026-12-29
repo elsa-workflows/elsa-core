@@ -109,6 +109,7 @@
       "extensions/test/modules/scheduling/Elsa.Scheduling.Quartz.ComponentTests/Elsa.Scheduling.Quartz.ComponentTests.csproj",
       "extensions/test/modules/scheduling/Elsa.Scheduling.Quartz.UnitTests/Elsa.Scheduling.Quartz.UnitTests.csproj",
       "extensions/test/modules/servicebus/Elsa.ServiceBus.AzureServiceBus.ComponentTests/Elsa.ServiceBus.AzureServiceBus.ComponentTests.csproj",
+      "extensions/test/modules/servicebus/Elsa.ServiceBus.Kafka.UnitTests/Elsa.ServiceBus.Kafka.UnitTests.csproj",
       "extensions/test/modules/servicebus/Elsa.ServiceBus.MassTransit.UnitTests/Elsa.ServiceBus.MassTransit.UnitTests.csproj",
       "extensions/test/workbench/Elsa.TestServer.Web/Elsa.TestServer.Web.csproj"
     ]
