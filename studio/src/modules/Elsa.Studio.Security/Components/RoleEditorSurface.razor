@@ -297,6 +297,7 @@ else
     private bool _saving;
     private bool _deleteDialogOpen;
     private bool _initialized;
+    private bool _loadedWhileCanOpen;
     private const int AdvancedGrantsTab = 1;
     private int _activeTab;
     private RoleSummary? _role;
@@ -330,11 +331,18 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_initialized && string.Equals(_loadedRoleId, RoleId, StringComparison.Ordinal))
+        var roleChanged = !string.Equals(_loadedRoleId, RoleId, StringComparison.Ordinal);
+        // Environment startup can invalidate the permission snapshot after the first access
+        // result. The boundary then passes CanCreate=false while it re-checks. A create
+        // surface that loaded in that window skipped the catalog and must retry once
+        // CanOpen becomes true. Do not fetch while the caller still cannot open the editor.
+        var accessOpened = CanOpen && !_loadedWhileCanOpen;
+        if (_initialized && !roleChanged && !accessOpened)
             return;
 
         _initialized = true;
         _loadedRoleId = RoleId;
+        _loadedWhileCanOpen = CanOpen;
         await LoadAsync();
     }
 
