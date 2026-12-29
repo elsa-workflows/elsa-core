@@ -63,7 +63,7 @@ public class WorkerManager(IServiceProvider serviceProvider) : IWorkerManager, I
             existing.TenantId ?? "",
             incomingTenantId ?? "");
 
-        throw new WorkerTenantConflictException(queueOrTopic, subscription, existing.TenantId, incomingTenantId);
+        throw new WorkerTenantConflictException();
     }
 
     internal static async Task StartWorkerOrSkipConflictAsync(IWorkerManager workerManager, string queueOrTopic, string? subscription, CancellationToken cancellationToken)

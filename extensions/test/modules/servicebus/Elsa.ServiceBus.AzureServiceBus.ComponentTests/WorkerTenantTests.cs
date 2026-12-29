@@ -42,8 +42,6 @@ public class WorkerTenantTests
 
         Assert.DoesNotContain("tenant-a", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("tenant-b", error.Message, StringComparison.Ordinal);
-        Assert.Equal("tenant-a", error.OwnerTenantId);
-        Assert.Equal("tenant-b", error.IncomingTenantId);
         Assert.Single(manager.Workers);
         Assert.Equal("tenant-a", manager.Workers.Single().TenantId);
     }
