@@ -28,53 +28,13 @@ public class WorkerManager(IServiceProvider serviceProvider) : IWorkerManager, I
         try
         {
             ObjectDisposedException.ThrowIf(_disposeCompletion != null, this);
+            subscription = NormalizeSubscription(subscription);
             var existing = FindWorkerFor(queueOrTopic, subscription);
             if (existing != null)
             {
                 EnsureSameTenant(existing, queueOrTopic, subscription);
                 return;
             }
-            await CreateWorkerAsync(queueOrTopic, subscription, cancellationToken);
-        }
-        finally
-        {
-            _startLock.Release();
-        }
-    }
-
-    /// <summary>
-    /// Starts a worker for a stored trigger. A tenant-agnostic ('*') trigger that finds an existing
-    /// worker leaves that worker with its current owner instead of throwing.
-    /// </summary>
-    internal async Task StartWorkerForTriggerAsync(string queueOrTopic, string? subscription, string? storedTenantId, CancellationToken cancellationToken = default)
-    {
-        await _startLock.WaitAsync(cancellationToken);
-
-        try
-        {
-            ObjectDisposedException.ThrowIf(_disposeCompletion != null, this);
-            var existing = FindWorkerFor(queueOrTopic, subscription);
-            if (existing != null)
-            {
-                if (storedTenantId == Tenant.AgnosticTenantId)
-                {
-                    var incomingTenantId = serviceProvider.GetService<ITenantAccessor>()?.TenantId;
-                    if (!TenantIdsEqual(existing.TenantId, incomingTenantId))
-                    {
-                        serviceProvider.GetService<ILogger<WorkerManager>>()?.LogWarning(
-                            "Did not start an Azure Service Bus worker for {QueueOrTopic}/{Subscription} because it is already bound to tenant '{OwnerTenantId}'",
-                            queueOrTopic,
-                            subscription,
-                            existing.TenantId ?? "");
-                    }
-
-                    return;
-                }
-
-                EnsureSameTenant(existing, queueOrTopic, subscription);
-                return;
-            }
-
             await CreateWorkerAsync(queueOrTopic, subscription, cancellationToken);
         }
         finally
@@ -84,7 +44,11 @@ public class WorkerManager(IServiceProvider serviceProvider) : IWorkerManager, I
     }
 
     /// <inheritdoc />
-    public Worker? FindWorkerFor(string queueOrTopic, string? subscription) => _workers.FirstOrDefault(x => x.QueueOrTopic == queueOrTopic && x.Subscription == subscription);
+    public Worker? FindWorkerFor(string queueOrTopic, string? subscription)
+    {
+        subscription = NormalizeSubscription(subscription);
+        return _workers.FirstOrDefault(x => x.QueueOrTopic == queueOrTopic && NormalizeSubscription(x.Subscription) == subscription);
+    }
 
     private void EnsureSameTenant(Worker existing, string queueOrTopic, string? subscription)
     {
@@ -92,10 +56,29 @@ public class WorkerManager(IServiceProvider serviceProvider) : IWorkerManager, I
         if (TenantIdsEqual(existing.TenantId, incomingTenantId))
             return;
 
-        var entity = string.IsNullOrEmpty(subscription) ? queueOrTopic : $"{queueOrTopic}/{subscription}";
-        throw new InvalidOperationException(
-            $"The Azure Service Bus entity '{entity}' is already bound to tenant '{existing.TenantId ?? ""}'. Tenant '{incomingTenantId ?? ""}' cannot share the same queue or subscription.");
+        serviceProvider.GetService<ILogger<WorkerManager>>()?.LogError(
+            "Did not start an Azure Service Bus worker for {QueueOrTopic}/{Subscription} because it is already bound to tenant {OwnerTenantId}; tenant {IncomingTenantId} was skipped",
+            queueOrTopic,
+            subscription ?? "",
+            existing.TenantId ?? "",
+            incomingTenantId ?? "");
+
+        throw new WorkerTenantConflictException(queueOrTopic, subscription, existing.TenantId, incomingTenantId);
     }
+
+    internal static async Task StartWorkerOrSkipConflictAsync(IWorkerManager workerManager, string queueOrTopic, string? subscription, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await workerManager.StartWorkerAsync(queueOrTopic, subscription, cancellationToken);
+        }
+        catch (WorkerTenantConflictException)
+        {
+        }
+    }
+
+    private static string? NormalizeSubscription(string? subscription) =>
+        string.IsNullOrEmpty(subscription) ? null : subscription;
 
     private static bool TenantIdsEqual(string? left, string? right) =>
         string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.Ordinal);
