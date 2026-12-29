@@ -12,6 +12,7 @@ test("HTTP status codes appear as ports and branches on the canvas and are saved
         { id: "send", type: "Elsa.SendHttpRequest", version: 1, metadata: at(0, 260), expectedStatusCodes: [{ statusCode: 200, future: "keep" }, { statusCode: 404 }] },
       ],
       connections: [{ source: { activity: "flow", port: "201" }, target: { activity: "next", port: "In" } }] } };
+  const originalConnections = definition.root.connections;
   const saves: { root: typeof definition.root }[] = [];
   const descriptor = (name: string, displayName: string, rest: object = {}) =>
     ({ typeName: `Elsa.${name}`, name, displayName, version: 1, kind: "Action", category: "Tests", ports: [], inputs: [], outputs: [], ...rest });
@@ -51,5 +52,5 @@ test("HTTP status codes appear as ports and branches on the canvas and are saved
     { statusCode: 200, future: "keep" },
     { statusCode: 404, activity: expect.objectContaining({ type: "Elsa.WriteLine" }) },
   ]);
-  expect(root.connections).toEqual(definition.root.connections);
+  expect(root.connections).toEqual(originalConnections);
 });

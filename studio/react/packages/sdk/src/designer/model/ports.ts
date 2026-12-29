@@ -44,8 +44,9 @@ function isHttpFlowActivity(activity: Activity, descriptor: ActivityDescriptor |
 function httpFlowOutcomes(activity: Activity): string[] {
   // The server defaults an input that was never set to 200; an emptied list stays empty.
   const codes = activity.expectedStatusCodes == null ? [200] : literalList(activity.expectedStatusCodes);
-  const valid = codes.filter((c) => typeof c === "number" || (typeof c === "string" && c.trim() !== "")).map(Number).filter(Number.isInteger);
-  return [...valid.map(String), ...HTTP_FLOW_OUTCOMES];
+  // Like the server, accept integers and decimal text such as "200", but not "0x1F4" or "2e2".
+  const valid = codes.filter((c) => Number.isInteger(c) || (typeof c === "string" && /^\s*[+-]?\d+\s*$/.test(c)));
+  return [...valid.map((c) => String(Number(c))), ...HTTP_FLOW_OUTCOMES];
 }
 
 /**
