@@ -107,6 +107,7 @@ export function LoginPage() {
           <BrandMark className="mx-auto mb-2 size-10 lg:hidden" />
           <CardTitle className="text-lg">{_t("Sign in")}</CardTitle>
           <CardDescription className="truncate">{config.title} · {server.name}</CardDescription>
+          <CardDescription className="break-all font-mono text-xs lg:hidden">{server.url}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {auth.error && !error && <p className="text-sm text-destructive">{auth.error}</p>}

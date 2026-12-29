@@ -3,6 +3,7 @@ namespace Elsa.Dsl.ElsaScript.Ast;
 /// <summary>
 /// Represents a switch statement.
 /// </summary>
+[Obsolete("Not used by Elsa. Removed in the next major version.")]
 public class SwitchNode : StatementNode
 {
     /// <summary>

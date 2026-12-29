@@ -136,7 +136,13 @@ public class WorkflowReferenceUpdater(
                     {
                         var result = await publisher.PublishAsync(definition, targets, cancellationToken);
                         if (!result.Succeeded)
+                        {
+                            logger.LogWarning(
+                                "Skipping automatic update for workflow definition {ConsumerDefinitionId}: publishing the updated definition failed validation: {ValidationErrors}",
+                                definition.DefinitionId,
+                                string.Join(" ", result.ValidationErrors.Select(error => error.Message)));
                             continue;
+                        }
                     }
                     else
                     {

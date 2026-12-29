@@ -14,6 +14,16 @@ public class JintJavaScriptFunctionBehaviorTests(ITestOutputHelper testOutputHel
 {
     private readonly WorkflowTestFixture _fixture = new(testOutputHelper);
 
+    [Fact(DisplayName = "newGuid() returns a System.Guid")]
+    public async Task NewGuid_Returns_Guid()
+    {
+        // Act
+        var result = await EvaluateScriptAsync<object>("return newGuid();");
+
+        // Assert
+        Assert.NotEqual(Guid.Empty, Assert.IsType<Guid>(result));
+    }
+
     [Fact(DisplayName = "All JavaScript functions should execute without errors (smoke test)")]
     public async Task All_Functions_Should_Execute_Without_Errors()
     {

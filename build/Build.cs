@@ -106,7 +106,10 @@ partial class Build : NukeBuild, ITest, IPack
         .EnableBlameHang()
         .SetBlameHangTimeout("10m")
         .SetBlameHangDumpType("mini")
-        .When(_ => GitHubActions.Instance is not null, settings => settings.AddLoggers("GitHubActions;report-warnings=false"))
+        .When(_ => GitHubActions.Instance is not null, settings => settings
+            .AddLoggers("GitHubActions;report-warnings=false")
+            .AddLoggers($"trx;LogFilePrefix={project.Name}")
+            .SetResultsDirectory(TestResultDirectory))
         .When(_ => AnalyseCode, settings => settings
             .SetCoverletOutputFormat(CoverletOutputFormat.opencover)
             .EnableCollectCoverage()

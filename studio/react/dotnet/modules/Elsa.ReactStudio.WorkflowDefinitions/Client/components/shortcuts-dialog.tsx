@@ -5,6 +5,7 @@ import { message, useTranslation } from "@elsa-workflows/react-studio-sdk/locali
 import { Keyboard } from "lucide-react";
 import { Button } from "@elsa-workflows/react-studio-ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@elsa-workflows/react-studio-ui/dialog";
+import { formatShortcut } from "@elsa-workflows/react-studio-sdk/utils/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@elsa-workflows/react-studio-ui/tooltip";
 
 const groups: { title: string; items: [string, string][] }[] = [
@@ -54,7 +55,7 @@ export function ShortcutsDialog() {
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{_t("Shortcuts")}</DialogTitle>
-          <DialogDescription>{_t("Everything on the canvas can be done with the keyboard or the mouse.")}</DialogDescription>
+          <DialogDescription>{_t("Common keys and mouse gestures for the canvas.")}</DialogDescription>
         </DialogHeader>
         <div className="grid gap-5 sm:grid-cols-2">
           {groups.map((g) => (
@@ -64,7 +65,7 @@ export function ShortcutsDialog() {
                 {g.items.map(([k, v]) => (
                   <div key={k} className="flex items-start justify-between gap-3">
                     <dd className="text-muted-foreground">{_t(v)}</dd>
-                    <dt className="shrink-0 rounded border bg-muted px-1.5 py-0.5 font-mono text-[11px]">{_t(k)}</dt>
+                    <dt className="shrink-0 rounded border bg-muted px-1.5 py-0.5 font-mono text-[11px]">{formatShortcut(_t(k))}</dt>
                   </div>
                 ))}
               </dl>

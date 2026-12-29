@@ -75,6 +75,10 @@ public class SecretValueProtectorTests
         var exception = Assert.Throws<InvalidOperationException>(() => protector.Protect("secret"));
 
         Assert.Contains("encryption key", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("SecretsOptions.EncryptionKey", exception.Message);
+        Assert.Contains("16, 24, or 32 random bytes", exception.Message);
+        Assert.Contains("base64", exception.Message);
+        Assert.Contains("quickstart.md#configure-the-encryption-key", exception.Message);
     }
 
     [Theory]

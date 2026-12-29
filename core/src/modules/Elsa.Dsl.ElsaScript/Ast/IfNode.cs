@@ -3,6 +3,7 @@ namespace Elsa.Dsl.ElsaScript.Ast;
 /// <summary>
 /// Represents an if statement.
 /// </summary>
+[Obsolete("Not used by Elsa. Removed in the next major version.")]
 public class IfNode : StatementNode
 {
     /// <summary>
