@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <ItemGroup>
+        <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.Kafka/Elsa.ServiceBus.Kafka.csproj" />
+    </ItemGroup>
+
+</Project>

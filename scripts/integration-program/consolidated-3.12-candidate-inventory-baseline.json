@@ -568,6 +568,11 @@
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
+      "id": "Elsa.ServiceBus.Kafka.UnitTests",
+      "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.Kafka.UnitTests/Elsa.ServiceBus.Kafka.UnitTests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
       "id": "Elsa.ServiceBus.MassTransit.UnitTests",
       "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.MassTransit.UnitTests/Elsa.ServiceBus.MassTransit.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
