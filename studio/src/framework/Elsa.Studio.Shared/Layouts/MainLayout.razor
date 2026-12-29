@@ -33,7 +33,7 @@
         </div>
     </MudDrawer>
     <MudMainContent Class="studio-main-content">
-        <ErrorBoundary @ref="@_errorBoundary">
+        <StudioErrorBoundary @ref="@_errorBoundary">
             <ChildContent>
                 <PermissionPageGuard>
                     @Body
@@ -49,7 +49,7 @@
                     @DisplayError(context)
                 }
             </ErrorContent>
-        </ErrorBoundary>
+        </StudioErrorBoundary>
 
     </MudMainContent>
 </MudLayout>

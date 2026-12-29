@@ -7,7 +7,9 @@ using Elsa.Studio.Layouts;
 using Elsa.Studio.Localization;
 using Elsa.Studio.Testing;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.JSInterop;
 using MudBlazor.Services;
 using Xunit;
 using DefaultBrandingProvider = Elsa.Studio.Branding.DefaultBrandingProvider;
@@ -24,6 +26,7 @@ public sealed class MainLayoutErrorBoundaryTests : BunitContext, IAsyncLifetime
     public MainLayoutErrorBoundaryTests()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddLogging();
         Services.AddMudServices();
         Services.AddCoreInternal();
         Services.AddSingleton<ILocalizer>(new DefaultLocalizer(new StubTranslations([])));
@@ -69,6 +72,30 @@ public sealed class MainLayoutErrorBoundaryTests : BunitContext, IAsyncLifetime
         Assert.Empty(cut.FindAll("#sign-in-redirect"));
     }
 
+    [Fact]
+    public void AMissingMonacoEditorException_DoesNotReplaceThePageWithTheErrorBanner()
+    {
+        MissingMonacoEditorPage.ThrowsRemaining = 1;
+
+        var cut = Render<MainLayout>(parameters => parameters.Add(x => x.Body, builder =>
+        {
+            builder.OpenComponent<MissingMonacoEditorPage>(0);
+            builder.CloseComponent();
+        }));
+
+        cut.Find("#designer-content");
+        Assert.Empty(cut.FindAll("#error-display"));
+    }
+
+    [Fact]
+    public void AnUnrelatedJsException_IsStillDisplayed()
+    {
+        var cut = RenderLayoutWith(new JSException("Unexpected script failure"));
+
+        Assert.Contains("Unexpected script failure", cut.Find("#error-display").TextContent);
+        Assert.Empty(cut.FindAll("#designer-content"));
+    }
+
     public static TheoryData<Exception> RejectedSignIns => new()
     {
         ApiExceptions.Create(HttpStatusCode.Unauthorized),
@@ -95,6 +122,26 @@ public sealed class MainLayoutErrorBoundaryTests : BunitContext, IAsyncLifetime
         [Parameter] public Exception Failure { get; set; } = null!;
 
         protected override void OnInitialized() => throw Failure;
+    }
+
+    private sealed class MissingMonacoEditorPage : ComponentBase
+    {
+        public static int ThrowsRemaining;
+
+        protected override void OnInitialized()
+        {
+            if (System.Threading.Interlocked.Exchange(ref ThrowsRemaining, 0) == 1)
+            {
+                throw new JSException("Couldn't find the editor with id: monaco-editor-abc editors.length: 0");
+            }
+        }
+
+        protected override void BuildRenderTree(RenderTreeBuilder builder)
+        {
+            builder.OpenElement(0, "div");
+            builder.AddAttribute(1, "id", "designer-content");
+            builder.CloseElement();
+        }
     }
 
     private sealed class NoFeatures : IFeatureService
