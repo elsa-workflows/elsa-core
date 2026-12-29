@@ -218,6 +218,33 @@ test("workflow settings, variable defaults and outcomes reach the normal save fl
   await expect(page.getByRole("tabpanel", { name: "I/O", exact: true }).getByText("Rejected", { exact: true })).toBeVisible();
 });
 
+test("saving is a separate button from the save status", async ({ page }) => {
+  await editorFixture(page);
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Auto-save", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("tabpanel", { name: "Properties", exact: true }).getByLabel("Description", { exact: true }).fill("Changed");
+  await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+  await save.click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+});
+
+test("the add button on an activity port is large enough and visible when focused", async ({ page }) => {
+  await editorFixture(page);
+  const add = page.locator('.react-flow__node[data-id="alpha"]').getByRole("button", { name: "Add activity after Done", exact: true });
+  // Without hover, as in headless Firefox on Linux, the button is always visible.
+  const canHover = await page.evaluate(() => !matchMedia("(hover: none)").matches);
+  await expect(add).toHaveCSS("opacity", canHover ? "0" : "1");
+  await add.focus();
+  await expect(add).toHaveCSS("opacity", "1");
+  const size = await add.evaluate((button: HTMLElement) => [button.offsetWidth, button.offsetHeight]);
+  expect(Math.min(...size)).toBeGreaterThanOrEqual(24);
+});
+
 test("version viewing is read-only and deletion targets the selected draft version", async ({ page }) => {
   const fixture = await editorFixture(page);
   await page.getByRole("tab", { name: "Versions", exact: true }).click();

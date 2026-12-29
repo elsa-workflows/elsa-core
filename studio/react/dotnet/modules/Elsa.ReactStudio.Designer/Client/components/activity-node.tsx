@@ -13,7 +13,7 @@ import { isFlowchart } from "@elsa-workflows/react-studio-api-client/types/activ
 import { activityDescription, activityDisplayText } from "@elsa-workflows/react-studio-sdk/designer/model/display";
 import { activityAccentColor } from "@elsa-workflows/react-studio-sdk/designer/model/icons";
 import { ActivityIcon } from "./activity-icon";
-import { portPropertyName } from "@elsa-workflows/react-studio-sdk/designer/model/ids";
+import { listSlots } from "@elsa-workflows/react-studio-sdk/designer/model/containers";
 import type { ActivityPorts } from "@elsa-workflows/react-studio-sdk/designer/model/ports";
 import { useDesigner, useDesignerState } from "@elsa-workflows/react-studio-sdk/designer/context";
 import { NodeContextToolbar } from "./node-context-toolbar";
@@ -99,6 +99,7 @@ function ActivityNodeComponent({ data, selected }: NodeProps<ActivityFlowNode>) 
   const warning = issues?.find((i) => i.severity === "warning");
   const accent = activityAccentColor(descriptor);
   const title = activityDisplayText(activity, descriptor);
+  const slots = listSlots(activity, descriptor);
   const description = activity.metadata?.showDescription ? activityDescription(activity, descriptor) : undefined;
   const canStart = activity.customProperties?.canStartWorkflow === true;
   const faulted = stats?.isFaulted;
@@ -192,25 +193,23 @@ function ActivityNodeComponent({ data, selected }: NodeProps<ActivityFlowNode>) 
               ))}
             </div>
           )}
-          {ports.embeddedPorts.length > 0 && (
+          {slots.length > 0 && (
             <div className="border-t border-dashed px-2 py-1.5 flex flex-col gap-1">
-              {ports.embeddedPorts.map((port) => {
-                const child = activity[portPropertyName(port.name)] as Activity | undefined;
+              {slots.map(({ slot, label: slotLabel, child }) => {
                 const label = child ? (isFlowchart(child) ? `${child.activities.length} activities` : child.type) : "empty";
                 return (
                   <button
-                    key={port.name}
+                    key={slot}
                     type="button"
                     className="nodrag flex items-center justify-between gap-2 rounded border border-dashed px-2 py-1 text-left text-[11px] hover:bg-muted"
                     onClick={(e) => {
                       e.stopPropagation();
-                      const slot = portPropertyName(port.name);
                       if (child) store.getState().enterSlot(activity.id, slot);
                       else if (!readOnly) store.getState().openQuickAdd({ screen: { x: e.clientX + 8, y: e.clientY - 20 }, slot: { activityId: activity.id, slot }, allowContainers: true });
                     }}
-                    title={child ? _t("Open {{value0}}", { value0: port.displayName }) : _t("Add activities to {{value0}}", { value0: port.displayName })}
+                    title={child ? _t("Open {{value0}}", { value0: slotLabel }) : _t("Add activities to {{value0}}", { value0: slotLabel })}
                   >
-                    <span className="font-medium">{port.displayName}</span>
+                    <span className="font-medium">{slotLabel}</span>
                     <span className="flex items-center gap-1 text-muted-foreground">
                       {label}
                       <ChevronRight className="size-3" />
@@ -232,7 +231,7 @@ function ActivityNodeComponent({ data, selected }: NodeProps<ActivityFlowNode>) 
                     type="button"
                     aria-label={_t("Add activity after {{value0}}", { value0: port.displayName })}
                     title={_t("Add activity after {{value0}}", { value0: port.displayName })}
-                    className="nodrag absolute -right-8 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full border bg-card text-muted-foreground opacity-0 shadow-sm transition-opacity hover:border-primary hover:text-primary group-hover/node:opacity-100 data-[selected=true]:opacity-100"
+                    className="nodrag absolute -right-8 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-full border bg-card text-muted-foreground opacity-0 shadow-sm transition-opacity hover:border-primary hover:text-primary focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring group-hover/node:opacity-100 data-[selected=true]:opacity-100 [@media(hover:none)]:opacity-100"
                     data-selected={selected}
                     onClick={(e) => {
                       e.stopPropagation();

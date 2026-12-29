@@ -175,7 +175,7 @@ public class EFCoreSecretRepository(
 
     // The DbUpdateException-to-name-conflict translation below relies on the (TenantId, NormalizedName)
     // unique index. Default-tenant writes are stamped with an empty TenantId before saving so the index
-    // provides the same concurrency backstop when multitenancy is disabled. See doc/migrations/secrets-tenancy.md.
+    // provides the same concurrency backstop when multitenancy is disabled. See core/docs/migrations/secrets-tenancy.md.
     private async Task SaveChangesAsync(SecretsElsaDbContext dbContext, string name, CancellationToken cancellationToken)
     {
         try

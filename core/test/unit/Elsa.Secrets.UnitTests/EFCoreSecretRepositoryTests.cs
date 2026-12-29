@@ -10,6 +10,7 @@ using Elsa.Secrets.Persistence.EFCore.Repositories;
 using Elsa.Secrets.Persistence.EFCore.Sqlite.Extensions;
 using Elsa.Secrets.Services;
 using Elsa.Tenants.Options;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -45,9 +46,7 @@ public class EFCoreSecretRepositoryTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _serviceProvider.DisposeAsync();
-
-        if (File.Exists(_databasePath))
-            File.Delete(_databasePath);
+        DeleteDatabase(_databasePath);
     }
 
     [Fact]
@@ -578,9 +577,17 @@ public class EFCoreSecretRepositoryTests : IAsyncLifetime
         finally
         {
             await services.DisposeAsync();
-            if (File.Exists(databasePath))
-                File.Delete(databasePath);
+            DeleteDatabase(databasePath);
         }
+    }
+
+    private static void DeleteDatabase(string path)
+    {
+        // A pooled connection keeps the file open, and Windows can't delete an open file.
+        SqliteConnection.ClearAllPools();
+
+        if (File.Exists(path))
+            File.Delete(path);
     }
 
     private static IDisposable UseTenant(DefaultTenantAccessor tenantAccessor, string tenantId) =>

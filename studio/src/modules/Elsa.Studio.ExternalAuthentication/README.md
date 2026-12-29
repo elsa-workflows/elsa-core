@@ -9,7 +9,7 @@ Brokered authentication is opt-in. Existing direct `Elsa.Studio.Authentication.O
 
 The broker-local login endpoint is also additive. It does not replace Elsa's existing direct `/identity/login` or refresh contracts.
 
-See [the Studio migration guide](../../../docs/migrations/external-authentication.md) for setting mappings, rollout, and rollback.
+See [the Studio migration guide](../../../docs/docs/migrations/external-authentication.md) for setting mappings, rollout, and rollback.
 
 ## Routes and permissions
 
