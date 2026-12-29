@@ -192,18 +192,9 @@ public class MqttSubscriber : IDisposable
                     builder.WithTopicFilter(topic);
                 }
 
-                try
-                {
-                    await _mqttClient.UnsubscribeAsync(builder.Build());
-                    _logger.LogInformation("Unsubscribed from MQTT topics on connection '{Connection}': {Topics}",
-                        _connectionName, string.Join(", ", toUnsubscribe));
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex,
-                        "Failed to unsubscribe from MQTT topics on connection '{Connection}': {Topics}",
-                        _connectionName, string.Join(", ", toUnsubscribe));
-                }
+                await _mqttClient.UnsubscribeAsync(builder.Build());
+                _logger.LogInformation("Unsubscribed from MQTT topics on connection '{Connection}': {Topics}",
+                    _connectionName, string.Join(", ", toUnsubscribe));
             }
 
             _subscribedTopics = requiredTopics;

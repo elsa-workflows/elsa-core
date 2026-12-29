@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Elsa.Common.Multitenancy;
 using Elsa.Mediator.Contracts;
 using Elsa.Mqtt.Activities;
@@ -9,6 +8,7 @@ using Elsa.Mqtt.Utilities;
 using Elsa.Tenants.Options;
 using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Options;
 using JetBrains.Annotations;
 using Microsoft.Extensions.Logging;
@@ -27,11 +27,12 @@ internal class TriggerMqttWorkflows(
     IOptions<MqttOptions> options,
     ILogger<TriggerMqttWorkflows> logger,
     IOptions<TenantsOptions>? tenantsOptions = null,
-    ITenantFinder? tenantFinder = null) :
+    ITenantService? tenantService = null,
+    ITriggerStore? triggerStore = null) :
     INotificationHandler<MqttMessageReceivedNotification>
 {
     private static readonly string ActivityTypeName = ActivityTypeNameHelper.GenerateTypeName<MqttMessageReceived>();
-    private static readonly ConcurrentDictionary<string, long> LastUnmappedWarningTicks = new(StringComparer.Ordinal);
+    private long _lastUnmappedWarningTicks;
     private const long UnmappedWarningIntervalMs = 30_000;
 
     public async Task HandleAsync(MqttMessageReceivedNotification notification, CancellationToken cancellationToken)
@@ -80,36 +81,62 @@ internal class TriggerMqttWorkflows(
             return;
         }
 
-        var deliveryTenant = await ResolveDeliveryTenantAsync(owner, cancellationToken);
+        var hasShared = matchingTriggers.Any(b => MqttTenantDelivery.IsShared(b.TenantId))
+            || matchingBookmarks.Any(b => MqttTenantDelivery.IsShared(b.TenantId));
+        Tenant? sharedDeliveryTenant = null;
+        if (hasShared)
+            sharedDeliveryTenant = await ResolveActiveDeliveryTenantAsync(owner, cancellationToken);
 
         foreach (var binding in matchingTriggers.Where(b => MqttTenantDelivery.BelongsToTenant(b.TenantId, owner)))
         {
-            var bound = MqttTenantDelivery.IsShared(binding.TenantId) ? deliveryTenant : binding.Tenant;
-            using var tenantCtx = MqttTenantDelivery.RestoreIfNeeded(tenantAccessor, bound);
-
-            await triggerInvoker.InvokeAsync(new InvokeTriggerRequest
+            Tenant? bound;
+            if (MqttTenantDelivery.IsShared(binding.TenantId))
             {
-                Workflow = binding.Workflow,
-                ActivityId = binding.TriggerActivityId,
-                Input = input,
-            }, cancellationToken);
+                if (sharedDeliveryTenant == null)
+                    continue;
+                if (!await SharedTriggerIsVisibleAsync(binding.TriggerId, sharedDeliveryTenant, cancellationToken))
+                    continue;
+                bound = sharedDeliveryTenant;
+            }
+            else
+                bound = binding.Tenant;
+
+            using (MqttTenantDelivery.RestoreIfNeeded(tenantAccessor, bound))
+            {
+                await triggerInvoker.InvokeAsync(new InvokeTriggerRequest
+                {
+                    Workflow = binding.Workflow,
+                    ActivityId = binding.TriggerActivityId,
+                    Input = input,
+                }, cancellationToken);
+            }
         }
 
         foreach (var binding in matchingBookmarks.Where(b => MqttTenantDelivery.BelongsToTenant(b.TenantId, owner)))
         {
-            var bound = MqttTenantDelivery.IsShared(binding.TenantId) ? deliveryTenant : binding.Tenant;
-            using var tenantCtx = MqttTenantDelivery.RestoreIfNeeded(tenantAccessor, bound);
-
-            await bookmarkQueue.EnqueueAsync(new NewBookmarkQueueItem
+            Tenant? bound;
+            if (MqttTenantDelivery.IsShared(binding.TenantId))
             {
-                WorkflowInstanceId = binding.WorkflowInstanceId,
-                BookmarkId = binding.BookmarkId,
-                Options = new ResumeBookmarkOptions
+                if (sharedDeliveryTenant == null)
+                    continue;
+                bound = sharedDeliveryTenant;
+            }
+            else
+                bound = binding.Tenant;
+
+            using (MqttTenantDelivery.RestoreIfNeeded(tenantAccessor, bound))
+            {
+                await bookmarkQueue.EnqueueAsync(new NewBookmarkQueueItem
                 {
-                    Input = input,
-                },
-                ActivityTypeName = ActivityTypeName,
-            }, cancellationToken);
+                    WorkflowInstanceId = binding.WorkflowInstanceId,
+                    BookmarkId = binding.BookmarkId,
+                    Options = new ResumeBookmarkOptions
+                    {
+                        Input = input,
+                    },
+                    ActivityTypeName = ActivityTypeName,
+                }, cancellationToken);
+            }
         }
     }
 
@@ -119,30 +146,33 @@ internal class TriggerMqttWorkflows(
     private void WarnUnmapped(string topic)
     {
         var now = Environment.TickCount64;
-        if (LastUnmappedWarningTicks.TryGetValue(topic, out var last) && now - last < UnmappedWarningIntervalMs)
+        var last = Interlocked.Read(ref _lastUnmappedWarningTicks);
+        if (last != 0 && now - last < UnmappedWarningIntervalMs)
             return;
 
-        LastUnmappedWarningTicks[topic] = now;
+        Interlocked.Exchange(ref _lastUnmappedWarningTicks, now);
         logger.LogWarning(
             "MQTT message on topic {Topic} was not delivered because tenancy is enabled and TopicTenantMappings does not name an owner. Configure MqttOptions.TopicTenantMappings for this topic, or set MqttOptions.AllowUnmappedSoleListener to true.",
             topic);
     }
 
-    private async Task<Tenant> ResolveDeliveryTenantAsync(string? owner, CancellationToken cancellationToken)
+    private async Task<Tenant?> ResolveActiveDeliveryTenantAsync(string? owner, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrEmpty(owner) || MqttTenantDelivery.IsShared(owner))
-            return Tenant.Default;
+        if (MqttTenantDelivery.IsShared(owner) || tenantService == null)
+            return null;
 
-        if (string.Equals(MqttTenantDelivery.Normalize(tenantAccessor.TenantId), owner, StringComparison.Ordinal))
-            return tenantAccessor.Tenant ?? Tenant.Default;
+        return await tenantService.FindAsync(owner ?? string.Empty, cancellationToken);
+    }
 
-        if (tenantFinder != null)
+    private async Task<bool> SharedTriggerIsVisibleAsync(string triggerId, Tenant deliveryTenant, CancellationToken cancellationToken)
+    {
+        if (triggerStore == null)
+            return true;
+
+        using (MqttTenantDelivery.RestoreIfNeeded(tenantAccessor, deliveryTenant))
         {
-            var found = await tenantFinder.FindByIdAsync(owner, cancellationToken);
-            if (found != null)
-                return found;
+            var found = await triggerStore.FindAsync(new TriggerFilter { Id = triggerId }, cancellationToken);
+            return found != null;
         }
-
-        return new Tenant { Id = owner, Name = owner };
     }
 }

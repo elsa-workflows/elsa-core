@@ -20,6 +20,7 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
+using Elsa.Workflows.Runtime.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -201,6 +202,120 @@ public class TriggerMqttWorkflowsTenantTests
         await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
         Assert.Equal(["tenant-a"], seen);
         Assert.DoesNotContain(Tenant.AgnosticTenantId, seen);
+    }
+
+    [Fact]
+    public async Task SharedTrigger_UsesResolvedTenantInstance()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var real = new Tenant { Id = "tenant-a", Name = "tenant-a" };
+        Tenant? seenTenant = null;
+        var invoker = Substitute.For<ITriggerInvoker>();
+        invoker.InvokeAsync(Arg.Any<InvokeTriggerRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                seenTenant = accessor.Tenant;
+                return Task.FromResult(new StartWorkflowResponse
+                {
+                    WorkflowInstanceId = "i",
+                    Status = WorkflowStatus.Finished,
+                    SubStatus = WorkflowSubStatus.Finished
+                });
+            });
+
+        var options = new MqttOptions();
+        options.TopicTenantMappings["orders"] = "tenant-a";
+        var handler = new TriggerMqttWorkflows(
+            invoker,
+            Substitute.For<IBookmarkQueue>(),
+            accessor,
+            Microsoft.Extensions.Options.Options.Create(options),
+            NullLogger<TriggerMqttWorkflows>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }),
+            CreateTenantService(real));
+
+        var subscriber = CreateSubscriber();
+        await subscriber.BindTriggerAsync(Binding(Tenant.AgnosticTenantId, ["orders"]));
+        await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+
+        Assert.Same(real, seenTenant);
+    }
+
+    [Fact]
+    public async Task SharedTrigger_UnknownMappedOwner_IsDropped()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var options = new MqttOptions();
+        options.TopicTenantMappings["orders"] = "ghost";
+        var (handler, subscriber) = CreateHandler(accessor, seen, options, tenancyEnabled: true);
+
+        await subscriber.BindTriggerAsync(Binding(Tenant.AgnosticTenantId, ["orders"]));
+        await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+
+        Assert.Empty(seen);
+    }
+
+    [Fact]
+    public async Task SharedTrigger_InactiveMappedOwner_IsDropped()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var options = new MqttOptions();
+        options.TopicTenantMappings["orders"] = "tenant-inactive";
+        var (handler, subscriber) = CreateHandler(
+            accessor,
+            seen,
+            options,
+            tenancyEnabled: true,
+            tenantService: CreateTenantService(new Tenant { Id = "tenant-a", Name = "tenant-a" }));
+
+        await subscriber.BindTriggerAsync(Binding(Tenant.AgnosticTenantId, ["orders"]));
+        await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+
+        Assert.Empty(seen);
+    }
+
+    [Fact]
+    public async Task SharedTrigger_OverrideWithoutMessagingTrigger_IsSkipped()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var options = new MqttOptions();
+        options.TopicTenantMappings["orders"] = "tenant-a";
+        var (handler, subscriber) = CreateHandler(
+            accessor,
+            seen,
+            options,
+            tenancyEnabled: true,
+            triggerStore: HideSharedFor("tenant-a", "t-*", accessor));
+
+        await subscriber.BindTriggerAsync(Binding(Tenant.AgnosticTenantId, ["orders"]));
+        await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+
+        Assert.Empty(seen);
+    }
+
+    [Fact]
+    public async Task NamedTrigger_DoesNotResolveDeliveryTenant()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var options = new MqttOptions();
+        options.TopicTenantMappings["orders"] = "tenant-a";
+        var tenantService = Substitute.For<ITenantService>();
+        var (handler, subscriber) = CreateHandler(
+            accessor,
+            seen,
+            options,
+            tenancyEnabled: true,
+            tenantService: tenantService);
+
+        await subscriber.BindTriggerAsync(Binding("tenant-a", ["orders"]));
+        await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+
+        Assert.Equal(["tenant-a"], seen);
+        await tenantService.DidNotReceive().FindAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -636,7 +751,9 @@ public class TriggerMqttWorkflowsTenantTests
         List<string> seen,
         MqttOptions? options = null,
         ILogger<TriggerMqttWorkflows>? logger = null,
-        bool tenancyEnabled = false)
+        bool tenancyEnabled = false,
+        ITenantService? tenantService = null,
+        ITriggerStore? triggerStore = null)
     {
         var invoker = Substitute.For<ITriggerInvoker>();
         invoker.InvokeAsync(Arg.Any<InvokeTriggerRequest>(), Arg.Any<CancellationToken>())
@@ -657,9 +774,52 @@ public class TriggerMqttWorkflowsTenantTests
             accessor,
             Microsoft.Extensions.Options.Options.Create(options ?? new MqttOptions()),
             logger ?? NullLogger<TriggerMqttWorkflows>.Instance,
-            Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = tenancyEnabled }));
+            Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = tenancyEnabled }),
+            tenantService ?? DefaultTenantService(),
+            triggerStore ?? VisibleTriggerStore());
 
         return (handler, CreateSubscriber());
+    }
+
+    private static ITenantService DefaultTenantService() =>
+        CreateTenantService(
+            Tenant.Default,
+            new Tenant { Id = "tenant-a", Name = "tenant-a" },
+            new Tenant { Id = "tenant-b", Name = "tenant-b" });
+
+    private static ITenantService CreateTenantService(params Tenant[] tenants)
+    {
+        var map = tenants.ToDictionary(tenant => tenant.Id ?? string.Empty, StringComparer.Ordinal);
+        var service = Substitute.For<ITenantService>();
+        service.FindAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var id = call.Arg<string>() ?? string.Empty;
+                return map.TryGetValue(id, out var tenant) ? tenant : null;
+            });
+        return service;
+    }
+
+    private static ITriggerStore VisibleTriggerStore()
+    {
+        var store = Substitute.For<ITriggerStore>();
+        store.FindAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
+            .Returns(call => new StoredTrigger { Id = call.Arg<TriggerFilter>().Id ?? "t" });
+        return store;
+    }
+
+    private static ITriggerStore HideSharedFor(string tenantId, string triggerId, DefaultTenantAccessor accessor)
+    {
+        var store = Substitute.For<ITriggerStore>();
+        store.FindAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var filter = call.Arg<TriggerFilter>();
+                if (accessor.TenantId == tenantId && filter.Id == triggerId)
+                    return (StoredTrigger?)null;
+                return new StoredTrigger { Id = filter.Id ?? "t" };
+            });
+        return store;
     }
 
     private static MqttSubscriber CreateSubscriber() =>
