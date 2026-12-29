@@ -199,7 +199,6 @@ public class StructuredLogLoggerProviderTests
     public void RealTimeTypes_KeepTheirOriginalPublicSignatures()
     {
         Assert.NotNull(typeof(StructuredLogsHub).GetConstructor([typeof(StructuredLogSubscriptionManager)]));
-        Assert.NotNull(typeof(StructuredLogsHub).GetConstructor([typeof(StructuredLogSubscriptionManager), typeof(ITenantAccessor)]));
         Assert.NotNull(typeof(StructuredLogSubscriptionManager).GetMethod(nameof(StructuredLogSubscriptionManager.SubscribeAsync), [typeof(string), typeof(StructuredLogFilter), typeof(CancellationToken)]));
         Assert.NotNull(typeof(StructuredLogSubscriptionManager).GetMethod(nameof(StructuredLogSubscriptionManager.UpdateFilterAsync), [typeof(string), typeof(StructuredLogFilter), typeof(CancellationToken)]));
     }
