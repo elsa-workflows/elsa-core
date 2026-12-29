@@ -54,4 +54,18 @@ public class MqttOptions
     /// back-off capped at 5 minutes. Defaults to 5 seconds.
     /// </summary>
     public TimeSpan ReconnectBaseDelay { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Optional mapping of MQTT topic filters to tenant IDs. MQTT topics are case-sensitive.
+    /// </summary>
+    /// <remarks>
+    /// Used when bindings from more than one tenant match the same incoming topic.
+    /// Each key is an MQTT topic filter (<c>+</c> / <c>#</c> wildcards allowed); the value is the tenant that owns
+    /// matching traffic. When exactly one mapping matches the incoming topic, only that tenant's bindings run.
+    /// When several mappings match and name different tenants, or when no mapping matches and bindings from more
+    /// than one tenant overlap, the message is not delivered to any of them. Distinct topics per tenant do not need
+    /// this map: each message is delivered to the matching tenant. The default is an empty map.
+    /// The dictionary uses ordinal comparison so configuration binding preserves MQTT topic case.
+    /// </remarks>
+    public Dictionary<string, string> TopicTenantMappings { get; set; } = new();
 }

@@ -91,6 +91,13 @@ services.AddElsa(elsa =>
                 Password = configuration.GetValue<string>("Mqtt:Password"),
                 UseTls = configuration.GetValue<bool>("Mqtt:UseTls"),
             });
+
+            // Optional. Maps topic filters to tenant IDs when more than one tenant
+            // subscribes to overlapping topics on a shared MQTT connection.
+            // Distinct topics per tenant do not need a mapping.
+            // When several tenants match a topic and no mapping names a single owner,
+            // the message is not delivered. MQTT does not deliver the same message to several tenants.
+            // options.TopicTenantMappings["tenant-a/#"] = "tenant-a";
         };
     });
 });
