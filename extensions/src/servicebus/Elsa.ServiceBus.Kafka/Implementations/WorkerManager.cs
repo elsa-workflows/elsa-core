@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Elsa.Common.Entities;
 using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
@@ -16,6 +17,7 @@ public class WorkerManager(IHasher hasher, IServiceScopeFactory scopeFactory) : 
 {
     private static readonly string MessageReceivedActivityTypeName = ActivityTypeNameHelper.GenerateTypeName<MessageReceived>();
     private readonly SemaphoreSlim _updateLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, byte> _knownTenants = new(StringComparer.Ordinal);
     private IDictionary<string, IWorker> Workers { get; set; } = new Dictionary<string, IWorker>();
 
     public async Task UpdateWorkersAsync(CancellationToken cancellationToken = default)
@@ -24,6 +26,7 @@ public class WorkerManager(IHasher hasher, IServiceScopeFactory scopeFactory) : 
 
         try
         {
+            RememberCurrentTenant();
             await using var scope = scopeFactory.CreateAsyncScope();
             var consumerDefinitionEnumerator = scope.ServiceProvider.GetRequiredService<IConsumerDefinitionEnumerator>();
             var consumerDefinitions = await consumerDefinitionEnumerator.EnumerateAsync(cancellationToken).ToList();
@@ -82,22 +85,24 @@ public class WorkerManager(IHasher hasher, IServiceScopeFactory scopeFactory) : 
 
     public async Task BindTriggersAsync(IEnumerable<StoredTrigger> triggers, CancellationToken cancellationToken = default)
     {
-        // Group by TenantId so we can set the correct tenant scope when resolving workflow
+        RememberCurrentTenant();
+
+        // Group by stored TenantId so we can set the correct tenant scope when resolving workflow
         // definitions. Without this, FindWorkflowAsync runs with no tenant context and the
         // EF Core tenant filter returns null for every tenant-specific workflow definition.
+        // Null, empty, and tenant-agnostic ('*') triggers are bound as the ambient tenant.
         var triggerGroups = triggers.Where(x => x.Name == MessageReceivedActivityTypeName).GroupBy(t => ((Entity)t).TenantId);
 
         foreach (var group in triggerGroups)
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var workflowDefinitionService = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionService>();
-            var tenantAccessor = scope.ServiceProvider.GetRequiredService<ITenantAccessor>();
+            var tenantAccessor = scope.ServiceProvider.GetService<ITenantAccessor>();
+            var ownerId = OwnerTenantId(group.Key, tenantAccessor?.TenantId);
 
-            // Push tenant context so EF Core filter resolves to the correct tenant.
-            var tenantId = group.Key;
             IDisposable? tenantCtx = null;
-            if (!string.IsNullOrEmpty(tenantId))
-                tenantCtx = tenantAccessor.PushContext(new Tenant { Id = tenantId, Name = tenantId });
+            if (!string.IsNullOrEmpty(group.Key) && group.Key != Tenant.AgnosticTenantId && tenantAccessor != null)
+                tenantCtx = tenantAccessor.PushContext(new Tenant { Id = group.Key, Name = group.Key });
 
             try
             {
@@ -115,7 +120,8 @@ public class WorkerManager(IHasher hasher, IServiceScopeFactory scopeFactory) : 
                     if (worker == null)
                         continue;
 
-                    var triggerBinding = new TriggerBinding(workflow, trigger.Id, trigger.ActivityId, stimulus, tenantId);
+                    RememberTenant(ownerId);
+                    var triggerBinding = new TriggerBinding(workflow, trigger.Id, trigger.ActivityId, stimulus, ownerId);
                     worker.BindTrigger(triggerBinding);
                 }
             }
@@ -149,7 +155,10 @@ public class WorkerManager(IHasher hasher, IServiceScopeFactory scopeFactory) : 
         if (bookmarkList.Count == 0)
             return Task.CompletedTask;
 
-        // Bind bookmarks to workers.
+        RememberCurrentTenant();
+        var ambientTenantId = CurrentTenantId();
+
+        // Bind bookmarks to workers. MapBookmarks copies WorkflowExecutionContext.TenantId onto StoredBookmark.
         foreach (var bookmark in bookmarkList)
         {
             var stimulus = bookmark.GetPayload<MessageReceivedStimulus>();
@@ -159,7 +168,9 @@ public class WorkerManager(IHasher hasher, IServiceScopeFactory scopeFactory) : 
             if (worker == null)
                 continue;
 
-            var bookmarkBinding = new BookmarkBinding(bookmark.WorkflowInstanceId, bookmark.CorrelationId, bookmark.Id, stimulus, ((Entity)bookmark).TenantId);
+            var ownerId = OwnerTenantId(bookmark.TenantId, ambientTenantId);
+            RememberTenant(ownerId);
+            var bookmarkBinding = new BookmarkBinding(bookmark.WorkflowInstanceId, bookmark.CorrelationId, bookmark.Id, stimulus, ownerId);
             worker.BindBookmark(bookmarkBinding);
         }
 
@@ -185,14 +196,72 @@ public class WorkerManager(IHasher hasher, IServiceScopeFactory scopeFactory) : 
 
     public void StopWorkers()
     {
-        foreach (var worker in Workers.Values)
-            worker.Stop();
+        _updateLock.Wait();
+        try
+        {
+            var tenantId = CurrentTenantId();
+            var othersUseManager = _knownTenants.Keys.Any(id => id != tenantId) || HasBindingsFromOtherTenants(tenantId);
+
+            if (!othersUseManager)
+            {
+                foreach (var worker in Workers.Values)
+                    worker.Stop();
+                _knownTenants.TryRemove(tenantId, out _);
+                return;
+            }
+
+            foreach (var worker in Workers.Values)
+            {
+                var triggerIds = worker.TriggerBindings
+                    .Where(pair => TenantIdsEqual(pair.Value.TenantId, tenantId))
+                    .Select(pair => pair.Key)
+                    .ToList();
+                var bookmarkIds = worker.BookmarkBindings
+                    .Where(pair => TenantIdsEqual(pair.Value.TenantId, tenantId))
+                    .Select(pair => pair.Key)
+                    .ToList();
+
+                if (triggerIds.Count > 0)
+                    worker.RemoveTriggers(triggerIds);
+                if (bookmarkIds.Count > 0)
+                    worker.RemoveBookmarks(bookmarkIds);
+            }
+
+            _knownTenants.TryRemove(tenantId, out _);
+        }
+        finally
+        {
+            _updateLock.Release();
+        }
     }
 
     public IWorker? GetWorker(string consumerDefinitionId)
     {
         return Workers.TryGetValue(consumerDefinitionId, out var worker) ? worker : null;
     }
+
+    internal static string OwnerTenantId(string? storedTenantId, string? ambientTenantId) =>
+        string.IsNullOrEmpty(storedTenantId) || storedTenantId == Tenant.AgnosticTenantId
+            ? ambientTenantId ?? string.Empty
+            : storedTenantId;
+
+    private void RememberCurrentTenant() => RememberTenant(CurrentTenantId());
+
+    private void RememberTenant(string tenantId) => _knownTenants[tenantId] = 0;
+
+    private string CurrentTenantId()
+    {
+        using var scope = scopeFactory.CreateScope();
+        return scope.ServiceProvider.GetService<ITenantAccessor>()?.TenantId ?? string.Empty;
+    }
+
+    private static bool TenantIdsEqual(string? left, string? right) =>
+        string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.Ordinal);
+
+    private bool HasBindingsFromOtherTenants(string tenantId) =>
+        Workers.Values.Any(worker =>
+            worker.TriggerBindings.Values.Any(binding => !TenantIdsEqual(binding.TenantId, tenantId)) ||
+            worker.BookmarkBindings.Values.Any(binding => !TenantIdsEqual(binding.TenantId, tenantId)));
 
     private async Task<IWorker> CreateWorkerAsync(IServiceProvider serviceProvider, ConsumerDefinition consumerDefinition, CancellationToken cancellationToken)
     {
