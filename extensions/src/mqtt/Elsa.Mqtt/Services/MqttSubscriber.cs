@@ -16,6 +16,8 @@ namespace Elsa.Mqtt.Services;
 /// </summary>
 public class MqttSubscriber : IDisposable
 {
+    private const int MaxRejectedSubscriptionAttempts = 5;
+
     private readonly string _connectionName;
     private readonly IMqttClient _mqttClient;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -311,6 +313,20 @@ public class MqttSubscriber : IDisposable
         _ = RunRecoveryLoopAsync();
     }
 
+    private async Task ReconnectWithTimeoutAsync(CancellationToken cancellationToken)
+    {
+        var timeout = _mqttClient.Options?.Timeout ?? Timeout.InfiniteTimeSpan;
+        if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan)
+        {
+            await _mqttClient.ReconnectAsync(cancellationToken);
+            return;
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+        await _mqttClient.ReconnectAsync(timeoutCts.Token);
+    }
+
     private async Task RunRecoveryLoopAsync()
     {
         if (_disposed || Interlocked.CompareExchange(ref _recoveryLoopRunning, 1, 0) != 0)
@@ -318,6 +334,7 @@ public class MqttSubscriber : IDisposable
             return;
         }
 
+        var restartIfDisconnected = false;
         try
         {
             CancellationToken cancellationToken;
@@ -329,6 +346,8 @@ public class MqttSubscriber : IDisposable
             {
                 return;
             }
+
+            var rejectedSubscriptionAttempts = 0;
 
             while (!_disposed)
             {
@@ -364,20 +383,28 @@ public class MqttSubscriber : IDisposable
 
                 try
                 {
+                    var wasConnectedBeforeAttempt = _mqttClient.IsConnected;
+
                     if (_reconnectAsync is not null)
                     {
                         // When a publish has reconnected the client, this only waits until that is done, including OnConnectedAsync.
                         await _reconnectAsync(cancellationToken);
                     }
-                    else if (!_mqttClient.IsConnected)
+                    else if (!wasConnectedBeforeAttempt)
                     {
-                        await _mqttClient.ReconnectAsync(cancellationToken);
+                        await ReconnectWithTimeoutAsync(cancellationToken);
                     }
 
                     // ReconnectAsync does not throw when the broker refuses the connection.
                     if (!_mqttClient.IsConnected)
                     {
+                        rejectedSubscriptionAttempts = 0;
                         throw new InvalidOperationException($"MQTT connection '{_connectionName}' is still not connected.");
+                    }
+
+                    if (!wasConnectedBeforeAttempt)
+                    {
+                        rejectedSubscriptionAttempts = 0;
                     }
 
                     // OnConnectedAsync runs before the connect call returns and restores the subscriptions.
@@ -385,6 +412,16 @@ public class MqttSubscriber : IDisposable
                     var allSubscribed = await UpdateTopicSubscriptionsAsync();
                     if (!allSubscribed)
                     {
+                        if (++rejectedSubscriptionAttempts >= MaxRejectedSubscriptionAttempts)
+                        {
+                            Interlocked.Exchange(ref _reconnectAttempts, 0);
+                            _logger.LogError(
+                                "MQTT broker repeatedly rejected one or more topic subscriptions on connection '{Connection}' after {MaxAttempts} attempt(s). Stopping subscription retries.",
+                                _connectionName, MaxRejectedSubscriptionAttempts);
+                            restartIfDisconnected = true;
+                            return;
+                        }
+
                         throw new InvalidOperationException($"One or more MQTT topic subscriptions on connection '{_connectionName}' are still missing.");
                     }
 
@@ -393,6 +430,7 @@ public class MqttSubscriber : IDisposable
                         "MQTT connection '{Connection}' and its topic subscriptions are restored.",
                         _connectionName);
 
+                    restartIfDisconnected = true;
                     return;
                 }
                 catch (OperationCanceledException) when (_disposed)
@@ -409,7 +447,12 @@ public class MqttSubscriber : IDisposable
         }
         finally
         {
-            Volatile.Write(ref _recoveryLoopRunning, 0);
+            Interlocked.Exchange(ref _recoveryLoopRunning, 0);
+
+            if (restartIfDisconnected && !_disposed && !_mqttClient.IsConnected)
+            {
+                StartRecoveryLoop();
+            }
         }
     }
 
