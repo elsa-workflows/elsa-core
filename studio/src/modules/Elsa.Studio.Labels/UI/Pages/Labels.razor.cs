@@ -184,23 +184,41 @@ public partial class Labels
             return;
         }
 
-        var ids = _selectedRows.Select(x => x.Id).ToList();
         var apiClient = await GetApiAsync();
 
         try
         {
-            foreach (var id in ids)
+            foreach (var label in _selectedRows.ToList())
             {
-                await apiClient.DeleteAsync(id);
+                await apiClient.DeleteAsync(label.Id);
+                _selectedRows.Remove(label);
             }
-
-            _selectedRows.Clear();
-            Reload();
         }
         catch (Exception e)
         {
             Snackbar.Add(e.ToUserMessage(Localizer), Severity.Error);
-            Reload();
+        }
+        finally
+        {
+            var remainingIds = _selectedRows.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+            await _table.ReloadServerData();
+            RematchSelectionToLoadedRows(remainingIds);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="LabelModel"/> uses reference equality, so a reload replaces the selected instances.
+    /// Keep the remaining selection by id against the rows the table just loaded.
+    /// </summary>
+    private void RematchSelectionToLoadedRows(HashSet<string> remainingIds)
+    {
+        _selectedRows.Clear();
+        foreach (var row in _table.FilteredItems)
+        {
+            if (remainingIds.Contains(row.Id))
+            {
+                _selectedRows.Add(row);
+            }
         }
     }
 }

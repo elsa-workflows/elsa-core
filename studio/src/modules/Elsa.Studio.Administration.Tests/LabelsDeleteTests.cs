@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
 using Bunit;
 using Elsa.Api.Client.Shared.Models;
 using Elsa.Studio.Contracts;
@@ -33,6 +34,7 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
         Services.AddSingleton<IBackendApiClientProvider>(new ApiProvider(_api));
         _popovers = Render<MudPopoverProvider>();
         _dialogs = Render<MudDialogProvider>();
+        Render<MudSnackbarProvider>();
     }
 
     Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
@@ -80,6 +82,32 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
         Assert.Empty(_api.DeletedIds);
     }
 
+    [Fact]
+    public void BulkDelete_RetryAfterPartialFailure_DeletesTheRemainingLabels()
+    {
+        _api.FailOnDeleteCall = 2;
+        var cut = RenderList("labels:view", "labels:delete");
+
+        cut.Find("thead .mud-checkbox input").Change(true);
+        OpenBulkDelete(cut);
+        Confirm("Delete");
+
+        cut.WaitForAssertion(() => Assert.Single(_api.DeletedIds));
+        var deleted = _api.DeletedIds[0];
+        var remaining = deleted == Urgent.Id ? Backlog : Urgent;
+        Assert.DoesNotContain(deleted == Urgent.Id ? "Urgent" : "Backlog", cut.Markup);
+        Assert.Contains(remaining.Name!, cut.Markup);
+
+        OpenBulkDelete(cut);
+        Confirm("Delete");
+
+        cut.WaitForAssertion(() => Assert.DoesNotContain("Urgent", cut.Markup));
+        Assert.DoesNotContain("Backlog", cut.Markup);
+        Assert.Equal(2, _api.DeletedIds.Count);
+        Assert.Empty(_api.MissingDeleteIds);
+        Assert.Equal(["backlog", "urgent"], _api.DeletedIds.OrderBy(id => id).ToArray());
+    }
+
     private IRenderedComponent<LabelsPage> RenderList(params string[] grants)
     {
         var cut = Render<LabelsPage>(parameters => parameters.AddCascadingValue(StubPermissionService.Grants(grants)));
@@ -112,15 +140,29 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
     {
         private readonly List<Label> _labels = [..initial];
         public List<string> DeletedIds { get; } = [];
+        public List<string> MissingDeleteIds { get; } = [];
+        public int? FailOnDeleteCall { get; set; }
 
         public Task<ListResponse<Label>> ListAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new ListResponse<Label>(_labels.ToList(), _labels.Count));
+            Task.FromResult(new ListResponse<Label>(_labels.Select(Copy).ToList(), _labels.Count));
 
         public Task<Label> GetAsync(string id, CancellationToken cancellationToken = default) =>
             Task.FromResult(_labels.Single(x => x.Id == id));
 
         public Task DeleteAsync(string id, CancellationToken cancellationToken = default)
         {
+            if (_labels.All(x => x.Id != id))
+            {
+                MissingDeleteIds.Add(id);
+                throw ApiExceptions.Create(HttpStatusCode.NotFound);
+            }
+
+            if (FailOnDeleteCall == DeletedIds.Count + 1)
+            {
+                FailOnDeleteCall = null;
+                throw ApiExceptions.Create(HttpStatusCode.InternalServerError);
+            }
+
             DeletedIds.Add(id);
             _labels.RemoveAll(x => x.Id == id);
             return Task.CompletedTask;
@@ -128,5 +170,11 @@ public sealed class LabelsDeleteTests : BunitContext, IAsyncLifetime
 
         public Task UpdateAsync(string id, LabelInputModel model, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Label> CreateAsync(LabelInputModel? inputModel, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        private static Label Copy(Label label) => new()
+        {
+            Id = label.Id,
+            Name = label.Name
+        };
     }
 }
