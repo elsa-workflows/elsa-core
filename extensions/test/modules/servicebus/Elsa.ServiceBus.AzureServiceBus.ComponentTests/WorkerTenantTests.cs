@@ -2,13 +2,18 @@ using Azure.Messaging.ServiceBus;
 using Elsa.Common.Multitenancy;
 using Elsa.ServiceBus.AzureServiceBus.Activities;
 using Elsa.ServiceBus.AzureServiceBus.Contracts;
+using Elsa.ServiceBus.AzureServiceBus.Handlers;
 using Elsa.ServiceBus.AzureServiceBus.Models;
 using Elsa.ServiceBus.AzureServiceBus.Services;
 using Elsa.ServiceBus.AzureServiceBus.Tasks;
+using Elsa.Tenants.Options;
+using Elsa.Workflows.Activities;
 using Elsa.Workflows.Helpers;
+using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
+using Elsa.Workflows.Runtime.Notifications;
 using Elsa.Workflows.Runtime.Results;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -29,14 +34,16 @@ public class WorkerTenantTests
         using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
             await manager.StartWorkerAsync("orders", null);
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        var error = await Assert.ThrowsAsync<WorkerTenantConflictException>(async () =>
         {
             using (accessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
                 await manager.StartWorkerAsync("orders", null);
         });
 
-        Assert.Contains("tenant-a", error.Message);
-        Assert.Contains("tenant-b", error.Message);
+        Assert.DoesNotContain("tenant-a", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("tenant-b", error.Message, StringComparison.Ordinal);
+        Assert.Equal("tenant-a", error.OwnerTenantId);
+        Assert.Equal("tenant-b", error.IncomingTenantId);
         Assert.Single(manager.Workers);
         Assert.Equal("tenant-a", manager.Workers.Single().TenantId);
     }
@@ -81,13 +88,13 @@ public class WorkerTenantTests
 
         await manager.StartWorkerAsync("orders", null);
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        var error = await Assert.ThrowsAsync<WorkerTenantConflictException>(async () =>
         {
             using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
                 await manager.StartWorkerAsync("orders", null);
         });
 
-        Assert.Contains("tenant-a", error.Message);
+        Assert.DoesNotContain("tenant-a", error.Message, StringComparison.Ordinal);
         Assert.Single(manager.Workers);
     }
 
@@ -184,7 +191,7 @@ public class WorkerTenantTests
     }
 
     [Fact]
-    public async Task StartWorkers_SecondTenantOwnTrigger_Throws()
+    public async Task StartWorkers_SecondTenantOwnTrigger_SkipsConflict()
     {
         var accessor = new DefaultTenantAccessor();
         using var services = CreateServices(_ => new ImmediateProcessor(), accessor);
@@ -193,15 +200,11 @@ public class WorkerTenantTests
         using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
             await new StartWorkers(TriggerStore(AsbTrigger("tenant-a")), EmptyBookmarks(), manager).StartAsync(CancellationToken.None);
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-        {
-            using (accessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
-                await new StartWorkers(TriggerStore(AsbTrigger("tenant-b")), EmptyBookmarks(), manager).StartAsync(CancellationToken.None);
-        });
+        using (accessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
+            await new StartWorkers(TriggerStore(AsbTrigger("tenant-b")), EmptyBookmarks(), manager).StartAsync(CancellationToken.None);
 
-        Assert.Contains("tenant-a", error.Message);
-        Assert.Contains("tenant-b", error.Message);
         Assert.Single(manager.Workers);
+        Assert.Equal("tenant-a", manager.Workers.Single().TenantId);
     }
 
     [Fact]
@@ -248,6 +251,81 @@ public class WorkerTenantTests
         Assert.Same(tenant, seenTenant);
     }
 
+    [Fact]
+    public async Task UpdateWorkers_SecondTenantTrigger_SkipsConflict()
+    {
+        var accessor = new DefaultTenantAccessor();
+        using var services = CreateServices(_ => new ImmediateProcessor(), accessor);
+        var manager = new WorkerManager(services);
+        var handler = new UpdateWorkers(manager);
+        var workflow = new Workflow { Identity = new WorkflowIdentity("def", 1, "v1", "def"), Root = new WriteLine("x") { Id = "root" } };
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await handler.HandleAsync(new WorkflowTriggersIndexed(new IndexedWorkflowTriggers(workflow, [AsbTrigger("tenant-a")], [], [])), CancellationToken.None);
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
+            await handler.HandleAsync(new WorkflowTriggersIndexed(new IndexedWorkflowTriggers(workflow, [AsbTrigger("tenant-b")], [], [])), CancellationToken.None);
+
+        Assert.Single(manager.Workers);
+        Assert.Equal("tenant-a", manager.Workers.Single().TenantId);
+    }
+
+    [Fact]
+    public async Task StartWorkers_SecondTenantBookmark_SkipsConflict()
+    {
+        var accessor = new DefaultTenantAccessor();
+        using var services = CreateServices(_ => new ImmediateProcessor(), accessor);
+        var manager = new WorkerManager(services);
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await new StartWorkers(EmptyTriggers(), BookmarkStore(AsbBookmark()), manager).StartAsync(CancellationToken.None);
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
+            await new StartWorkers(EmptyTriggers(), BookmarkStore(AsbBookmark()), manager).StartAsync(CancellationToken.None);
+
+        Assert.Single(manager.Workers);
+        Assert.Equal("tenant-a", manager.Workers.Single().TenantId);
+    }
+
+    [Fact]
+    public async Task UpdateWorkers_BookmarkConflict_Skips()
+    {
+        var accessor = new DefaultTenantAccessor();
+        using var services = CreateServices(_ => new ImmediateProcessor(), accessor);
+        var manager = new WorkerManager(services);
+        var handler = new UpdateWorkers(manager);
+        var bookmark = new Bookmark
+        {
+            Name = ActivityTypeNameHelper.GenerateTypeName<MessageReceived>(),
+            Payload = new MessageReceivedStimulus { QueueOrTopic = "orders" }
+        };
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await handler.HandleAsync(new WorkflowBookmarksIndexed(new IndexedWorkflowBookmarks(null!, [bookmark], [], [])), CancellationToken.None);
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
+            await handler.HandleAsync(new WorkflowBookmarksIndexed(new IndexedWorkflowBookmarks(null!, [bookmark], [], [])), CancellationToken.None);
+
+        Assert.Single(manager.Workers);
+        Assert.Equal("tenant-a", manager.Workers.Single().TenantId);
+    }
+
+    [Fact]
+    public async Task EmptySubscription_ReusesTheExistingWorker()
+    {
+        var accessor = new DefaultTenantAccessor();
+        using var services = CreateServices(_ => new ImmediateProcessor(), accessor);
+        var manager = new WorkerManager(services);
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+        {
+            await manager.StartWorkerAsync("orders", null);
+            await manager.StartWorkerAsync("orders", "");
+        }
+
+        Assert.Single(manager.Workers);
+    }
+
     private static StoredTrigger AsbTrigger(string? tenantId) => new()
     {
         Id = "t1",
@@ -272,6 +350,30 @@ public class WorkerTenantTests
         return store;
     }
 
+    private static ITriggerStore EmptyTriggers()
+    {
+        var store = Substitute.For<ITriggerStore>();
+        store.FindManyAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<IEnumerable<StoredTrigger>>([]));
+        return store;
+    }
+
+    private static StoredBookmark AsbBookmark() => new()
+    {
+        Id = "bm1",
+        Name = ActivityTypeNameHelper.GenerateTypeName<MessageReceived>(),
+        WorkflowInstanceId = "wf1",
+        Payload = new MessageReceivedStimulus { QueueOrTopic = "orders" }
+    };
+
+    private static IBookmarkStore BookmarkStore(StoredBookmark bookmark)
+    {
+        var store = Substitute.For<IBookmarkStore>();
+        store.FindManyAsync(Arg.Any<BookmarkFilter>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<IEnumerable<StoredBookmark>>([bookmark]));
+        return store;
+    }
+
     private static ServiceProvider CreateServices(
         Func<string, ImmediateProcessor> createProcessor,
         ITenantAccessor? tenantAccessor,
@@ -282,7 +384,8 @@ public class WorkerTenantTests
         client.CreateProcessor(Arg.Any<string>(), Arg.Any<ServiceBusProcessorOptions>())
             .Returns(call => createProcessor(call.Arg<string>()));
 
-        var services = new ServiceCollection().AddLogging().AddSingleton(client);
+        var services = new ServiceCollection().AddLogging().AddSingleton(client)
+            .Configure<TenantsOptions>(options => options.IsEnabled = true);
         if (tenantAccessor != null)
             services.AddSingleton(tenantAccessor);
         if (stimulusSender != null)

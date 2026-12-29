@@ -35,13 +35,13 @@ public class StartWorkers(ITriggerStore triggerStore, IBookmarkStore bookmarkSto
         foreach (var trigger in triggers)
         {
             var stimulus = trigger.GetPayload<MessageReceivedStimulus>();
-            await StartTriggerWorkerAsync(trigger.TenantId, stimulus, cancellationToken);
+            await WorkerManager.StartWorkerOrSkipConflictAsync(workerManager, stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
         }
 
         foreach (var bookmark in bookmarks)
         {
             var stimulus = bookmark.GetPayload<MessageReceivedStimulus>();
-            await workerManager.StartWorkerAsync(stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
+            await WorkerManager.StartWorkerOrSkipConflictAsync(workerManager, stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
         }
     }
 
@@ -50,9 +50,4 @@ public class StartWorkers(ITriggerStore triggerStore, IBookmarkStore bookmarkSto
     {
         return Task.CompletedTask;
     }
-
-    private Task StartTriggerWorkerAsync(string? storedTenantId, MessageReceivedStimulus stimulus, CancellationToken cancellationToken) =>
-        workerManager is WorkerManager concrete
-            ? concrete.StartWorkerForTriggerAsync(stimulus.QueueOrTopic, stimulus.Subscription, storedTenantId, cancellationToken)
-            : workerManager.StartWorkerAsync(stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
 }

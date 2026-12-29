@@ -23,10 +23,7 @@ public class UpdateWorkers(IWorkerManager workerManager) : INotificationHandler<
         foreach (var trigger in notification.IndexedWorkflowTriggers.AddedTriggers.Filter<MessageReceived>())
         {
             var stimulus = trigger.GetPayload<MessageReceivedStimulus>();
-            if (workerManager is WorkerManager concrete)
-                await concrete.StartWorkerForTriggerAsync(stimulus.QueueOrTopic, stimulus.Subscription, trigger.TenantId, cancellationToken);
-            else
-                await workerManager.StartWorkerAsync(stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
+            await WorkerManager.StartWorkerOrSkipConflictAsync(workerManager, stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
         }
     }
 
@@ -37,6 +34,6 @@ public class UpdateWorkers(IWorkerManager workerManager) : INotificationHandler<
     {
         var added = notification.IndexedWorkflowBookmarks.AddedBookmarks.Filter<MessageReceived>().Select(x => x.GetPayload<MessageReceivedStimulus>());
         foreach (var payload in added)
-            await workerManager.StartWorkerAsync(payload.QueueOrTopic, payload.Subscription, cancellationToken);
+            await WorkerManager.StartWorkerOrSkipConflictAsync(workerManager, payload.QueueOrTopic, payload.Subscription, cancellationToken);
     }
 }
