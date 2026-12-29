@@ -115,6 +115,36 @@ public class StructuredLogsHubTests
     }
 
     [Fact]
+    public async Task SubscribeAsync_WhenActivatedThroughSignalRWithRegisteredTenantAccessor_UsesThatTenant()
+    {
+        var fixture = CreateFixture(tenantId: "tenant-a", ViewPermission, Event("b-1", "tenant-b"), Event("a-1", "tenant-a"));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSignalR();
+        services.AddSingleton(fixture.Manager);
+        services.AddSingleton(fixture.TenantAccessor!);
+
+        using var serviceProvider = services.BuildServiceProvider();
+        using var scope = serviceProvider.CreateScope();
+        var activator = scope.ServiceProvider.GetRequiredService<IHubActivator<StructuredLogsHub>>();
+        var hub = activator.Create();
+
+        try
+        {
+            fixture.Bind(hub);
+            await hub.SubscribeAsync(null);
+
+            await fixture.ProviderDrained.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await AssertEventuallyAsync(() => Assert.Equal(["a-1"], fixture.ReceivedIds));
+        }
+        finally
+        {
+            activator.Release(hub);
+        }
+    }
+
+    [Fact]
     public async Task UpdateFilterAsync_WhenFilterIsNull_OnlyStreamsCallerTenantEvents()
     {
         var fixture = CreateFixture(tenantId: "tenant-a", ViewPermission, Event("b-1", "tenant-b"), Event("a-1", "tenant-a"));
@@ -234,10 +264,11 @@ public class StructuredLogsHubTests
         {
             Provider = providerReportsDroppedEvents ? new StreamingProvider(events, ProviderDrained) : new Provider(events, ProviderDrained);
             SourceRegistry = new TestSourceRegistry();
+            TenantAccessor = tenantId == null ? null : new TestTenantAccessor(tenantId);
             var hubContext = new TestHubContext(this, _notifiedGroups);
-            var manager = new StructuredLogSubscriptionManager(Provider, SourceRegistry, hubContext, NullLogger<StructuredLogSubscriptionManager>.Instance);
+            Manager = new StructuredLogSubscriptionManager(Provider, SourceRegistry, hubContext, NullLogger<StructuredLogSubscriptionManager>.Instance);
 
-            Hub = new StructuredLogsHub(manager, tenantId == null ? null : new TestTenantAccessor(tenantId))
+            Hub = new StructuredLogsHub(Manager, TenantAccessor)
             {
                 Context = new TestHubCallerContext(CreateUser(permission)),
                 Clients = new TestHubCallerClients(this),
@@ -246,6 +277,15 @@ public class StructuredLogsHubTests
         }
 
         public StructuredLogsHub Hub { get; }
+        public StructuredLogSubscriptionManager Manager { get; }
+        public ITenantAccessor? TenantAccessor { get; }
+
+        public void Bind(StructuredLogsHub hub)
+        {
+            hub.Context = Hub.Context;
+            hub.Clients = Hub.Clients;
+            hub.Groups = Hub.Groups;
+        }
         public IStructuredLogProvider Provider { get; }
         public TestSourceRegistry SourceRegistry { get; }
         public TaskCompletionSource ProviderDrained { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
