@@ -18,6 +18,7 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
+using Elsa.Workflows.Runtime.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -350,6 +351,25 @@ public class KafkaTenantTests
     }
 
     [Fact]
+    public async Task SharedTrigger_UsesResolvedTenantInstance()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var real = new Tenant { Id = "tenant-b", Name = "tenant-b" };
+        Tenant? seen = null;
+        var (handler, worker) = CreateHandler(
+            accessor,
+            triggerTenants: [],
+            bookmarkTenants: [],
+            onTrigger: () => seen = accessor.Tenant,
+            tenantService: CreateTenantService(real));
+
+        worker.TriggerBindings["t-shared"] = Trigger(Tenant.AgnosticTenantId, definitionId: "shared-def", triggerId: "t-shared");
+        await handler.HandleAsync(new TransportMessageReceived(worker, Message("orders", "tenant-b")), CancellationToken.None);
+
+        Assert.Same(real, seen);
+    }
+
+    [Fact]
     public async Task SharedTrigger_MissingHeader_DeliversToDefaultTenant()
     {
         var accessor = new DefaultTenantAccessor();
@@ -363,17 +383,85 @@ public class KafkaTenantTests
     }
 
     [Fact]
-    public async Task SharedTrigger_RespectsTenantOverride()
+    public async Task SharedTrigger_MissingHeader_WhenDefaultIsNotActive_IsDropped()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var (handler, worker) = CreateHandler(
+            accessor,
+            triggerTenants: seen,
+            bookmarkTenants: [],
+            tenantService: CreateTenantService(new Tenant { Id = "tenant-a", Name = "tenant-a" }));
+
+        worker.TriggerBindings["t-shared"] = Trigger(Tenant.AgnosticTenantId, definitionId: "shared-def", triggerId: "t-shared");
+        await handler.HandleAsync(new TransportMessageReceived(worker, Message("orders", tenantId: null)), CancellationToken.None);
+
+        Assert.Empty(seen);
+    }
+
+    [Fact]
+    public async Task SharedTrigger_UnknownHeaderTenant_IsDropped()
     {
         var accessor = new DefaultTenantAccessor();
         var seen = new List<string>();
         var (handler, worker) = CreateHandler(accessor, triggerTenants: seen, bookmarkTenants: []);
 
         worker.TriggerBindings["t-shared"] = Trigger(Tenant.AgnosticTenantId, definitionId: "shared-def", triggerId: "t-shared");
+        await handler.HandleAsync(new TransportMessageReceived(worker, Message("orders", "ghost")), CancellationToken.None);
+
+        Assert.Empty(seen);
+    }
+
+    [Fact]
+    public async Task SharedTrigger_InactiveTenant_IsDropped()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var (handler, worker) = CreateHandler(
+            accessor,
+            triggerTenants: seen,
+            bookmarkTenants: [],
+            tenantService: CreateTenantService(new Tenant { Id = "tenant-a", Name = "tenant-a" }));
+
+        worker.TriggerBindings["t-shared"] = Trigger(Tenant.AgnosticTenantId, definitionId: "shared-def", triggerId: "t-shared");
+        await handler.HandleAsync(new TransportMessageReceived(worker, Message("orders", "tenant-inactive")), CancellationToken.None);
+
+        Assert.Empty(seen);
+    }
+
+    [Fact]
+    public async Task SharedTrigger_RespectsTenantOverride()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var (handler, worker) = CreateHandler(
+            accessor,
+            triggerTenants: seen,
+            bookmarkTenants: [],
+            triggerStore: HideSharedFor("tenant-a", "t-shared", accessor));
+
+        worker.TriggerBindings["t-shared"] = Trigger(Tenant.AgnosticTenantId, definitionId: "shared-def", triggerId: "t-shared");
         worker.TriggerBindings["t-a"] = Trigger("tenant-a", definitionId: "shared-def", triggerId: "t-a");
         await handler.HandleAsync(new TransportMessageReceived(worker, Message("orders", "tenant-a")), CancellationToken.None);
 
         Assert.Equal(["tenant-a"], seen);
+    }
+
+    [Fact]
+    public async Task SharedTrigger_OverrideWithoutMessagingTrigger_IsSkipped()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var (handler, worker) = CreateHandler(
+            accessor,
+            triggerTenants: seen,
+            bookmarkTenants: [],
+            triggerStore: HideSharedFor("tenant-a", "t-shared", accessor));
+
+        worker.TriggerBindings["t-shared"] = Trigger(Tenant.AgnosticTenantId, definitionId: "shared-def", triggerId: "t-shared");
+        await handler.HandleAsync(new TransportMessageReceived(worker, Message("orders", "tenant-a")), CancellationToken.None);
+
+        Assert.Empty(seen);
     }
 
     [Fact]
@@ -437,7 +525,31 @@ public class KafkaTenantTests
     }
 
     [Fact]
-    public async Task BindTriggers_AgnosticStoredId_KeepsSharedBinding_AndStopDoesNotRemoveIt()
+    public async Task BindTriggers_AgnosticStoredId_KeepsSharedBinding_WhenAnotherTenantRemains()
+    {
+        var accessor = new DefaultTenantAccessor();
+        using var services = CreateWorkerManagerServices(accessor);
+        var manager = (WorkerManager)services.GetRequiredService<IWorkerManager>();
+        var worker = new FakeWorker();
+        SetWorkers(manager, worker);
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await manager.BindTriggersAsync([StoredTrigger("t-star", Tenant.AgnosticTenantId)]);
+        using (accessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
+            await manager.BindBookmarksAsync([Stored("bm-b", "tenant-b")]);
+
+        Assert.Equal(Tenant.AgnosticTenantId, worker.TriggerBindings["t-star"].TenantId);
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            manager.StopWorkers();
+
+        Assert.True(worker.TriggerBindings.ContainsKey("t-star"));
+        Assert.True(worker.BookmarkBindings.ContainsKey("bm-b"));
+        Assert.False(worker.Stopped);
+    }
+
+    [Fact]
+    public async Task StopWorkers_LastTenant_WithSharedTrigger_StopsTheConsumer()
     {
         var accessor = new DefaultTenantAccessor();
         using var services = CreateWorkerManagerServices(accessor);
@@ -448,13 +560,10 @@ public class KafkaTenantTests
         using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
             await manager.BindTriggersAsync([StoredTrigger("t-star", Tenant.AgnosticTenantId)]);
 
-        Assert.Equal(Tenant.AgnosticTenantId, worker.TriggerBindings["t-star"].TenantId);
-
         using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
             manager.StopWorkers();
 
-        Assert.True(worker.TriggerBindings.ContainsKey("t-star"));
-        Assert.False(worker.Stopped);
+        Assert.True(worker.Stopped);
     }
 
     [Fact]
@@ -586,15 +695,19 @@ public class KafkaTenantTests
         List<string> triggerTenants,
         List<string> bookmarkTenants,
         Action? onBookmark = null,
+        Action? onTrigger = null,
         IServiceProvider? services = null,
         IExpressionEvaluator? expressionEvaluator = null,
-        KafkaOptions? kafkaOptions = null)
+        KafkaOptions? kafkaOptions = null,
+        ITenantService? tenantService = null,
+        ITriggerStore? triggerStore = null)
     {
         var invoker = Substitute.For<ITriggerInvoker>();
         invoker.InvokeAsync(Arg.Any<InvokeTriggerRequest>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 triggerTenants.Add(accessor.TenantId);
+                onTrigger?.Invoke();
                 return Task.FromResult(new StartWorkflowResponse
                 {
                     WorkflowInstanceId = "i",
@@ -612,6 +725,14 @@ public class KafkaTenantTests
                 return Task.CompletedTask;
             });
 
+        if (services == null)
+        {
+            var collection = new ServiceCollection();
+            collection.AddSingleton(tenantService ?? DefaultTenantService());
+            collection.AddSingleton(triggerStore ?? VisibleTriggerStore());
+            services = collection.BuildServiceProvider();
+        }
+
         var handler = new TriggerWorkflows(
             invoker,
             queue,
@@ -622,10 +743,51 @@ public class KafkaTenantTests
             expressionEvaluator ?? Substitute.For<IExpressionEvaluator>(),
             Microsoft.Extensions.Options.Options.Create(kafkaOptions ?? new KafkaOptions { TenantHeaderKey = "Tenant" }),
             accessor,
-            services ?? new ServiceCollection().BuildServiceProvider(),
+            services,
             NullLogger<TriggerWorkflows>.Instance);
 
         return (handler, new FakeWorker());
+    }
+
+    private static ITenantService DefaultTenantService() =>
+        CreateTenantService(
+            Tenant.Default,
+            new Tenant { Id = "tenant-a", Name = "tenant-a" },
+            new Tenant { Id = "tenant-b", Name = "tenant-b" });
+
+    private static ITenantService CreateTenantService(params Tenant[] tenants)
+    {
+        var map = tenants.ToDictionary(tenant => tenant.Id ?? string.Empty, StringComparer.Ordinal);
+        var service = Substitute.For<ITenantService>();
+        service.FindAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var id = call.Arg<string>() ?? string.Empty;
+                return map.TryGetValue(id, out var tenant) ? tenant : null;
+            });
+        return service;
+    }
+
+    private static ITriggerStore VisibleTriggerStore()
+    {
+        var store = Substitute.For<ITriggerStore>();
+        store.FindAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
+            .Returns(call => new StoredTrigger { Id = call.Arg<TriggerFilter>().Id ?? "t" });
+        return store;
+    }
+
+    private static ITriggerStore HideSharedFor(string tenantId, string triggerId, DefaultTenantAccessor accessor)
+    {
+        var store = Substitute.For<ITriggerStore>();
+        store.FindAsync(Arg.Any<TriggerFilter>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var filter = call.Arg<TriggerFilter>();
+                if (accessor.TenantId == tenantId && filter.Id == triggerId)
+                    return (StoredTrigger?)null;
+                return new StoredTrigger { Id = filter.Id ?? "t" };
+            });
+        return store;
     }
 
     private static TriggerBinding Trigger(string tenantId, string? definitionId = null, string? triggerId = null) =>

@@ -262,7 +262,13 @@ public class WorkerManager(IHasher hasher, IServiceScopeFactory scopeFactory) : 
 
     private void RememberCurrentTenant() => RememberTenant(CurrentTenantId());
 
-    private void RememberTenant(string tenantId) => _knownTenants[tenantId] = 0;
+    private void RememberTenant(string tenantId)
+    {
+        if (IsShared(tenantId))
+            return;
+
+        _knownTenants[tenantId] = 0;
+    }
 
     private string CurrentTenantId()
     {
@@ -289,8 +295,8 @@ public class WorkerManager(IHasher hasher, IServiceScopeFactory scopeFactory) : 
 
     private bool HasBindingsFromOtherTenants(string tenantId) =>
         Workers.Values.Any(worker =>
-            worker.TriggerBindings.Values.Any(binding => !TenantIdsEqual(binding.TenantId, tenantId)) ||
-            worker.BookmarkBindings.Values.Any(binding => !TenantIdsEqual(binding.TenantId, tenantId)));
+            worker.TriggerBindings.Values.Any(binding => !IsShared(binding.TenantId) && !TenantIdsEqual(binding.TenantId, tenantId)) ||
+            worker.BookmarkBindings.Values.Any(binding => !IsShared(binding.TenantId) && !TenantIdsEqual(binding.TenantId, tenantId)));
 
     private void ResetWorkerLifetime()
     {
