@@ -76,6 +76,12 @@ public partial class Flowchart : Container
         var activity = signal.Activity;
         var activityExecutionContext = signal.ActivityExecutionContext;
 
+        if (activityExecutionContext == null && activity == null)
+            return;
+
+        // Claim the signal so the sender knows the activity was scheduled, and stop propagation to ancestors.
+        context.StopPropagation();
+
         if (activityExecutionContext != null)
         {
             await flowchartContext.ScheduleActivityAsync(activityExecutionContext.Activity, new()
