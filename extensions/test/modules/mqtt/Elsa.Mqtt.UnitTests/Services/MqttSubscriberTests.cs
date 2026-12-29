@@ -105,6 +105,44 @@ public class MqttSubscriberTests
         Assert.False(_subscriber.TriggerBindings.ContainsKey("t1"));
     }
 
+    [Fact]
+    public async Task UnbindTriggersAsync_WhenUnsubscribeFails_Propagates()
+    {
+        await _subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
+        _mqttClient.UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>())
+            .Returns<MqttClientUnsubscribeResult>(_ => throw new InvalidOperationException("broker down"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _subscriber.UnbindTriggersAsync(["t1"]));
+        Assert.False(_subscriber.TriggerBindings.ContainsKey("t1"));
+    }
+
+    [Fact]
+    public async Task Reconnect_ResubscribesRemainingTopicsAfterFailedUnsubscribe()
+    {
+        await _subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
+        await _subscriber.BindTriggerAsync(MakeTriggerBinding("t2", ["sensors/humidity"]));
+        _mqttClient.UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>())
+            .Returns<MqttClientUnsubscribeResult>(_ => throw new InvalidOperationException("broker down"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _subscriber.UnbindTriggersAsync(["t1"]));
+
+        _mqttClient.ClearReceivedCalls();
+        _mqttClient.UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>())
+            .Returns((MqttClientUnsubscribeResult)null!);
+        _mqttClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>())
+            .Returns((MqttClientSubscribeResult)null!);
+
+        var method = typeof(MqttSubscriber).GetMethod("UpdateTopicSubscriptionsAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        await (Task)method.Invoke(_subscriber, [true])!;
+
+        await _mqttClient.Received().SubscribeAsync(
+            Arg.Is<MqttClientSubscribeOptions>(options =>
+                options.TopicFilters.Any(filter => filter.Topic == "sensors/humidity")
+                && options.TopicFilters.All(filter => filter.Topic != "sensors/temp")),
+            Arg.Any<CancellationToken>());
+        await _mqttClient.DidNotReceive().UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>());
+    }
+
     // ---------- BindBookmarkAsync ----------
 
     [Fact]
