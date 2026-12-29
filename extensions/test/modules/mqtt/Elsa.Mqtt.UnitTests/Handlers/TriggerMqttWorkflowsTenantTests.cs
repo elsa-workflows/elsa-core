@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
 using Elsa.Common.Multitenancy;
+using Elsa.Features.Implementations;
 using Elsa.Mediator.Contracts;
+using Elsa.Mqtt.Features;
 using Elsa.Mqtt.Handlers;
 using Elsa.Mqtt.Models;
 using Elsa.Mqtt.Notifications;
@@ -10,6 +12,7 @@ using Elsa.Mqtt.Contracts;
 using Elsa.Mqtt.Services;
 using Elsa.Mqtt.Stimuli;
 using Elsa.Mqtt.Tasks;
+using Elsa.Tenants.Options;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Helpers;
@@ -34,7 +37,10 @@ public class TriggerMqttWorkflowsTenantTests
     {
         var accessor = new DefaultTenantAccessor();
         var seen = new List<string>();
-        var (handler, subscriber) = CreateHandler(accessor, seen);
+        var options = new MqttOptions();
+        options.TopicTenantMappings["tenant-a/orders"] = "tenant-a";
+        options.TopicTenantMappings["tenant-b/orders"] = "tenant-b";
+        var (handler, subscriber) = CreateHandler(accessor, seen, options, tenancyEnabled: true);
 
         await subscriber.BindTriggerAsync(Binding("tenant-a", ["tenant-a/orders"]));
         await subscriber.BindTriggerAsync(Binding("tenant-b", ["tenant-b/orders"]));
@@ -51,7 +57,7 @@ public class TriggerMqttWorkflowsTenantTests
         var accessor = new DefaultTenantAccessor();
         var seen = new List<string>();
         var logger = new ListLogger();
-        var (handler, subscriber) = CreateHandler(accessor, seen, logger: logger);
+        var (handler, subscriber) = CreateHandler(accessor, seen, logger: logger, tenancyEnabled: true);
 
         await subscriber.BindTriggerAsync(Binding("tenant-a", ["sensors/temp"]));
         await subscriber.BindTriggerAsync(Binding("tenant-b", ["sensors/temp"]));
@@ -69,7 +75,7 @@ public class TriggerMqttWorkflowsTenantTests
         var seen = new List<string>();
         var options = new MqttOptions();
         options.TopicTenantMappings["sensors/temp"] = "tenant-a";
-        var (handler, subscriber) = CreateHandler(accessor, seen, options);
+        var (handler, subscriber) = CreateHandler(accessor, seen, options, tenancyEnabled: true);
 
         await subscriber.BindTriggerAsync(Binding("tenant-a", ["sensors/temp"]));
         await subscriber.BindTriggerAsync(Binding("tenant-b", ["sensors/temp"]));
@@ -99,12 +105,15 @@ public class TriggerMqttWorkflowsTenantTests
             Tenant = new Tenant { Id = "tenant-b", Name = "tenant-b" }
         });
 
+        var mapped = new MqttOptions();
+        mapped.TopicTenantMappings["tenant-b/orders"] = "tenant-b";
         var handler = new TriggerMqttWorkflows(
             Substitute.For<ITriggerInvoker>(),
             queue,
             accessor,
-            Microsoft.Extensions.Options.Options.Create(new MqttOptions()),
-            NullLogger<TriggerMqttWorkflows>.Instance);
+            Microsoft.Extensions.Options.Options.Create(mapped),
+            NullLogger<TriggerMqttWorkflows>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
 
         await handler.HandleAsync(Notification(subscriber, "tenant-b/orders"), CancellationToken.None);
 
@@ -116,7 +125,8 @@ public class TriggerMqttWorkflowsTenantTests
     {
         var accessor = new DefaultTenantAccessor();
         var seen = new List<string>();
-        var (handler, subscriber) = CreateHandler(accessor, seen);
+        var options = new MqttOptions { AllowUnmappedSoleListener = true };
+        var (handler, subscriber) = CreateHandler(accessor, seen, options, tenancyEnabled: true);
 
         await subscriber.BindTriggerAsync(Binding(Tenant.DefaultTenantId, ["orders"]));
 
@@ -147,12 +157,15 @@ public class TriggerMqttWorkflowsTenantTests
                 });
             });
 
+        var mapped = new MqttOptions();
+        mapped.TopicTenantMappings["orders"] = "tenant-a";
         var handler = new TriggerMqttWorkflows(
             invoker,
             Substitute.For<IBookmarkQueue>(),
             accessor,
-            Microsoft.Extensions.Options.Options.Create(new MqttOptions()),
-            NullLogger<TriggerMqttWorkflows>.Instance);
+            Microsoft.Extensions.Options.Options.Create(mapped),
+            NullLogger<TriggerMqttWorkflows>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
 
         var subscriber = CreateSubscriber();
         await subscriber.BindTriggerAsync(new MqttTriggerBinding(
@@ -174,17 +187,20 @@ public class TriggerMqttWorkflowsTenantTests
     }
 
     [Fact]
-    public async Task AgnosticTrigger_BoundInDefaultContext_RunsAsDefaultNotStar()
+    public async Task SharedTrigger_WithMappedOwner_RunsAsMappedTenantNotStar()
     {
         var accessor = new DefaultTenantAccessor();
         var seen = new List<string>();
-        var (handler, subscriber) = CreateHandler(accessor, seen);
+        var options = new MqttOptions();
+        options.TopicTenantMappings["orders"] = "tenant-a";
+        var (handler, subscriber) = CreateHandler(accessor, seen, options, tenancyEnabled: true);
 
-        await subscriber.BindTriggerAsync(Binding(Tenant.DefaultTenantId, ["orders"]));
+        await subscriber.BindTriggerAsync(Binding(Tenant.AgnosticTenantId, ["orders"]));
 
-        Assert.NotEqual(Tenant.AgnosticTenantId, subscriber.TriggerBindings.Values.Single().TenantId);
+        Assert.Equal(Tenant.AgnosticTenantId, subscriber.TriggerBindings.Values.Single().TenantId);
         await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
-        Assert.Equal([Tenant.DefaultTenantId], seen);
+        Assert.Equal(["tenant-a"], seen);
+        Assert.DoesNotContain(Tenant.AgnosticTenantId, seen);
     }
 
     [Fact]
@@ -210,12 +226,16 @@ public class TriggerMqttWorkflowsTenantTests
                 });
             });
 
+        var liveOptions = new MqttOptions();
+        liveOptions.TopicTenantMappings["tenant-a/orders"] = "tenant-a";
+        liveOptions.TopicTenantMappings["tenant-b/orders"] = "tenant-b";
         var handler = new TriggerMqttWorkflows(
             invoker,
             Substitute.For<IBookmarkQueue>(),
             accessor,
-            Microsoft.Extensions.Options.Options.Create(new MqttOptions()),
-            NullLogger<TriggerMqttWorkflows>.Instance);
+            Microsoft.Extensions.Options.Options.Create(liveOptions),
+            NullLogger<TriggerMqttWorkflows>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
 
         var mediator = Substitute.For<IMediator>();
         mediator.SendAsync(Arg.Any<INotification>(), Arg.Any<CancellationToken>())
@@ -262,7 +282,8 @@ public class TriggerMqttWorkflowsTenantTests
             NullLoggerFactory.Instance,
             NullLogger<MqttSubscriberManager>.Instance,
             factory,
-            accessor);
+            accessor,
+            tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
 
         using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
             await manager.BindBookmarksAsync([Bookmark("bm-a", "tenant-a", ["a/topic"])]);
@@ -291,6 +312,7 @@ public class TriggerMqttWorkflowsTenantTests
             .AddSingleton<ITenantAccessor>(accessor)
             .AddSingleton<IMqttClientFactory>(factory)
             .Configure<MqttOptions>(_ => { })
+            .Configure<TenantsOptions>(options => options.IsEnabled = true)
             .AddSingleton<IMqttSubscriberManager, MqttSubscriberManager>()
             .BuildServiceProvider();
 
@@ -319,7 +341,8 @@ public class TriggerMqttWorkflowsTenantTests
             NullLoggerFactory.Instance,
             NullLogger<MqttSubscriberManager>.Instance,
             factory,
-            accessor);
+            accessor,
+            tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
 
         using (accessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
             await manager.BindBookmarksAsync([Bookmark("bm-a", "tenant-a", ["a/topic"])]);
@@ -328,7 +351,7 @@ public class TriggerMqttWorkflowsTenantTests
     }
 
     [Fact]
-    public async Task BindBookmarks_AgnosticStoredId_UsesAmbientTenant()
+    public async Task BindBookmarks_AgnosticStoredId_KeepsSharedBinding()
     {
         var accessor = new DefaultTenantAccessor();
         var factory = new CountingMqttClientFactory();
@@ -339,14 +362,14 @@ public class TriggerMqttWorkflowsTenantTests
             NullLoggerFactory.Instance,
             NullLogger<MqttSubscriberManager>.Instance,
             factory,
-            accessor);
+            accessor,
+            tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
 
         using (accessor.PushContext(tenant))
             await manager.BindBookmarksAsync([Bookmark("bm-star", Tenant.AgnosticTenantId, ["a/topic"])]);
 
         var binding = BookmarkBinding(manager, "bm-star");
-        Assert.Equal("tenant-a", binding.TenantId);
-        Assert.Same(tenant, binding.Tenant);
+        Assert.Equal(Tenant.AgnosticTenantId, binding.TenantId);
     }
 
     [Fact]
@@ -361,7 +384,8 @@ public class TriggerMqttWorkflowsTenantTests
             NullLoggerFactory.Instance,
             NullLogger<MqttSubscriberManager>.Instance,
             factory,
-            accessor);
+            accessor,
+            tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
 
         using (accessor.PushContext(tenant))
             await manager.BindBookmarksAsync([Bookmark("bm-null", tenantId: null, ["a/topic"])]);
@@ -391,7 +415,8 @@ public class TriggerMqttWorkflowsTenantTests
             NullLoggerFactory.Instance,
             NullLogger<MqttSubscriberManager>.Instance,
             factory,
-            accessor);
+            accessor,
+            tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
 
         using (accessor.PushContext(tenant))
             await manager.BindTriggersAsync([MqttTrigger(tenantId: null)]);
@@ -401,11 +426,217 @@ public class TriggerMqttWorkflowsTenantTests
         Assert.Same(tenant, binding.Tenant);
     }
 
+    [Fact]
+    public async Task TenancyEnabled_UnmappedSoleListener_IsDroppedAndLogged()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var logger = new ListLogger();
+        var (handler, subscriber) = CreateHandler(accessor, seen, logger: logger, tenancyEnabled: true);
+
+        await subscriber.BindTriggerAsync(Binding("tenant-a", ["orders"]));
+        await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+
+        Assert.Empty(seen);
+        Assert.Contains(logger.Messages, message => message.Contains("TopicTenantMappings", StringComparison.Ordinal));
+        Assert.Contains(logger.Messages, message => message.Contains("AllowUnmappedSoleListener", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TenancyEnabled_AllowUnmappedSoleListener_DeliversToSoleTenant()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var options = new MqttOptions { AllowUnmappedSoleListener = true };
+        var (handler, subscriber) = CreateHandler(accessor, seen, options, tenancyEnabled: true);
+
+        await subscriber.BindTriggerAsync(Binding("tenant-a", ["orders"]));
+        await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+
+        Assert.Equal(["tenant-a"], seen);
+    }
+
+    [Fact]
+    public async Task TenancyOff_UnmappedSoleListener_StillDelivers()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var (handler, subscriber) = CreateHandler(accessor, seen, tenancyEnabled: false);
+
+        await subscriber.BindTriggerAsync(Binding("tenant-a", ["orders"]));
+        await handler.HandleAsync(Notification(subscriber, "orders"), CancellationToken.None);
+
+        Assert.Equal(["tenant-a"], seen);
+    }
+
+    [Fact]
+    public async Task BindBookmarks_WhenTenancyOff_IgnoresStoredTenantId()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var factory = new CountingMqttClientFactory();
+        var manager = new MqttSubscriberManager(
+            Microsoft.Extensions.Options.Options.Create(new MqttOptions()),
+            Substitute.For<IServiceScopeFactory>(),
+            NullLoggerFactory.Instance,
+            NullLogger<MqttSubscriberManager>.Instance,
+            factory,
+            accessor,
+            tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = false }));
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await manager.BindBookmarksAsync([Bookmark("bm-leftover", "leftover-tenant", ["a/topic"])]);
+
+        Assert.Equal("tenant-a", BookmarkBinding(manager, "bm-leftover").TenantId);
+    }
+
+    [Fact]
+    public async Task StopCurrentTenant_DoesNotRemoveSharedBinding()
+    {
+        var factory = new CountingMqttClientFactory();
+        var accessor = new DefaultTenantAccessor();
+        var manager = new MqttSubscriberManager(
+            Microsoft.Extensions.Options.Options.Create(new MqttOptions()),
+            Substitute.For<IServiceScopeFactory>(),
+            NullLoggerFactory.Instance,
+            NullLogger<MqttSubscriberManager>.Instance,
+            factory,
+            accessor,
+            tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await manager.BindBookmarksAsync([Bookmark("bm-star", Tenant.AgnosticTenantId, ["a/topic"])]);
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await new StartMqttSubscriptionsTask(manager).StopAsync(CancellationToken.None);
+
+        Assert.Equal(Tenant.AgnosticTenantId, BookmarkBinding(manager, "bm-star").TenantId);
+    }
+
+    [Fact]
+    public void MqttFeature_ConfigureOptions_IsReadThroughRegistration()
+    {
+        var services = new ServiceCollection();
+        var feature = new MqttFeature(new Module(services));
+        feature.ConfigureOptions = options => options.AllowUnmappedSoleListener = true;
+        feature.Apply();
+
+        using var provider = services.BuildServiceProvider();
+        Assert.True(provider.GetRequiredService<IOptions<MqttOptions>>().Value.AllowUnmappedSoleListener);
+    }
+
+    [Fact]
+    public async Task StopCurrentTenant_KeepsFactoryClient_AndLaterBindDeliversOnce()
+    {
+        var port = FreePort();
+        await using var broker = await InProcessMqttServer.StartAsync(port);
+
+        var accessor = new DefaultTenantAccessor();
+        var seen = new List<string>();
+        var gate = new DeliveryGate();
+        var mqttOptions = new MqttOptions();
+        mqttOptions.AddDefaultConnection(new MqttConnectionOptions
+        {
+            Host = "127.0.0.1",
+            Port = port,
+            ClientId = $"elsa-{Guid.NewGuid():N}"
+        });
+        mqttOptions.TopicTenantMappings["orders"] = "tenant-a";
+
+        var queue = Substitute.For<IBookmarkQueue>();
+        queue.EnqueueAsync(Arg.Any<NewBookmarkQueueItem>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                seen.Add(accessor.TenantId);
+                gate.Signal(seen.Count);
+                return Task.CompletedTask;
+            });
+
+        var handler = new TriggerMqttWorkflows(
+            Substitute.For<ITriggerInvoker>(),
+            queue,
+            accessor,
+            Microsoft.Extensions.Options.Options.Create(mqttOptions),
+            NullLogger<TriggerMqttWorkflows>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
+
+        var mediator = Substitute.For<IMediator>();
+        mediator.SendAsync(Arg.Any<INotification>(), Arg.Any<CancellationToken>())
+            .Returns(call => handler.HandleAsync((MqttMessageReceivedNotification)call.Arg<INotification>(), call.Arg<CancellationToken>()));
+        var scope = Substitute.For<IServiceScope>();
+        scope.ServiceProvider.GetService(typeof(IMediator)).Returns(mediator);
+        var scopeFactory = Substitute.For<IServiceScopeFactory>();
+        scopeFactory.CreateAsyncScope().Returns(new AsyncServiceScope(scope));
+        scopeFactory.CreateScope().Returns(scope);
+
+        var factory = new Elsa.Mqtt.Services.MqttClientFactory(Microsoft.Extensions.Options.Options.Create(mqttOptions));
+        var manager = new MqttSubscriberManager(
+            Microsoft.Extensions.Options.Options.Create(mqttOptions),
+            scopeFactory,
+            NullLoggerFactory.Instance,
+            NullLogger<MqttSubscriberManager>.Instance,
+            factory,
+            accessor,
+            tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await manager.BindBookmarksAsync([Bookmark("bm-a", "tenant-a", ["orders"])]);
+
+        await PublishMqttAsync(port, "orders", "one");
+        await gate.WaitAsync();
+        Assert.Equal(["tenant-a"], seen);
+
+        gate.Reset();
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await new StartMqttSubscriptionsTask(manager).StopAsync(CancellationToken.None);
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await manager.BindBookmarksAsync([Bookmark("bm-a2", "tenant-a", ["orders"])]);
+
+        await PublishMqttAsync(port, "orders", "two");
+        await gate.WaitAsync();
+        Assert.Equal(["tenant-a", "tenant-a"], seen);
+    }
+
+    [Fact]
+    public async Task StopCurrentTenant_RemovesAllBindingsBeforeUnsubscribeFailure()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var factory = new ThrowingUnsubscribeMqttClientFactory();
+        var manager = new MqttSubscriberManager(
+            Microsoft.Extensions.Options.Options.Create(new MqttOptions()),
+            Substitute.For<IServiceScopeFactory>(),
+            NullLoggerFactory.Instance,
+            NullLogger<MqttSubscriberManager>.Instance,
+            factory,
+            accessor,
+            tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await manager.BindBookmarksAsync([Bookmark("bm-a1", "tenant-a", ["a1/topic"])]);
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await manager.BindBookmarksAsync([Bookmark("bm-a2", "tenant-a", ["a2/topic"], "Other")]);
+        using (accessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
+            await manager.BindBookmarksAsync([Bookmark("bm-b", "tenant-b", ["b/topic"], "Other")]);
+
+        var subscribers = Subscribers(manager);
+        var defaultSubscriber = subscribers["Default"];
+        await defaultSubscriber.BindTriggerAsync(Binding("tenant-a", ["a1/trigger"]));
+
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await new StartMqttSubscriptionsTask(manager).StopAsync(CancellationToken.None);
+
+        Assert.False(defaultSubscriber.TriggerBindings.ContainsKey("t-tenant-a"));
+        Assert.False(defaultSubscriber.BookmarkBindings.ContainsKey("bm-a1"));
+        Assert.False(subscribers["Other"].BookmarkBindings.ContainsKey("bm-a2"));
+        Assert.True(subscribers["Other"].BookmarkBindings.ContainsKey("bm-b"));
+    }
+
     private static (TriggerMqttWorkflows Handler, MqttSubscriber Subscriber) CreateHandler(
         DefaultTenantAccessor accessor,
         List<string> seen,
         MqttOptions? options = null,
-        ILogger<TriggerMqttWorkflows>? logger = null)
+        ILogger<TriggerMqttWorkflows>? logger = null,
+        bool tenancyEnabled = false)
     {
         var invoker = Substitute.For<ITriggerInvoker>();
         invoker.InvokeAsync(Arg.Any<InvokeTriggerRequest>(), Arg.Any<CancellationToken>())
@@ -425,7 +656,8 @@ public class TriggerMqttWorkflowsTenantTests
             Substitute.For<IBookmarkQueue>(),
             accessor,
             Microsoft.Extensions.Options.Options.Create(options ?? new MqttOptions()),
-            logger ?? NullLogger<TriggerMqttWorkflows>.Instance);
+            logger ?? NullLogger<TriggerMqttWorkflows>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = tenancyEnabled }));
 
         return (handler, CreateSubscriber());
     }
@@ -460,13 +692,19 @@ public class TriggerMqttWorkflowsTenantTests
         return subscribers.Values.Single().BookmarkBindings[bookmarkId];
     }
 
-    private static StoredBookmark Bookmark(string id, string? tenantId, ICollection<string> topics) => new()
+    private static System.Collections.Concurrent.ConcurrentDictionary<string, MqttSubscriber> Subscribers(IMqttSubscriberManager manager)
+    {
+        var field = typeof(MqttSubscriberManager).GetField("_subscribers", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        return (System.Collections.Concurrent.ConcurrentDictionary<string, MqttSubscriber>)field.GetValue(manager)!;
+    }
+
+    private static StoredBookmark Bookmark(string id, string? tenantId, ICollection<string> topics, string connectionName = "Default") => new()
     {
         Id = id,
         Name = ActivityTypeNameHelper.GenerateTypeName<Elsa.Mqtt.Activities.MqttMessageReceived>(),
         WorkflowInstanceId = "wf-" + id,
         TenantId = tenantId,
-        Payload = new MqttMessageReceivedStimulus { ConnectionName = "Default", Topics = topics }
+        Payload = new MqttMessageReceivedStimulus { ConnectionName = connectionName, Topics = topics }
     };
 
     private static StoredTrigger MqttTrigger(string? tenantId) => new()
@@ -513,6 +751,17 @@ public class TriggerMqttWorkflowsTenantTests
         return port;
     }
 
+    private sealed class DeliveryGate
+    {
+        private TaskCompletionSource<int> _current = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Signal(int count) => _current.TrySetResult(count);
+
+        public void Reset() => _current = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task WaitAsync() => _current.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+
     private sealed class ListLogger : ILogger<TriggerMqttWorkflows>
     {
         public List<string> Messages { get; } = [];
@@ -538,6 +787,19 @@ public class TriggerMqttWorkflowsTenantTests
         {
             Created++;
             return Task.FromResult(Substitute.For<IMqttClient>());
+        }
+    }
+
+    private sealed class ThrowingUnsubscribeMqttClientFactory : Elsa.Mqtt.Contracts.IMqttClientFactory
+    {
+        public Task<IMqttClient> CreateClientAsync(string? connectionName = null, CancellationToken cancellationToken = default)
+        {
+            var mqttClient = Substitute.For<IMqttClient>();
+            mqttClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>())
+                .Returns((MqttClientSubscribeResult)null!);
+            mqttClient.UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>())
+                .Returns<MqttClientUnsubscribeResult>(_ => throw new InvalidOperationException("broker down"));
+            return Task.FromResult(mqttClient);
         }
     }
 

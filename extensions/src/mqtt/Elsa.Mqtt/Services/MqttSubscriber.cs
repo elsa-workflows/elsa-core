@@ -100,12 +100,19 @@ public class MqttSubscriber : IDisposable
     /// </summary>
     public async Task UnbindTriggersAsync(IEnumerable<string> triggerIds)
     {
+        RemoveTriggerBindings(triggerIds);
+        await UpdateTopicSubscriptionsAsync();
+    }
+
+    /// <summary>
+    /// Removes trigger bindings without talking to the broker.
+    /// </summary>
+    internal void RemoveTriggerBindings(IEnumerable<string> triggerIds)
+    {
         foreach (var id in triggerIds)
         {
             _triggerBindings.TryRemove(id, out _);
         }
-
-        await UpdateTopicSubscriptionsAsync();
     }
 
     /// <summary>
@@ -123,13 +130,25 @@ public class MqttSubscriber : IDisposable
     /// </summary>
     public async Task UnbindBookmarksAsync(IEnumerable<string> bookmarkIds)
     {
+        RemoveBookmarkBindings(bookmarkIds);
+        await UpdateTopicSubscriptionsAsync();
+    }
+
+    /// <summary>
+    /// Removes bookmark bindings without talking to the broker.
+    /// </summary>
+    internal void RemoveBookmarkBindings(IEnumerable<string> bookmarkIds)
+    {
         foreach (var id in bookmarkIds)
         {
             _bookmarkBindings.TryRemove(id, out _);
         }
-
-        await UpdateTopicSubscriptionsAsync();
     }
+
+    /// <summary>
+    /// Aligns broker subscriptions with the current bindings.
+    /// </summary>
+    internal Task RefreshSubscriptionsAsync() => UpdateTopicSubscriptionsAsync();
 
     private async Task UpdateTopicSubscriptionsAsync(bool resubscribeAll = false)
     {
@@ -173,10 +192,18 @@ public class MqttSubscriber : IDisposable
                     builder.WithTopicFilter(topic);
                 }
 
-                await _mqttClient.UnsubscribeAsync(builder.Build());
-
-                _logger.LogInformation("Unsubscribed from MQTT topics on connection '{Connection}': {Topics}",
-                    _connectionName, string.Join(", ", toUnsubscribe));
+                try
+                {
+                    await _mqttClient.UnsubscribeAsync(builder.Build());
+                    _logger.LogInformation("Unsubscribed from MQTT topics on connection '{Connection}': {Topics}",
+                        _connectionName, string.Join(", ", toUnsubscribe));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex,
+                        "Failed to unsubscribe from MQTT topics on connection '{Connection}': {Topics}",
+                        _connectionName, string.Join(", ", toUnsubscribe));
+                }
             }
 
             _subscribedTopics = requiredTopics;
