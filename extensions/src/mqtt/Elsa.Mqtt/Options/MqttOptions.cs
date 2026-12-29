@@ -59,13 +59,20 @@ public class MqttOptions
     /// Optional mapping of MQTT topic filters to tenant IDs. MQTT topics are case-sensitive.
     /// </summary>
     /// <remarks>
-    /// Used when bindings from more than one tenant match the same incoming topic.
+    /// When tenancy is enabled, a mapping is required for delivery, including when only one tenant matches the topic.
     /// Each key is an MQTT topic filter (<c>+</c> / <c>#</c> wildcards allowed); the value is the tenant that owns
     /// matching traffic. When exactly one mapping matches the incoming topic, only that tenant's bindings run.
-    /// When several mappings match and name different tenants, or when no mapping matches and bindings from more
-    /// than one tenant overlap, the message is not delivered to any of them. Distinct topics per tenant do not need
-    /// this map: each message is delivered to the matching tenant. The default is an empty map.
-    /// The dictionary uses ordinal comparison so configuration binding preserves MQTT topic case.
+    /// When several mappings match and name different tenants, or when no mapping matches, the message is not delivered.
+    /// Hosts without tenancy still deliver to a sole matching listener.
+    /// Configuration keys are case-insensitive and are split on <c>:</c>, so a topic that contains a colon cannot be
+    /// expressed as a configuration key. MQTT topic matching itself is case-sensitive. The dictionary uses ordinal
+    /// comparison so values written in code preserve MQTT topic case. The default is an empty map.
     /// </remarks>
     public Dictionary<string, string> TopicTenantMappings { get; set; } = new();
+
+    /// <summary>
+    /// When tenancy is enabled, unmapped topics are not delivered unless this is <c>true</c>.
+    /// The default is <c>false</c>. Hosts without tenancy ignore this setting and keep the sole-listener behavior.
+    /// </summary>
+    public bool AllowUnmappedSoleListener { get; set; }
 }

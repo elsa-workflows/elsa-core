@@ -6,6 +6,7 @@ using Elsa.Mqtt.Models;
 using Elsa.Mqtt.Options;
 using Elsa.Mqtt.Stimuli;
 using Elsa.Mqtt.Utilities;
+using Elsa.Tenants.Options;
 using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Runtime.Entities;
@@ -30,6 +31,7 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
     private readonly IMqttClientFactory _mqttClientFactory;
     private readonly ITenantAccessor? _tenantAccessor;
     private readonly ITenantFinder? _tenantFinder;
+    private readonly bool _tenancyEnabled;
     private readonly ConcurrentDictionary<string, MqttSubscriber> _subscribers = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _subscriberCreationLock = new(1, 1);
 
@@ -40,7 +42,8 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
         ILogger<MqttSubscriberManager> logger,
         IMqttClientFactory mqttClientFactory,
         ITenantAccessor? tenantAccessor = null,
-        ITenantFinder? tenantFinder = null)
+        ITenantFinder? tenantFinder = null,
+        IOptions<TenantsOptions>? tenantsOptions = null)
     {
         _options = options.Value;
         _scopeFactory = scopeFactory;
@@ -49,6 +52,7 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
         _mqttClientFactory = mqttClientFactory;
         _tenantAccessor = tenantAccessor;
         _tenantFinder = tenantFinder;
+        _tenancyEnabled = tenantsOptions?.Value.IsEnabled == true;
     }
 
     /// <inheritdoc/>
@@ -192,39 +196,35 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
     {
         var tenantId = CurrentTenantId();
 
+        // Drop every binding for this tenant first so a later broker call cannot leave
+        // leftovers that would be restored on reconnect. Then refresh subscriptions.
         foreach (var subscriber in _subscribers.Values)
         {
             var triggerIds = subscriber.TriggerBindings
-                .Where(pair => MqttTenantDelivery.BelongsToTenant(pair.Value.TenantId, tenantId))
+                .Where(pair => MqttTenantDelivery.BindingBelongsToStoppingTenant(pair.Value.TenantId, tenantId))
                 .Select(pair => pair.Key)
                 .ToList();
             var bookmarkIds = subscriber.BookmarkBindings
-                .Where(pair => MqttTenantDelivery.BelongsToTenant(pair.Value.TenantId, tenantId))
+                .Where(pair => MqttTenantDelivery.BindingBelongsToStoppingTenant(pair.Value.TenantId, tenantId))
                 .Select(pair => pair.Key)
                 .ToList();
 
-            if (triggerIds.Count > 0)
-                await subscriber.UnbindTriggersAsync(triggerIds);
-            if (bookmarkIds.Count > 0)
-                await subscriber.UnbindBookmarksAsync(bookmarkIds);
+            subscriber.RemoveTriggerBindings(triggerIds);
+            subscriber.RemoveBookmarkBindings(bookmarkIds);
         }
 
-        await _subscriberCreationLock.WaitAsync(cancellationToken);
-
-        try
+        foreach (var subscriber in _subscribers.Values)
         {
-            foreach (var pair in _subscribers.ToArray())
+            try
             {
-                if (pair.Value.TriggerBindings.Count > 0 || pair.Value.BookmarkBindings.Count > 0)
-                    continue;
-
-                if (_subscribers.TryRemove(pair.Key, out var subscriber))
-                    subscriber.Dispose();
+                await subscriber.RefreshSubscriptionsAsync();
             }
-        }
-        finally
-        {
-            _subscriberCreationLock.Release();
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Failed to update MQTT subscriptions on connection '{Connection}' after removing tenant bindings.",
+                    subscriber.ConnectionName);
+            }
         }
     }
 
@@ -232,7 +232,7 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
 
     private async Task<Tenant?> ResolveBindingTenantAsync(string? storedTenantId, CancellationToken cancellationToken)
     {
-        var ownerId = MqttTenantDelivery.OwnerTenantId(storedTenantId, _tenantAccessor?.TenantId);
+        var ownerId = MqttTenantDelivery.OwnerTenantId(storedTenantId, _tenantAccessor?.TenantId, _tenancyEnabled);
 
         if (string.Equals(MqttTenantDelivery.Normalize(_tenantAccessor?.TenantId), ownerId, StringComparison.Ordinal))
             return _tenantAccessor?.Tenant ?? Tenant.Default;
