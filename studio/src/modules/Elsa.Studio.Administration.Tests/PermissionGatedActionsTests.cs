@@ -140,6 +140,7 @@ public sealed class PermissionGatedActionsTests : BunitContext, IAsyncLifetime
         cut.WaitForAssertion(() => Assert.Contains(Urgent.Name!, cut.Markup));
         Assert.DoesNotContain("Create Label", cut.Markup);
         Assert.DoesNotContain("Bulk actions", cut.Markup);
+        Assert.Empty(cut.FindAll("tbody .mud-menu"));
     }
 
     [Fact]
@@ -150,6 +151,7 @@ public sealed class PermissionGatedActionsTests : BunitContext, IAsyncLifetime
         cut.WaitForAssertion(() => Assert.Contains(Urgent.Name!, cut.Markup));
         Assert.Contains("Create Label", cut.Markup);
         Assert.Contains("Bulk actions", cut.Markup);
+        Assert.Single(cut.FindAll("tbody .mud-menu"));
     }
 
     [Fact]

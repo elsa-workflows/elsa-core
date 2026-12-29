@@ -152,23 +152,51 @@ public partial class Labels
     /// <param name="model">The label to delete.</param>
     private async Task OnDeleteClicked(LabelModel model)
     {
-        var result = await DialogService.ShowMessageBoxAsync("Delete label?", "Are you sure you want to delete this label?", yesText: "Delete", cancelText: "Cancel");
+        var result = await DialogService.ShowMessageBoxAsync(Localizer["Delete label?"], Localizer["Are you sure you want to delete this label?"], yesText: Localizer["Delete"], cancelText: Localizer["Cancel"]);
 
         if (result != true)
             return;
 
-        var id = model.Id;
-        var apiClient = await GetApiAsync();
-        await apiClient.DeleteAsync(id);
-        Reload();
+        await DeleteIdsAsync([model.Id]);
     }
 
     /// <summary>
     /// Handles the bulk delete button click.
     /// </summary>
-    private Task OnBulkDeleteClicked()
+    private async Task OnBulkDeleteClicked()
     {
-        Snackbar.Add("Not implemented", Severity.Error);
-        return Task.CompletedTask;
+        if (_selectedRows.Count == 0)
+            return;
+
+        var result = await DialogService.ShowMessageBoxAsync(
+            Localizer["Delete selected labels?"],
+            Localizer["Are you sure you want to delete the selected labels?"],
+            yesText: Localizer["Delete"],
+            cancelText: Localizer["Cancel"]);
+
+        if (result != true)
+            return;
+
+        var ids = _selectedRows.Select(x => x.Id).ToList();
+        await DeleteIdsAsync(ids);
+        _selectedRows.Clear();
+    }
+
+    private async Task DeleteIdsAsync(IReadOnlyCollection<string> ids)
+    {
+        var apiClient = await GetApiAsync();
+
+        try
+        {
+            foreach (var id in ids)
+                await apiClient.DeleteAsync(id);
+
+            Reload();
+        }
+        catch (Exception e)
+        {
+            Snackbar.Add(e.ToUserMessage(Localizer), Severity.Error);
+            Reload();
+        }
     }
 }
