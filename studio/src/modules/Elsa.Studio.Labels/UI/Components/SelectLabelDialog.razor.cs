@@ -39,7 +39,7 @@ public partial class SelectLabelDialog
 
         return new TableData<LabelModel>
         {
-            TotalItems = (int)labels.Count,
+            TotalItems = (int)labels.TotalCount,
             Items = labels.Items
         };
     }
