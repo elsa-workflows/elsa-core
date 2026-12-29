@@ -2,6 +2,7 @@ using CShells;
 using CShells.Features;
 using CShells.Lifecycle;
 using Elsa.ServiceBus.Rebus.Options;
+using Elsa.ServiceBus.Rebus.Pipeline;
 using Elsa.ServiceBus.Rebus.Services;
 using Elsa.ServiceBus.Rebus.ShellFeatures.Handlers;
 using Elsa.ServiceBus.Rebus.ShellFeatures.IngressSources;
@@ -82,6 +83,7 @@ public class RebusFeature(ShellSettings settings) : IShellFeature
                     {
                         o.SetMaxParallelism(options.MaxParallelism);
                         o.RetryStrategy(errorQueueName: errorQueue, maxDeliveryAttempts: options.MaxDeliveryAttempts);
+                        TenantPipelineConfiguration.Configure(o, provider);
                     });
             },
             isDefaultBus: true,
