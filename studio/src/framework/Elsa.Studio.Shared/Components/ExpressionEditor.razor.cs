@@ -105,13 +105,16 @@ public partial class ExpressionEditor : IDisposable
     /// <param name="expression">The expression to update the editor with. Can be null.</param>
     public async Task UpdateAsync(Expression? expression)
     {
+        var selectedTypeWhenStarted = _selectedExpressionType;
+
         if (!_isInitialized || _monacoEditor == null)
         {
             _initializationTcs ??= new();
             await _initializationTcs.Task;
         }
 
-        await UpdateMonacoEditorAsync(expression);
+        var keepSelectedType = !string.Equals(_selectedExpressionType, selectedTypeWhenStarted, StringComparison.Ordinal);
+        await UpdateMonacoEditorAsync(expression, keepSelectedType);
     }
 
     /// <inheritdoc />
@@ -173,7 +176,7 @@ public partial class ExpressionEditor : IDisposable
         };
     }
 
-    private async Task OnSyntaxSelectedAsync(string? syntax)
+    internal async Task OnSyntaxSelectedAsync(string? syntax)
     {
         _selectedExpressionType = syntax;
 
@@ -227,14 +230,14 @@ public partial class ExpressionEditor : IDisposable
         await UpdateMonacoEditorAsync(Expression);
     }
 
-    private async Task UpdateMonacoEditorAsync(Expression? expression)
+    private async Task UpdateMonacoEditorAsync(Expression? expression, bool keepSelectedType = false)
     {
+        if (!keepSelectedType && expression?.Type != null)
+            _selectedExpressionType = expression.Type;
+
         _isInternalContentChange = true;
         var model = await _monacoEditor!.GetModel();
         var expressionText = expression?.Value?.ToString() ?? string.Empty;
-
-        if (expression?.Type != null)
-            _selectedExpressionType = expression.Type;
 
         _lastMonacoEditorContent = expressionText;
         await model.SetValue(expressionText);

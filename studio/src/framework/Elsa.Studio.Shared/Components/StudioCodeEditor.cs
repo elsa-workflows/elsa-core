@@ -1,6 +1,7 @@
 using BlazorMonaco.Editor;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
+using ComponentEventCallback = Microsoft.AspNetCore.Components.EventCallback;
 
 namespace Elsa.Studio.Components;
 
@@ -74,6 +75,20 @@ public class StudioCodeEditor : StandaloneCodeEditor
 
             if (_disposed)
                 return;
+
+            // Mark ready before OnDidInit so handlers and dialog write-back see the JS editor.
+            var userInit = OnDidInit;
+            OnDidInit = ComponentEventCallback.Factory.Create(this, async () =>
+            {
+                if (!IsReady)
+                {
+                    IsReady = true;
+                    await IsReadyChanged.InvokeAsync(true);
+                }
+
+                if (userInit.HasDelegate)
+                    await userInit.InvokeAsync(this);
+            });
         }
         else if (!IsReady)
         {
