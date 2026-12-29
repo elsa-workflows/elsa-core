@@ -40,7 +40,7 @@ public class ScheduleActivityHandler : AlterationHandlerBase<ScheduleActivity>
             // parent accepted the signal, so an unhandled signal leaves the instance finished and faulted.
             var parentContext = existingActivityExecutionContext.ParentActivityExecutionContext;
 
-            if (parentContext == null || !await parentContext.TrySendSignalAsync(new ScheduleChildActivity(existingActivityExecutionContext)))
+            if (parentContext == null || !await TryScheduleChildAsync(parentContext, workflowExecutionContext, new ScheduleChildActivity(existingActivityExecutionContext)))
             {
                 context.Fail($"Activity execution context {existingActivityExecutionContext.Id} could not be scheduled because no parent activity accepted the schedule signal");
                 return;
@@ -87,7 +87,7 @@ public class ScheduleActivityHandler : AlterationHandlerBase<ScheduleActivity>
             return;
         }
 
-        if (!await parentExecutionContext.TrySendSignalAsync(new ScheduleChildActivity(activityNode.Activity)))
+        if (!await TryScheduleChildAsync(parentExecutionContext, workflowExecutionContext, new ScheduleChildActivity(activityNode.Activity)))
         {
             context.Fail($"Activity with ID {activityId} could not be scheduled because no parent activity accepted the schedule signal");
             return;
@@ -95,6 +95,22 @@ public class ScheduleActivityHandler : AlterationHandlerBase<ScheduleActivity>
 
         ReopenFaultedWorkflow(workflowExecutionContext);
         context.Succeed();
+    }
+
+    private static async Task<bool> TryScheduleChildAsync(
+        ActivityExecutionContext parentContext,
+        WorkflowExecutionContext workflowExecutionContext,
+        ScheduleChildActivity signal)
+    {
+        // A custom container may schedule the child without calling StopPropagation, in which case the signal is not
+        // reported as claimed even though the work was queued. Compare the scheduler with the snapshot taken for this
+        // alteration: earlier alterations in the same plan may already have queued work of their own.
+        var scheduledBefore = workflowExecutionContext.Scheduler.List().ToList();
+
+        if (await parentContext.TrySendSignalAsync(signal))
+            return true;
+
+        return workflowExecutionContext.Scheduler.List().Any(workItem => !scheduledBefore.Contains(workItem));
     }
 
     private static void ReopenFaultedWorkflow(WorkflowExecutionContext workflowExecutionContext)

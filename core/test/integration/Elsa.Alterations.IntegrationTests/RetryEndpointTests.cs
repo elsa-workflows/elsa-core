@@ -16,8 +16,10 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Models;
+using Elsa.Workflows.Options;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Signals;
 using FastEndpoints;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
@@ -66,6 +68,7 @@ public class RetryEndpointTests : IAsyncLifetime
                 .AddWorkflow<FailTwiceWorkflow>()
                 .AddWorkflow<FaultedRootWorkflow>()
                 .AddWorkflow<FailOnceFlowchartWorkflow>()
+                .AddWorkflow<FailOnceCustomContainerWorkflow>()
                 .AddWorkflow<CompletedWorkflow>()
                 .AddActivitiesFrom<FailOnceActivity>());
 
@@ -438,6 +441,52 @@ public class RetryEndpointTests : IAsyncLifetime
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retry_WhenCustomContainerSchedulesWithoutClaimingSignal_Then_SchedulesAndDispatches(bool useActivityIdFallback)
+    {
+        var runtime = Services.GetRequiredService<IWorkflowRuntime>();
+        var client = await runtime.CreateClientAsync();
+        var run = await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(FailOnceCustomContainerWorkflow), VersionOptions.Published)
+        });
+
+        Assert.Equal(WorkflowStatus.Finished, run.Status);
+        Assert.Equal(WorkflowSubStatus.Faulted, run.SubStatus);
+        var instanceId = run.WorkflowInstanceId;
+        Assert.Equal(1, _probe.GetActivityAttempts(instanceId, "Child"));
+
+        if (useActivityIdFallback)
+        {
+            // Drop the activity instance ID so the plan falls back to scheduling a new activity instance by node ID.
+            var instance = Assert.Single(await FindInstancesAsync([instanceId]));
+            var incident = Assert.Single(instance.WorkflowState.Incidents);
+            instance.WorkflowState.Incidents =
+            [
+                new ActivityIncident(incident.ActivityId, incident.ActivityNodeId, incident.ActivityType, incident.Message, incident.Exception, incident.Timestamp)
+            ];
+            await Services.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(instance);
+        }
+
+        // The container schedules the child without calling StopPropagation, so the signal is not reported as claimed.
+        var response = await HttpClient.PostAsJsonAsync("/alterations/workflows/retry", new { workflowInstanceIds = new[] { instanceId } });
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+
+        using var document = JsonDocument.Parse(body);
+        var result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+        Assert.True(result.GetProperty("isSuccessful").GetBoolean(), body);
+        Assert.True(result.GetProperty("workflowHasScheduledWork").GetBoolean(), body);
+
+        await WaitUntilAsync(async () =>
+        {
+            var instance = Assert.Single(await FindInstancesAsync([instanceId]));
+            return _probe.GetActivityAttempts(instanceId, "Child") == 2 && instance.Status == WorkflowStatus.Finished && instance.SubStatus == WorkflowSubStatus.Finished;
+        });
+    }
+
     private async Task<List<string>> StartFaultedInstancesAsync(int count)
     {
         var runtime = Services.GetRequiredService<IWorkflowRuntime>();
@@ -573,6 +622,53 @@ public class RetryEndpointTests : IAsyncLifetime
             {
                 Activities = { failOnce, end },
                 Connections = { new Connection(failOnce, end) }
+            };
+        }
+    }
+
+    public sealed class NoStopPropagationContainer : Container
+    {
+        public NoStopPropagationContainer()
+        {
+            OnSignalReceived<ScheduleChildActivity>(OnScheduleChildActivityAsync);
+        }
+
+        protected override async ValueTask ScheduleChildrenAsync(ActivityExecutionContext context)
+        {
+            await context.ScheduleActivityAsync(Activities.First(), OnChildCompleted);
+        }
+
+        private async ValueTask OnChildCompleted(ActivityCompletedContext context)
+        {
+            await context.TargetContext.CompleteActivityAsync();
+        }
+
+        private async ValueTask OnScheduleChildActivityAsync(ScheduleChildActivity signal, SignalContext context)
+        {
+            var containerContext = context.ReceiverActivityExecutionContext;
+            var childActivity = signal.ActivityExecutionContext?.Activity ?? signal.Activity;
+
+            if (childActivity == null || !Activities.Contains(childActivity))
+                return;
+
+            // Deliberately does not call context.StopPropagation(): a custom container can schedule the child
+            // without claiming the signal.
+            await containerContext.ScheduleActivityAsync(childActivity, new ScheduleWorkOptions
+            {
+                ExistingActivityExecutionContext = signal.ActivityExecutionContext,
+                CompletionCallback = OnChildCompleted,
+                Input = signal.Input
+            });
+        }
+    }
+
+    public sealed class FailOnceCustomContainerWorkflow : WorkflowBase
+    {
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.Root = new NoStopPropagationContainer
+            {
+                Activities = { new FailOnceActivity { Id = "Child" } }
             };
         }
     }
