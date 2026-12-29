@@ -46,8 +46,9 @@ public class SqlEvaluator() : ISqlEvaluator
         executionContext = context.GetWorkflowExecutionContext();
         activityContext = context.GetActivityExecutionContext();
 
-        // Prefer values passed by the caller. Fall back to the activity inputs in memory,
-        // never to stored ActivityState — ConnectionString is sensitive and is not kept there.
+        // Prefer values passed by the caller, then in-memory Input<string> properties.
+        // If neither provides a value, read whatever the caller already stored in ActivityState.
+        // This is a read-only fallback: do not write Client or ConnectionString to state.
         client ??= GetStringInput(activityContext, "Client");
         connectionString ??= GetStringInput(activityContext, "ConnectionString");
 
@@ -93,7 +94,16 @@ public class SqlEvaluator() : ISqlEvaluator
     }
 
     private static string? GetStringInput(ActivityExecutionContext context, string name)
-        => context.Activity.GetInput(name) is Input<string?> input ? input.GetOrDefault(context) : null;
+    {
+        if (context.Activity.GetInput(name) is Input<string?> input)
+        {
+            var value = input.GetOrDefault(context);
+            if (value != null)
+                return value;
+        }
+
+        return context.ActivityState.TryGetValue(name, out var v) ? v?.ToString() : null;
+    }
 
     private object? ResolveValue(string key)
     {

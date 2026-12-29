@@ -31,17 +31,17 @@ internal sealed class FakeSqlClient : ISqlClient
     }
 }
 
+internal sealed record CreateClientCall(string ClientName, string ConnectionString);
+
 internal sealed class FakeSqlClientFactory(ISqlClient client) : ISqlClientFactory
 {
-    public string? LastClientName { get; private set; }
-    public string? LastConnectionString { get; private set; }
-    public int CreateClientCallCount { get; private set; }
+    private readonly List<CreateClientCall> _calls = [];
+
+    public IReadOnlyList<CreateClientCall> CreateClientCalls => _calls;
 
     public ISqlClient CreateClient(string clientName, string connectionString)
     {
-        CreateClientCallCount++;
-        LastClientName = clientName;
-        LastConnectionString = connectionString;
+        _calls.Add(new(clientName, connectionString));
         return client;
     }
 }
