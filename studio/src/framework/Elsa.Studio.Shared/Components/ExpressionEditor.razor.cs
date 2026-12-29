@@ -23,6 +23,7 @@ public partial class ExpressionEditor : IDisposable
     private StandaloneCodeEditor? _monacoEditor;
     private bool _isInternalContentChange;
     private bool _isInitialized;
+    private bool _isDisposed;
     private string? _lastMonacoEditorContent;
     private readonly RateLimitedFunc<Expression, Task> _throttledValueChanged;
     private ICollection<ExpressionDescriptor> _expressionDescriptors = new List<ExpressionDescriptor>();
@@ -124,7 +125,8 @@ public partial class ExpressionEditor : IDisposable
 
     private async Task UpdateMonacoLanguageAsync()
     {
-        if (_monacoEditor == null)
+        var editor = _monacoEditor;
+        if (_isDisposed || editor == null)
             return;
 
         if (SelectedExpressionDescriptor?.Type == null)
@@ -133,9 +135,16 @@ public partial class ExpressionEditor : IDisposable
         if (string.IsNullOrWhiteSpace(MonacoLanguage))
             return;
 
-        var model = await _monacoEditor!.GetModel();
-        await Global.SetModelLanguage(JSRuntime, model, MonacoLanguage);
-        await RunMonacoHandlersAsync(_monacoEditor);
+        try
+        {
+            var model = await editor.GetModel();
+            await Global.SetModelLanguage(JSRuntime, model, MonacoLanguage);
+            await RunMonacoHandlersAsync(editor);
+        }
+        catch (JSException exception) when (exception.IsMissingMonacoEditor())
+        {
+            // The editor can be rebuilt while a syntax change is still applying the language.
+        }
     }
 
     /// <inheritdoc />
@@ -190,7 +199,19 @@ public partial class ExpressionEditor : IDisposable
         if (_isInternalContentChange)
             return;
 
-        var value = await _monacoEditor!.GetValue();
+        var editor = _monacoEditor;
+        if (_isDisposed || editor == null)
+            return;
+
+        string value;
+        try
+        {
+            value = await editor.GetValue();
+        }
+        catch (JSException exception) when (exception.IsMissingMonacoEditor())
+        {
+            return;
+        }
 
         // This event gets fired even when the content hasn't changed, for example, when the containing pane is resized.
         // This happens from within the monaco editor itself (or the Blazor wrapper, not sure).
@@ -229,18 +250,32 @@ public partial class ExpressionEditor : IDisposable
 
     private async Task UpdateMonacoEditorAsync(Expression? expression)
     {
+        var editor = _monacoEditor;
+        if (_isDisposed || editor == null)
+            return;
+
         _isInternalContentChange = true;
-        var model = await _monacoEditor!.GetModel();
-        var expressionText = expression?.Value?.ToString() ?? string.Empty;
+        try
+        {
+            var model = await editor.GetModel();
+            var expressionText = expression?.Value?.ToString() ?? string.Empty;
 
-        if (expression?.Type != null)
-            _selectedExpressionType = expression.Type;
+            if (expression?.Type != null)
+                _selectedExpressionType = expression.Type;
 
-        _lastMonacoEditorContent = expressionText;
-        await model.SetValue(expressionText);
-        _isInternalContentChange = false;
-        await Global.SetModelLanguage(JSRuntime, model, MonacoLanguage);
-        await RunMonacoHandlersAsync(_monacoEditor);
+            _lastMonacoEditorContent = expressionText;
+            await model.SetValue(expressionText);
+            await Global.SetModelLanguage(JSRuntime, model, MonacoLanguage);
+            await RunMonacoHandlersAsync(editor);
+        }
+        catch (JSException exception) when (exception.IsMissingMonacoEditor())
+        {
+            // The component was disposed before BlazorMonaco completed initialization.
+        }
+        finally
+        {
+            _isInternalContentChange = false;
+        }
     }
 
     private async Task RunMonacoHandlersAsync(StandaloneCodeEditor editor)
@@ -291,6 +326,7 @@ public partial class ExpressionEditor : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        _isDisposed = true;
         _throttledValueChanged.Dispose();
     }
 }

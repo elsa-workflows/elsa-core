@@ -3,7 +3,7 @@ namespace Elsa.Studio.Extensions;
 /// <summary>
 /// Identifies BlazorMonaco lookups that run after the JS editor was disposed or never registered.
 /// </summary>
-public static class MonacoEditorExceptionExtensions
+internal static class MonacoEditorExceptionExtensions
 {
     internal const string MissingEditorMessage = "Couldn't find the editor with id:";
 

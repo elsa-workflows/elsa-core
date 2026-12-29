@@ -314,6 +314,43 @@ public sealed class WorkflowEditorLifecycleTests : BunitContext, IAsyncLifetime
         Assert.Equal(0, failureCount);
     }
 
+    [Fact]
+    public async Task SelectingADifferentActivityClearsThePropertiesPanelBeforeTheNextActivity()
+    {
+        TestActivityPropertiesPanel.ActivityIds.Clear();
+        var cut = RenderEditor(CreateDefinition("initial"), () => Task.CompletedTask);
+        cut.WaitForAssertion(() => Assert.Contains("initial-root", TestActivityPropertiesPanel.ActivityIds));
+
+        var nextActivity = new JsonObject
+        {
+            ["id"] = "other-activity",
+            ["typeName"] = "Elsa.WriteLine",
+            ["version"] = 1
+        };
+        await cut.InvokeAsync(() => InvokeSelectActivityAsync(cut.Instance, nextActivity));
+
+        var ids = TestActivityPropertiesPanel.ActivityIds;
+        var lastRoot = ids.LastIndexOf("initial-root");
+        var nextIndex = ids.IndexOf("other-activity");
+        Assert.True(nextIndex > lastRoot);
+        Assert.Contains((string?)null, ids.Skip(lastRoot).Take(nextIndex - lastRoot));
+    }
+
+    [Fact]
+    public async Task SelectingTheSameActivityDoesNotClearThePropertiesPanel()
+    {
+        TestActivityPropertiesPanel.ActivityIds.Clear();
+        var definition = CreateDefinition("initial");
+        var cut = RenderEditor(definition, () => Task.CompletedTask);
+        cut.WaitForAssertion(() => Assert.Contains("initial-root", TestActivityPropertiesPanel.ActivityIds));
+
+        var recordedBeforeReselect = TestActivityPropertiesPanel.ActivityIds.Count;
+        await cut.InvokeAsync(() => InvokeSelectActivityAsync(cut.Instance, definition.Root));
+
+        Assert.DoesNotContain((string?)null, TestActivityPropertiesPanel.ActivityIds.Skip(recordedBeforeReselect));
+        Assert.Equal("initial-root", cut.Instance.SelectedActivityId);
+    }
+
     // The shell's page guard cascades the user's permissions; without them every action is offered.
     private IRenderedComponent<WorkflowEditor> RenderEditor(WorkflowDefinition definition, Func<Task> workflowDefinitionUpdated, UserPermissions? permissions = null)
     {
@@ -359,6 +396,12 @@ public sealed class WorkflowEditorLifecycleTests : BunitContext, IAsyncLifetime
     {
         var method = typeof(WorkflowEditor).GetMethod("RetractAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
         return (Task)method.Invoke(editor, new object?[] { onSuccess, onFailure })!;
+    }
+
+    private static Task InvokeSelectActivityAsync(WorkflowEditor editor, JsonObject activity)
+    {
+        var method = typeof(WorkflowEditor).GetMethod("SelectActivityAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        return (Task)method.Invoke(editor, [activity])!;
     }
 
     private static WorkflowDefinition CreateDefinition(string name) => new()
@@ -469,7 +512,14 @@ public sealed class WorkflowEditorLifecycleTests : BunitContext, IAsyncLifetime
 
     private sealed class TestActivityPropertiesPanel : ActivityPropertiesPanel
     {
+        public static List<string?> ActivityIds { get; } = [];
+
         protected override Task OnInitializedAsync() => Task.CompletedTask;
+
+        protected override void OnParametersSet()
+        {
+            ActivityIds.Add(Activity?["id"]?.GetValue<string>());
+        }
 
         protected override void BuildRenderTree(RenderTreeBuilder builder)
         {
