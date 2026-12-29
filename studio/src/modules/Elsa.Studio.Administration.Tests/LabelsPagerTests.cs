@@ -59,6 +59,24 @@ public sealed class LabelsPagerTests : BunitContext, IAsyncLifetime
         Assert.Contains("of 11", cut.Markup);
     }
 
+    [Fact]
+    public void LabelsList_ChangingPage_ClearsTheSelection()
+    {
+        var cut = Render<LabelsPage>(parameters => parameters.AddCascadingValue(StubPermissionService.Grants("labels:view")));
+
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+        cut.Find("tbody .mud-checkbox input").Change(true);
+        cut.Find("button[aria-label=\"Next page\"]").Click();
+
+        cut.WaitForAssertion(() => Assert.Contains("PageTwo", cut.Markup));
+        cut.Find("button[aria-label=\"Previous page\"]").Click();
+
+        cut.WaitForAssertion(() => Assert.Contains("Urgent", cut.Markup));
+        var checkbox = cut.Find("tbody .mud-checkbox input");
+        Assert.False(checkbox.HasAttribute("checked"));
+        Assert.NotEqual("true", checkbox.GetAttribute("aria-checked"));
+    }
+
     private sealed class LabelsListBackend : IBackendApiClientProvider
     {
         public Uri Url => new("https://elsa.example.test/");

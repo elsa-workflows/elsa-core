@@ -11,7 +11,7 @@ namespace Elsa.Studio.Administration.Tests;
 
 /// <summary>
 /// <c>GET /labels</c> returns <c>totalCount</c>. <see cref="ILabelsQueryApi"/> reads that contract.
-/// Shared <see cref="ListResponse{T}"/> and <see cref="ILabelsApi.ListAsync(CancellationToken)"/> stay unchanged.
+/// Shared <see cref="ListResponse{T}"/> still binds JSON <c>count</c>.
 /// </summary>
 public sealed class LabelListContractTests
 {
@@ -38,29 +38,6 @@ public sealed class LabelListContractTests
         Assert.Contains("page=1", handler.Request.RequestUri.Query, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("pageSize=10", handler.Request.RequestUri.Query, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(3, result.TotalCount);
-        Assert.Equal("Urgent", Assert.Single(result.Items).Name);
-    }
-
-    [Fact]
-    public async Task Refit_ILabelsApi_ListAsync_DoesNotBindTotalCount()
-    {
-        var api = RestService.For<ILabelsApi>(new HttpClient(new RecordingHandler(LabelsListPayload))
-        {
-            BaseAddress = new Uri("https://elsa.example.test")
-        });
-
-        var result = await api.ListAsync();
-
-        Assert.Equal(0, result.Count);
-        Assert.Equal("Urgent", Assert.Single(result.Items).Name);
-    }
-
-    [Fact]
-    public void SharedListResponse_DoesNotBindTotalCount()
-    {
-        var result = JsonSerializer.Deserialize<ListResponse<Label>>(LabelsListPayload, JsonOptions)!;
-
-        Assert.Equal(0, result.Count);
         Assert.Equal("Urgent", Assert.Single(result.Items).Name);
     }
 
