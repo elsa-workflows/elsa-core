@@ -1,3 +1,4 @@
+using CShells.FastEndpoints.Features;
 using CShells.Features;
 using Elsa.Caching.ShellFeatures;
 using Elsa.Expressions.JavaScript.Activities;
@@ -18,6 +19,7 @@ using Elsa.Common.Serialization;
 using Elsa.Common.ShellFeatures;
 using Elsa.Expressions.ShellFeatures;
 using Elsa.Platform.PackageManifest.Generator.Hints;
+using Elsa.ShellFeatures;
 
 namespace Elsa.Expressions.JavaScript.ShellFeatures;
 
@@ -29,9 +31,9 @@ namespace Elsa.Expressions.JavaScript.ShellFeatures;
 [ShellFeature(
     DisplayName = "JavaScript Expressions",
     Description = "Provides JavaScript expression evaluation capabilities for workflows",
-    DependsOn = [typeof(MediatorFeature), typeof(ExpressionsFeature), typeof(MemoryCacheFeature)])]
+    DependsOn = [typeof(ElsaFastEndpointsFeature), typeof(MediatorFeature), typeof(ExpressionsFeature), typeof(MemoryCacheFeature)])]
 [UsedImplicitly]
-public class JavaScriptFeature : IShellFeature
+public class JavaScriptFeature : IFastEndpointsShellFeature
 {
     /// <summary>
     /// Enables access to any .NET class. Do not enable if you are executing workflows from untrusted sources (e.g. user defined workflows).
