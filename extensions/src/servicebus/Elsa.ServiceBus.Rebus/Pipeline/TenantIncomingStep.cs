@@ -7,7 +7,7 @@ namespace Elsa.ServiceBus.Rebus.Pipeline;
 
 /// <summary>
 /// Restores the tenant from a Rebus message header before the handler runs, matching MassTransit consume middleware.
-/// An unknown tenant ID still continues: the lookup result is pushed as-is (null when not found).
+/// An unknown tenant ID fails the message instead of falling back to the default tenant.
 /// </summary>
 internal class TenantIncomingStep(IServiceProvider services) : IIncomingStep
 {
@@ -23,9 +23,16 @@ internal class TenantIncomingStep(IServiceProvider services) : IIncomingStep
         }
 
         var tenantFinder = services.GetService<ITenantFinder>();
-        var tenant = tenantFinder != null
-            ? await tenantFinder.FindByIdAsync(tenantId)
-            : new Tenant { Id = tenantId, Name = tenantId };
+        Tenant tenant;
+        if (tenantFinder != null)
+        {
+            tenant = await tenantFinder.FindByIdAsync(tenantId)
+                ?? throw new InvalidOperationException("The Rebus message names a tenant that is not registered.");
+        }
+        else
+        {
+            tenant = new Tenant { Id = tenantId, Name = tenantId };
+        }
 
         var tenantScopeFactory = services.GetService<ITenantScopeFactory>();
         if (tenantScopeFactory != null)

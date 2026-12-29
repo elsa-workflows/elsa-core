@@ -92,7 +92,7 @@ public class RebusTenantPropagationTests
     }
 
     [Fact]
-    public async Task UnknownTenant_ContinuesWithoutThrowing_AndLeavesAmbientEmpty()
+    public async Task UnknownTenant_FailsTheMessage_AndDoesNotInvokeTheHandler()
     {
         var accessor = new DefaultTenantAccessor();
         var seen = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -122,8 +122,9 @@ public class RebusTenantPropagationTests
             [HeaderNames.TenantId] = "missing"
         });
 
-        var ambient = await seen.Task.WaitAsync(Timeout);
-        Assert.Equal(Tenant.DefaultTenantId, ambient);
+        var completed = await Task.WhenAny(seen.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+        Assert.NotSame(seen.Task, completed);
+        Assert.Null(accessor.Tenant);
     }
 
     [Fact]
