@@ -1,7 +1,6 @@
 using BlazorMonaco.Editor;
 using Elsa.Api.Client.Resources.Scripting.Models;
 using Elsa.Api.Client.Shared.UIHints.CodeEditor;
-using Elsa.Studio.Components;
 using Elsa.Studio.Extensions;
 using Elsa.Studio.Models;
 using Elsa.Studio.UIHints.Extensions;
@@ -16,7 +15,7 @@ namespace Elsa.Studio.UIHints.Components;
 public partial class Json : IDisposable
 {
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";
-    private StudioCodeEditor? _monacoEditor;
+    private StandaloneCodeEditor? _monacoEditor;
     private string? _lastMonacoEditorContent;
     private readonly RateLimitedFunc<Task> _throttledValueChanged;
     private CodeEditorOptions _codeEditorOptions = new();
