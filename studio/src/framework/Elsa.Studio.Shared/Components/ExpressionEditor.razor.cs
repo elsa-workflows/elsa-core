@@ -27,6 +27,7 @@ public partial class ExpressionEditor : IDisposable
     private readonly RateLimitedFunc<Expression, Task> _throttledValueChanged;
     private ICollection<ExpressionDescriptor> _expressionDescriptors = new List<ExpressionDescriptor>();
     private TaskCompletionSource<bool>? _initializationTcs;
+    private int _syntaxSelectionsWhilePending;
 
     /// <inheritdoc />
     public ExpressionEditor()
@@ -105,7 +106,7 @@ public partial class ExpressionEditor : IDisposable
     /// <param name="expression">The expression to update the editor with. Can be null.</param>
     public async Task UpdateAsync(Expression? expression)
     {
-        var selectedTypeWhenStarted = _selectedExpressionType;
+        var syntaxSelectionsWhenStarted = _syntaxSelectionsWhilePending;
 
         if (!_isInitialized || _monacoEditor == null)
         {
@@ -113,8 +114,9 @@ public partial class ExpressionEditor : IDisposable
             await _initializationTcs.Task;
         }
 
-        var keepSelectedType = !string.Equals(_selectedExpressionType, selectedTypeWhenStarted, StringComparison.Ordinal);
+        var keepSelectedType = _syntaxSelectionsWhilePending != syntaxSelectionsWhenStarted;
         await UpdateMonacoEditorAsync(expression, keepSelectedType);
+        StateHasChanged();
     }
 
     /// <inheritdoc />
@@ -179,6 +181,8 @@ public partial class ExpressionEditor : IDisposable
     internal async Task OnSyntaxSelectedAsync(string? syntax)
     {
         _selectedExpressionType = syntax;
+        if (!_isInitialized || _monacoEditor == null)
+            _syntaxSelectionsWhilePending++;
 
         var value = Expression?.Value?.ToString() ?? "";
         var expressionType = syntax ?? DefaultOption;
