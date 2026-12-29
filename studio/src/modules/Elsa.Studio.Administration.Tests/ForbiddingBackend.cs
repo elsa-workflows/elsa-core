@@ -21,7 +21,7 @@ internal sealed class ForbiddingBackend(bool readsSucceed = false) : IBackendApi
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(readsSucceed && request.Method == HttpMethod.Get
-                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"items":[],"count":0}""", Encoding.UTF8, "application/json") }
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"items":[],"count":0,"totalCount":0}""", Encoding.UTF8, "application/json") }
                 : new HttpResponseMessage(HttpStatusCode.Forbidden) { RequestMessage = request });
     }
 }

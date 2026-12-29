@@ -1,4 +1,3 @@
-using Elsa.Api.Client.Shared.Models;
 using Elsa.Studio.Labels.Models;
 using Refit;
 
@@ -9,7 +8,7 @@ public interface ILabelsApi
 {
     /// Lists all labels.
     [Get("/labels")]
-    Task<ListResponse<Label>> ListAsync(CancellationToken cancellationToken = default);
+    Task<ListLabelsResponse> ListAsync(CancellationToken cancellationToken = default);
 
     /// Gets a label by ID.
     /// <param name="id">The ID of the label to retrieve.</param>

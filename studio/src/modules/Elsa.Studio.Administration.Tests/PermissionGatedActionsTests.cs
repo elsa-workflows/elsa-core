@@ -1,7 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using Bunit;
-using Elsa.Api.Client.Shared.Models;
 using Elsa.Studio.Authorization;
 using Elsa.Api.Client.Resources.WorkflowDefinitions.Models;
 using Elsa.Studio.Contracts;
@@ -254,7 +253,8 @@ public sealed class PermissionGatedActionsTests : BunitContext, IAsyncLifetime
 
     private sealed class LabelsApi : ILabelsApi
     {
-        public Task<ListResponse<Label>> ListAsync(CancellationToken cancellationToken = default) => Task.FromResult(new ListResponse<Label>([Urgent], 1));
+        public Task<ListLabelsResponse> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ListLabelsResponse { Items = [Urgent], TotalCount = 1 });
         public Task<Label> GetAsync(string id, CancellationToken cancellationToken = default) => Task.FromResult(Urgent);
         public Task DeleteAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpdateAsync(string id, LabelInputModel model, CancellationToken cancellationToken = default) => throw new NotSupportedException();
