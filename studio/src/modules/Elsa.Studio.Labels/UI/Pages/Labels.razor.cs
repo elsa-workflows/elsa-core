@@ -21,6 +21,8 @@ public partial class Labels
 {
     private MudTable<LabelModel> _table = null!;
     private HashSet<LabelModel> _selectedRows = new();
+    private int? _selectionPage;
+    private int? _selectionPageSize;
 
     /// <summary>
     /// Gets or sets the dialog service for displaying dialogs.
@@ -69,6 +71,14 @@ public partial class Labels
     /// <returns>The table data.</returns>
     private async Task<TableData<LabelModel>> ServerReload(TableState state, CancellationToken cancellationToken)
     {
+        if (_selectionPage is not null && (_selectionPage != state.Page || _selectionPageSize != state.PageSize))
+        {
+            _selectedRows.Clear();
+        }
+
+        _selectionPage = state.Page;
+        _selectionPageSize = state.PageSize;
+
         var apiClient = await GetQueryApiAsync();
         var labels = await apiClient.ListAsync(state.Page, state.PageSize, cancellationToken);
 
