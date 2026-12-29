@@ -1,5 +1,7 @@
 using Bunit;
 using Elsa.Studio.Components;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.JSInterop;
 using Xunit;
 
@@ -54,5 +56,39 @@ public sealed class StudioCodeEditorTests : BunitContext, IAsyncLifetime
         Assert.Contains("Monaco editor script did not load", exception.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(JSInterop.Invocations, invocation =>
             invocation.Identifier.Contains("create", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void FirstRender_IsReadyBeforeOnDidInit()
+    {
+        var module = JSInterop.SetupModule(StudioCodeEditor.MonacoReadyModulePath);
+        module.SetupVoid("waitForMonaco", StudioCodeEditor.MonacoReadyTimeoutMs).SetVoidResult();
+
+        var cut = Render<ReadyDuringInitHost>();
+
+        Assert.True(cut.Instance.ReadyDuringInit);
+        Assert.True(cut.FindComponent<StudioCodeEditor>().Instance.IsReady);
+    }
+
+    private sealed class ReadyDuringInitHost : ComponentBase
+    {
+        private StudioCodeEditor? _editor;
+
+        public bool ReadyDuringInit { get; private set; }
+
+        protected override void BuildRenderTree(RenderTreeBuilder builder)
+        {
+            builder.OpenComponent<StudioCodeEditor>(0);
+            builder.AddAttribute(1, nameof(StudioCodeEditor.Id), "monaco-editor-test");
+            builder.AddAttribute(2, nameof(StudioCodeEditor.OnDidInit), EventCallback.Factory.Create(this, OnInit));
+            builder.AddComponentReferenceCapture(3, value => _editor = (StudioCodeEditor)value);
+            builder.CloseComponent();
+        }
+
+        private Task OnInit()
+        {
+            ReadyDuringInit = _editor is { IsReady: true };
+            return Task.CompletedTask;
+        }
     }
 }
