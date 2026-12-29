@@ -92,11 +92,10 @@ services.AddElsa(elsa =>
                 UseTls = configuration.GetValue<bool>("Mqtt:UseTls"),
             });
 
-            // Optional. Maps topic filters to tenant IDs when more than one tenant
-            // subscribes to overlapping topics on a shared MQTT connection.
-            // Distinct topics per tenant do not need a mapping.
-            // When several tenants match a topic and no mapping names a single owner,
-            // the message is not delivered. MQTT does not deliver the same message to several tenants.
+            // When tenancy is enabled, map topic filters to the tenant that owns them.
+            // Distinct topics still need a mapping; otherwise the message is not delivered.
+            // Hosts without tenancy keep the sole-listener behavior. To restore that for a
+            // multi-tenant host, set AllowUnmappedSoleListener to true.
             // options.TopicTenantMappings["tenant-a/#"] = "tenant-a";
         };
     });
