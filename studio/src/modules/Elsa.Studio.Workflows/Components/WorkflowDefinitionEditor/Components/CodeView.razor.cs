@@ -66,11 +66,11 @@ public partial class CodeView : IDisposable
     /// <param name="json">The JSON string representing the new content to display in the code editor.</param>
     public async Task UpdateCodeViewFromEditorAsync(string json)
     {
+        _isInternalContentChange = true;
         var editor = _monacoEditor;
         if (_isDisposed || editor is null)
             return;
 
-        _isInternalContentChange = true;
         try
         {
             var model = await editor.GetModel();
@@ -83,9 +83,6 @@ public partial class CodeView : IDisposable
         catch (JSException exception) when (exception.IsMissingMonacoEditor())
         {
             // Navigating away can dispose Monaco while a properties-panel update is still writing into it.
-        }
-        finally
-        {
             _isInternalContentChange = false;
         }
     }
@@ -202,11 +199,11 @@ public partial class CodeView : IDisposable
 
     private async Task ReloadMonacoClick()
     {
+        _isInternalContentChange = true;
         var editor = _monacoEditor;
         if (_isDisposed || editor is null)
             return;
 
-        _isInternalContentChange = true;
         try
         {
             var model = await editor.GetModel();
@@ -216,9 +213,6 @@ public partial class CodeView : IDisposable
         catch (JSException exception) when (exception.IsMissingMonacoEditor())
         {
             // The editor can be disposed while a reload from the apply-error toolbar is in flight.
-        }
-        finally
-        {
             _isInternalContentChange = false;
         }
     }

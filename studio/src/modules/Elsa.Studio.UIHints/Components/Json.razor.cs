@@ -5,6 +5,7 @@ using Elsa.Studio.Extensions;
 using Elsa.Studio.Models;
 using Elsa.Studio.UIHints.Extensions;
 using Microsoft.AspNetCore.Components;
+using Microsoft.JSInterop;
 using ThrottleDebounce;
 
 namespace Elsa.Studio.UIHints.Components;
@@ -19,6 +20,7 @@ public partial class Json : IDisposable
     private string? _lastMonacoEditorContent;
     private readonly RateLimitedFunc<Task> _throttledValueChanged;
     private CodeEditorOptions _codeEditorOptions = new();
+    private bool _isDisposed;
 
     /// <inheritdoc />
     public Json()
@@ -75,7 +77,19 @@ public partial class Json : IDisposable
 
     private async Task InvokeValueChangedCallback()
     {
-        var value = await _monacoEditor!.GetValue();
+        var editor = _monacoEditor;
+        if (_isDisposed || editor == null)
+            return;
+
+        string value;
+        try
+        {
+            value = await editor.GetValue();
+        }
+        catch (JSException exception) when (exception.IsMissingMonacoEditor())
+        {
+            return;
+        }
 
         // This event gets fired even when the content hasn't changed, but for example when the containing pane is resized.
         // This happens from within the monaco editor itself (or the Blazor wrapper, not sure).
@@ -88,5 +102,9 @@ public partial class Json : IDisposable
         await InvokeAsync(async () => await EditorContext.UpdateExpressionAsync(expression));
     }
 
-    void IDisposable.Dispose() => _throttledValueChanged.Dispose();
+    void IDisposable.Dispose()
+    {
+        _isDisposed = true;
+        _throttledValueChanged.Dispose();
+    }
 }
