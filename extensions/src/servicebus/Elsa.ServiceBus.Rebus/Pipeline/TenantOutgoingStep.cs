@@ -15,7 +15,9 @@ internal class TenantOutgoingStep(ITenantAccessor tenantAccessor) : IOutgoingSte
     {
         var tenantId = tenantAccessor.TenantId;
 
-        if (!string.IsNullOrEmpty(tenantId))
+        // The agnostic tenant is a host-wide write context (shared definitions, cache keys), not a
+        // registered tenant. ITenantFinder cannot resolve it, so it is omitted the same way as default.
+        if (!string.IsNullOrEmpty(tenantId) && tenantId != Tenant.AgnosticTenantId)
         {
             var message = context.Load<Message>();
             message.Headers[HeaderNames.TenantId] = tenantId;

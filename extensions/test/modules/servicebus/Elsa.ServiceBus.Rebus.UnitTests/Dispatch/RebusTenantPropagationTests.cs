@@ -179,6 +179,62 @@ public class RebusTenantPropagationTests
         Assert.Equal(typeof(TenantOutgoingStep).Assembly, typeof(TenantIncomingStep).Assembly);
     }
 
+    [Fact]
+    public async Task AgnosticTenant_DoesNotSetTenantHeader()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seenHeaders = new TaskCompletionSource<IDictionary<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var instance = await StartWorkBusAsync(accessor, services =>
+        {
+            services.AddTransient<IHandleMessages<DispatchStimulusMessage>, HeaderProbeHandler>();
+            services.AddSingleton(seenHeaders);
+            services.AddSingleton(Substitute.For<IStimulusSender>());
+            services.AddSingleton<IPayloadSerializer>(_ => new JsonPayloadSerializer(
+                new ServiceCollection().AddLogging().AddSingleton(SerializationTypeRegistry.CreateDefault()).BuildServiceProvider()));
+        });
+
+        var payload = instance.Provider.GetRequiredService<IPayloadSerializer>();
+        var bus = instance.Provider.GetRequiredService<global::Rebus.Bus.IBus>();
+        using (accessor.PushContext(new Tenant { Id = Tenant.AgnosticTenantId, Name = Tenant.AgnosticTenantId }))
+            await bus.SendLocal(new DispatchStimulusMessage(payload.Serialize(new DispatchStimulusRequest { ActivityTypeName = "Elsa.Event", Stimulus = "x" })));
+
+        var headers = await seenHeaders.Task.WaitAsync(Timeout);
+        Assert.False(headers.ContainsKey(HeaderNames.TenantId));
+    }
+
+    [Fact]
+    public async Task AgnosticTenantHeader_ContinuesWithoutRestore()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var seen = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sender = Substitute.For<IStimulusSender>();
+        sender.SendAsync(Arg.Any<string>(), Arg.Any<object>(), Arg.Any<StimulusMetadata?>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                seen.TrySetResult(accessor.TenantId);
+                return Task.FromResult(new SendStimulusResult([]));
+            });
+
+        await using var instance = await StartWorkBusAsync(accessor, services =>
+        {
+            services.AddSingleton(sender);
+            new RebusStimulusDispatcherFeature().ConfigureServices(services);
+        });
+
+        var bus = instance.Provider.GetRequiredService<global::Rebus.Bus.IBus>();
+        var payload = instance.Provider.GetRequiredService<IPayloadSerializer>();
+        var request = payload.Serialize(new DispatchStimulusRequest { ActivityTypeName = "Elsa.Event", Stimulus = "x" });
+        await bus.SendLocal(new DispatchStimulusMessage(request), new Dictionary<string, string>
+        {
+            [HeaderNames.TenantId] = Tenant.AgnosticTenantId
+        });
+
+        var ambient = await seen.Task.WaitAsync(Timeout);
+        Assert.Equal(Tenant.DefaultTenantId, ambient);
+        Assert.Null(accessor.Tenant);
+    }
+
     private static async Task<BroadcastInstance> StartWorkBusAsync(
         DefaultTenantAccessor accessor,
         Action<IServiceCollection> configure,
