@@ -21,8 +21,7 @@ public partial class Labels
 {
     private MudTable<LabelModel> _table = null!;
     private HashSet<LabelModel> _selectedRows = new();
-    private int? _selectionPage;
-    private int? _selectionPageSize;
+    private int _loadedItemCount;
 
     /// <summary>
     /// Gets or sets the dialog service for displaying dialogs.
@@ -71,16 +70,11 @@ public partial class Labels
     /// <returns>The table data.</returns>
     private async Task<TableData<LabelModel>> ServerReload(TableState state, CancellationToken cancellationToken)
     {
-        if (_selectionPage is not null && (_selectionPage != state.Page || _selectionPageSize != state.PageSize))
-        {
-            _selectedRows.Clear();
-        }
-
-        _selectionPage = state.Page;
-        _selectionPageSize = state.PageSize;
-
+        var pageSize = state.PageSize > 0 ? state.PageSize : 10;
         var apiClient = await GetQueryApiAsync();
-        var labels = await apiClient.ListAsync(state.Page, state.PageSize, cancellationToken);
+        var labels = await apiClient.ListAsync(state.Page, pageSize, cancellationToken);
+        _loadedItemCount = labels.Items.Count;
+        RematchSelectionToLoadedRows(labels.Items);
 
         return new TableData<LabelModel>
         {
@@ -170,7 +164,9 @@ public partial class Labels
         var result = await DialogService.ShowMessageBoxAsync("Delete label?", "Are you sure you want to delete this label?", yesText: "Delete", cancelText: "Cancel");
 
         if (result != true)
+        {
             return;
+        }
 
         var id = model.Id;
         var apiClient = await GetApiAsync();
@@ -215,20 +211,32 @@ public partial class Labels
         }
         finally
         {
-            var remainingIds = _selectedRows.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
-            await _table.ReloadServerData();
-            RematchSelectionToLoadedRows(remainingIds);
+            await ReloadAfterDeleteAsync();
+        }
+    }
+
+    /// <summary>
+    /// Reloads the table after a delete and steps back when the current page is empty.
+    /// </summary>
+    private async Task ReloadAfterDeleteAsync()
+    {
+        await _table.ReloadServerData();
+        if (_loadedItemCount == 0 && _table.CurrentPage > 0)
+        {
+            _table.NavigateTo(_table.CurrentPage - 1);
         }
     }
 
     /// <summary>
     /// <see cref="LabelModel"/> uses reference equality, so a reload replaces the selected instances.
-    /// Keep the remaining selection by id against the rows the table just loaded.
+    /// Keep the remaining selection by id against the rows just loaded. Labels that are not on this
+    /// page drop out, so off-page rows cannot be deleted.
     /// </summary>
-    private void RematchSelectionToLoadedRows(HashSet<string> remainingIds)
+    private void RematchSelectionToLoadedRows(ICollection<LabelModel> loaded)
     {
+        var remainingIds = _selectedRows.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
         _selectedRows.Clear();
-        foreach (var row in _table.FilteredItems)
+        foreach (var row in loaded)
         {
             if (remainingIds.Contains(row.Id))
             {
