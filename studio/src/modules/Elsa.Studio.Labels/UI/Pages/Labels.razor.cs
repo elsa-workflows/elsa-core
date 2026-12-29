@@ -166,9 +166,59 @@ public partial class Labels
     /// <summary>
     /// Handles the bulk delete button click.
     /// </summary>
-    private Task OnBulkDeleteClicked()
+    private async Task OnBulkDeleteClicked()
     {
-        Snackbar.Add("Not implemented", Severity.Error);
-        return Task.CompletedTask;
+        if (_selectedRows.Count == 0)
+        {
+            return;
+        }
+
+        var result = await DialogService.ShowMessageBoxAsync(
+            Localizer["Delete selected labels?"],
+            Localizer["Are you sure you want to delete the selected labels?"],
+            yesText: Localizer["Delete"],
+            cancelText: Localizer["Cancel"]);
+
+        if (result != true)
+        {
+            return;
+        }
+
+        var apiClient = await GetApiAsync();
+
+        try
+        {
+            foreach (var label in _selectedRows.ToList())
+            {
+                await apiClient.DeleteAsync(label.Id);
+                _selectedRows.Remove(label);
+            }
+        }
+        catch (Exception e)
+        {
+            Snackbar.Add(e.ToUserMessage(Localizer), Severity.Error);
+        }
+        finally
+        {
+            var remainingIds = _selectedRows.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+            await _table.ReloadServerData();
+            RematchSelectionToLoadedRows(remainingIds);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="LabelModel"/> uses reference equality, so a reload replaces the selected instances.
+    /// Keep the remaining selection by id against the rows the table just loaded.
+    /// </summary>
+    private void RematchSelectionToLoadedRows(HashSet<string> remainingIds)
+    {
+        _selectedRows.Clear();
+        foreach (var row in _table.FilteredItems)
+        {
+            if (remainingIds.Contains(row.Id))
+            {
+                _selectedRows.Add(row);
+            }
+        }
     }
 }
