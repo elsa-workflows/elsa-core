@@ -22,7 +22,8 @@ public partial class ContentVisualizer : ComponentBase
     private IContentVisualizer _selectedVisualizer = new DefaultContentVisualizer();
     private List<IContentVisualizer> _availableVisualizers = new();
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";
-    private StandaloneCodeEditor? _monacoEditor;
+    private StudioCodeEditor? _monacoEditor;
+    private bool _editorReady;
 
     /// <summary>
     /// Indicates whether the editor is in read-only mode.
@@ -33,7 +34,10 @@ public partial class ContentVisualizer : ComponentBase
         set
         {
             field = value;
-            _monacoEditor?.UpdateOptions(
+            if (_monacoEditor is not { IsReady: true })
+                return;
+
+            _monacoEditor.UpdateOptions(
                 new()
                 {
                     ReadOnly = value
@@ -108,16 +112,26 @@ public partial class ContentVisualizer : ComponentBase
         };
     }
 
+    private Task OnEditorReady(bool ready)
+    {
+        _editorReady = ready;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
     private async Task OnFormatterChanged()
     {
         var visualizer = _availableVisualizers.FirstOrDefault(f => f.Name == SelectedItem);
-        if (visualizer != null)
-        {
-            FormatUsing(visualizer);
+        if (visualizer == null)
+            return;
 
-            var model = await _monacoEditor!.GetModel();
-            await Global.SetModelLanguage(JSRuntime, model, _selectedVisualizer.Syntax);
-        }
+        FormatUsing(visualizer);
+
+        if (_monacoEditor is not { IsReady: true })
+            return;
+
+        var model = await _monacoEditor.GetModel();
+        await Global.SetModelLanguage(JSRuntime, model, _selectedVisualizer.Syntax);
     }
 
     private void FormatUsing(IContentVisualizer visualizer)

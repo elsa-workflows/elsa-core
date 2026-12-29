@@ -26,7 +26,8 @@ public sealed class StudioCodeEditorTests : BunitContext, IAsyncLifetime
         var module = JSInterop.SetupModule(StudioCodeEditor.MonacoReadyModulePath);
         module.SetupVoid("waitForMonaco", StudioCodeEditor.MonacoReadyTimeoutMs).SetVoidResult();
 
-        Render<StudioCodeEditor>(parameters => parameters.Add(x => x.Id, "monaco-editor-test"));
+        var cut = Render<StudioCodeEditor>(parameters => parameters.Add(x => x.Id, "monaco-editor-test"));
+        cut.WaitForAssertion(() => Assert.True(cut.Instance.IsReady));
 
         Assert.Contains(module.Invocations, invocation => invocation.Identifier == "waitForMonaco");
 
@@ -40,18 +41,36 @@ public sealed class StudioCodeEditorTests : BunitContext, IAsyncLifetime
     }
 
     [Fact]
-    public void FirstRender_SurfacesAnErrorWhenMonacoNeverLoads()
+    public void FirstRender_DoesNotCreateTheEditorWhenMonacoNeverLoads()
     {
         var module = JSInterop.SetupModule(StudioCodeEditor.MonacoReadyModulePath);
         module.SetupVoid("waitForMonaco", StudioCodeEditor.MonacoReadyTimeoutMs)
             .SetException(new JSException(
                 "Monaco editor script did not load. Ensure editor.main.js is included in the host page."));
 
-        var exception = Assert.Throws<JSException>(() =>
-            Render<StudioCodeEditor>(parameters => parameters.Add(x => x.Id, "monaco-editor-test")));
+        var cut = Render<StudioCodeEditor>(parameters => parameters.Add(x => x.Id, "monaco-editor-test"));
 
-        Assert.Contains("Monaco editor script did not load", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(module.Invocations, invocation => invocation.Identifier == "waitForMonaco");
+        Assert.False(cut.Instance.IsReady);
         Assert.DoesNotContain(JSInterop.Invocations, invocation =>
+            invocation.Identifier.Contains("create", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void FirstRender_LeavesTheEditorNotReadyWhileWaitForMonacoIsPending()
+    {
+        var module = JSInterop.SetupModule(StudioCodeEditor.MonacoReadyModulePath);
+        var wait = module.SetupVoid("waitForMonaco", StudioCodeEditor.MonacoReadyTimeoutMs);
+
+        var cut = Render<StudioCodeEditor>(parameters => parameters.Add(x => x.Id, "monaco-editor-test"));
+
+        Assert.False(cut.Instance.IsReady);
+        Assert.DoesNotContain(JSInterop.Invocations, invocation =>
+            invocation.Identifier.Contains("create", StringComparison.OrdinalIgnoreCase));
+
+        wait.SetVoidResult();
+        cut.WaitForAssertion(() => Assert.True(cut.Instance.IsReady));
+        Assert.Contains(JSInterop.Invocations, invocation =>
             invocation.Identifier.Contains("create", StringComparison.OrdinalIgnoreCase));
     }
 }

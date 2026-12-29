@@ -23,7 +23,7 @@ public partial class ExpressionInput : IDisposable
     private readonly string[] _uiSyntaxes = ["Literal", "Object"];
     private string _selectedExpressionType = DefaultSyntax;
     private string _selectedExpressionTypeDisplayName = DefaultSyntax;
-    private StandaloneCodeEditor? _monacoEditor;
+    private StudioCodeEditor? _monacoEditor;
     private bool _isInternalContentChange;
     private bool _isDisposed;
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";

@@ -1,11 +1,12 @@
+using System.Text.Json;
 using BlazorMonaco.Editor;
 using Elsa.Api.Client.Resources.WorkflowDefinitions.Models;
+using Elsa.Studio.Components;
 using Elsa.Studio.Contracts;
 using Elsa.Studio.Extensions;
 using Elsa.Studio.Localization;
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
-using System.Text.Json;
 using ThrottleDebounce;
 
 namespace Elsa.Studio.Workflows.Components.WorkflowDefinitionEditor.Components;
@@ -16,9 +17,11 @@ namespace Elsa.Studio.Workflows.Components.WorkflowDefinitionEditor.Components;
 public partial class CodeView : IDisposable
 {
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";
-    private StandaloneCodeEditor? _monacoEditor;
+    private StudioCodeEditor? _monacoEditor;
+    private bool _editorReady;
     private bool _isInternalContentChange;
     private string? _lastMonacoEditorContent;
+    private string? _pendingJson;
     private string _applyErrorMessage = string.Empty;
     private RateLimitedFunc<Task>? _throttledValueChanged;
 
@@ -62,18 +65,55 @@ public partial class CodeView : IDisposable
     /// Updates the code view in the editor with the specified JSON content asynchronously.
     /// </summary>
     /// <param name="json">The JSON string representing the new content to display in the code editor.</param>
-    public async Task UpdateCodeViewFromEditorAsync(string json)
+    public Task UpdateCodeViewFromEditorAsync(string json)
     {
+        if (!_editorReady)
+        {
+            _pendingJson = json;
+            return Task.CompletedTask;
+        }
+
+        return WriteJsonAsync(json);
+    }
+
+    private async Task OnEditorReady(bool ready)
+    {
+        _editorReady = ready;
+        StateHasChanged();
+
+        if (!ready)
+            return;
+
+        if (_pendingJson is { } json)
+        {
+            _pendingJson = null;
+            await WriteJsonAsync(json);
+        }
+    }
+
+    private async Task WriteJsonAsync(string json)
+    {
+        var editor = _monacoEditor;
+        if (editor is not { IsReady: true })
+        {
+            _pendingJson = json;
+            return;
+        }
+
         _isInternalContentChange = true;
-        if (_monacoEditor is null)
-            return;
+        try
+        {
+            var model = await editor.GetModel();
+            if (json == _lastMonacoEditorContent)
+                return;
 
-        var model = await _monacoEditor.GetModel();
-        if (json == _lastMonacoEditorContent)
-            return;
-
-        _lastMonacoEditorContent = json;
-        await model.SetValue(json);
+            _lastMonacoEditorContent = json;
+            await model.SetValue(json);
+        }
+        finally
+        {
+            _isInternalContentChange = false;
+        }
     }
 
     private StandaloneEditorConstructionOptions ConfigureMonacoEditor(StandaloneCodeEditor editor)
@@ -82,7 +122,7 @@ public partial class CodeView : IDisposable
         return new()
         {
             Language = "json",
-            Value = WorkflowDefinitionSerialized,
+            Value = _pendingJson ?? WorkflowDefinitionSerialized,
             FontFamily = "Roboto Mono, monospace",
             RenderLineHighlight = "none",
             FixedOverflowWidgets = true,
@@ -107,7 +147,7 @@ public partial class CodeView : IDisposable
 
     private async Task OnMonacoContentChangedAsync(ModelContentChangedEvent e)
     {
-        if (_isInternalContentChange || !AutoApply || IsReadOnly)
+        if (_isInternalContentChange || !AutoApply || IsReadOnly || !_editorReady)
             return;
 
         if (_throttledValueChanged is not null)
@@ -116,6 +156,9 @@ public partial class CodeView : IDisposable
 
     private async Task OnApplyClicked()
     {
+        if (!_editorReady)
+            return;
+
         var success = await UpdateEditorFromCodeViewAsync();
         if (success)
             UserMessageService.ShowSnackbarTextMessage(Localizer["Changes applied"], Severity.Success);
@@ -123,7 +166,10 @@ public partial class CodeView : IDisposable
 
     private async Task<bool> UpdateEditorFromCodeViewAsync()
     {
-        var value = await _monacoEditor!.GetValue();
+        if (_monacoEditor is not { IsReady: true })
+            return false;
+
+        var value = await _monacoEditor.GetValue();
         if (string.Equals(value, _lastMonacoEditorContent))
         {
             UserMessageService.ShowSnackbarTextMessage(Localizer["No changes to apply"], Severity.Info);
@@ -175,9 +221,10 @@ public partial class CodeView : IDisposable
 
     private async Task ReloadMonacoClick()
     {
-        _isInternalContentChange = true;
-        var model = await _monacoEditor!.GetModel();
-        await model.SetValue(WorkflowDefinitionSerialized);
+        if (!_editorReady)
+            return;
+
+        await WriteJsonAsync(WorkflowDefinitionSerialized);
         _lastMonacoEditorContent = WorkflowDefinitionSerialized;
     }
 
@@ -187,7 +234,7 @@ public partial class CodeView : IDisposable
         if (AutoApplyChanged.HasDelegate)
             await AutoApplyChanged.InvokeAsync(AutoApply);
 
-        if (AutoApply)
+        if (AutoApply && _editorReady)
             await UpdateEditorFromCodeViewAsync();
     }
 

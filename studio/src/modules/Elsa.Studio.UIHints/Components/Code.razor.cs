@@ -20,7 +20,7 @@ namespace Elsa.Studio.UIHints.Components;
 public partial class Code : IDisposable
 {
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";
-    private StandaloneCodeEditor? _monacoEditor;
+    private StudioCodeEditor? _monacoEditor;
     private string _monacoLanguage = "";
     private string? _lastMonacoEditorContent;
     private readonly RateLimitedFunc<Task> _throttledValueChanged;
@@ -149,7 +149,10 @@ public partial class Code : IDisposable
             var expression = Expression.CreateLiteral(newValue);
             await EditorContext.UpdateExpressionAsync(expression);
 
-            var model = await _monacoEditor!.GetModel();
+            if (_monacoEditor is not { IsReady: true })
+                return;
+
+            var model = await _monacoEditor.GetModel();
             await model.SetValue(newValue);
         }
     }

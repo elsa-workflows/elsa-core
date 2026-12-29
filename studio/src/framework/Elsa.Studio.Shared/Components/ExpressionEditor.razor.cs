@@ -20,7 +20,7 @@ public partial class ExpressionEditor : IDisposable
     private readonly string[] _expressionTypeBlacklist = ["Literal", "Object", "Variable", "Input"];
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";
     private string? _selectedExpressionType;
-    private StandaloneCodeEditor? _monacoEditor;
+    private StudioCodeEditor? _monacoEditor;
     private bool _isInternalContentChange;
     private bool _isInitialized;
     private string? _lastMonacoEditorContent;
@@ -124,7 +124,7 @@ public partial class ExpressionEditor : IDisposable
 
     private async Task UpdateMonacoLanguageAsync()
     {
-        if (_monacoEditor == null)
+        if (_monacoEditor is not { IsReady: true })
             return;
 
         if (SelectedExpressionDescriptor?.Type == null)
@@ -133,7 +133,7 @@ public partial class ExpressionEditor : IDisposable
         if (string.IsNullOrWhiteSpace(MonacoLanguage))
             return;
 
-        var model = await _monacoEditor!.GetModel();
+        var model = await _monacoEditor.GetModel();
         await Global.SetModelLanguage(JSRuntime, model, MonacoLanguage);
         await RunMonacoHandlersAsync(_monacoEditor);
     }
@@ -284,7 +284,8 @@ public partial class ExpressionEditor : IDisposable
             if (ExpressionChanged != null)
                 await ExpressionChanged.Invoke(Expression);
 
-            await UpdateMonacoEditorAsync(Expression);
+            if (_monacoEditor is { IsReady: true })
+                await UpdateMonacoEditorAsync(Expression);
         }
     }
 

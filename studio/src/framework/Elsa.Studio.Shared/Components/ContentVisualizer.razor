@@ -42,7 +42,8 @@
                                          Icon="@Icons.Material.Outlined.LockOpen"
                                          Color="@Color.Success"
                                          ToggledIcon="@Icons.Material.Outlined.Lock"
-                                         ToggledColor="@Color.Default" />
+                                         ToggledColor="@Color.Default"
+                                         Disabled="@(!_editorReady)" />
                 </ChildContent>
             </MudTooltip>
             <MudSelect T="string"
@@ -52,7 +53,8 @@
                        FitContent="true"
                        Class="ml-2 mr-2"
                        Margin="Margin.Dense"
-                       Variant="Variant.Outlined">
+                       Variant="Variant.Outlined"
+                       Disabled="@(!_editorReady)">
                 @foreach (var formatter in _availableVisualizers)
                 {
                     <MudSelectItem Value="@formatter.Name">@formatter.Name</MudSelectItem>
@@ -79,6 +81,7 @@
                         <StudioCodeEditor @ref="_monacoEditor"
                                               Id="@_monacoEditorId"
                                               ConstructionOptions="ConfigureMonacoEditor"
+                                              IsReadyChanged="OnEditorReady"
                                               CssClass="studio-expression-input-monaco-editor studio-monaco-editor-large" />
                     </MudTabPanel>
                     <MudTabPanel Text="@Localizer["Tabular"]" Visible="@(_table is not null)">
