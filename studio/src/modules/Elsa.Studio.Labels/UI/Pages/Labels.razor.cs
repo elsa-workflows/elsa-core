@@ -166,9 +166,41 @@ public partial class Labels
     /// <summary>
     /// Handles the bulk delete button click.
     /// </summary>
-    private Task OnBulkDeleteClicked()
+    private async Task OnBulkDeleteClicked()
     {
-        Snackbar.Add("Not implemented", Severity.Error);
-        return Task.CompletedTask;
+        if (_selectedRows.Count == 0)
+        {
+            return;
+        }
+
+        var result = await DialogService.ShowMessageBoxAsync(
+            Localizer["Delete selected labels?"],
+            Localizer["Are you sure you want to delete the selected labels?"],
+            yesText: Localizer["Delete"],
+            cancelText: Localizer["Cancel"]);
+
+        if (result != true)
+        {
+            return;
+        }
+
+        var ids = _selectedRows.Select(x => x.Id).ToList();
+        var apiClient = await GetApiAsync();
+
+        try
+        {
+            foreach (var id in ids)
+            {
+                await apiClient.DeleteAsync(id);
+            }
+
+            _selectedRows.Clear();
+            Reload();
+        }
+        catch (Exception e)
+        {
+            Snackbar.Add(e.ToUserMessage(Localizer), Severity.Error);
+            Reload();
+        }
     }
 }
