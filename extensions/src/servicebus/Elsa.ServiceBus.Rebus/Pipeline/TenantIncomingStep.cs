@@ -16,7 +16,7 @@ internal class TenantIncomingStep(IServiceProvider services) : IIncomingStep
     {
         var headers = context.Load<TransportMessage>().Headers;
 
-        if (!headers.TryGetValue(HeaderNames.TenantId, out var tenantId) || string.IsNullOrEmpty(tenantId))
+        if (!headers.TryGetValue(HeaderNames.TenantId, out var tenantId) || string.IsNullOrEmpty(tenantId) || tenantId == Tenant.AgnosticTenantId)
         {
             await next();
             return;
