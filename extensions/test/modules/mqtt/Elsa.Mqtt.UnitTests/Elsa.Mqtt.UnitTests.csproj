@@ -6,6 +6,8 @@
 
 	<ItemGroup>
 		<ProjectReference Include="../../../../src/mqtt/Elsa.Mqtt/Elsa.Mqtt.csproj" />
+		<PackageReference Include="MQTTnet.Server" />
+		<PackageReference Include="Microsoft.Extensions.Configuration.Binder" />
 	</ItemGroup>
 
 </Project>
