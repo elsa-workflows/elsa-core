@@ -1,3 +1,4 @@
+using BlazorMonaco.Editor;
 using Bunit;
 using Elsa.Api.Client.Resources.Scripting.Models;
 using Elsa.Studio.Components;
@@ -22,6 +23,8 @@ public sealed class ExpressionEditorReadinessTests : BunitContext, IAsyncLifetim
     public ExpressionEditorReadinessTests()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
+        JSInterop.Setup<TextModel>("blazorMonaco.editor.getInstanceModel", _ => true)
+            .SetResult(new TextModel { Uri = "inmemory://model/1" });
         Services.AddMudServices();
         Services.AddLogging();
         Services.AddSingleton<ILocalizer, TestLocalizer>();
@@ -54,16 +57,40 @@ public sealed class ExpressionEditorReadinessTests : BunitContext, IAsyncLifetim
             .Add(x => x.Captured, host => _host = host));
 
         Assert.NotNull(pendingUpdate);
-        try
-        {
-            await pendingUpdate;
-        }
-        catch (NullReferenceException)
-        {
-            // Loose JSInterop does not return a Monaco text model; the syntax choice is already applied.
-        }
+        await pendingUpdate;
 
         Assert.Equal("Liquid", _host?.LastChanged?.Type);
+        Assert.Equal("Liquid", cut.FindComponent<MudMenu>().Instance.Label);
+        Assert.True(cut.FindComponent<StudioCodeEditor>().Instance.IsReady);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_WhileListDescriptorsIsPending_AppliesIncomingType()
+    {
+        var expressions = new DeferredExpressionService();
+        Services.AddSingleton<IExpressionService>(expressions);
+
+        var module = JSInterop.SetupModule(StudioCodeEditor.MonacoReadyModulePath);
+        Task? pendingUpdate = null;
+
+        module.AddInvocationHandler(new WaitForMonacoThenInspectHandler(() =>
+        {
+            var editor = _host?.Editor;
+            Assert.NotNull(editor);
+
+            pendingUpdate = editor.UpdateAsync(new Expression("Liquid", "{{ x }}"));
+            expressions.Complete();
+            return Task.CompletedTask;
+        }));
+
+        Render<MudPopoverProvider>();
+        var cut = Render<ExpressionEditorHost>(parameters => parameters
+            .Add(x => x.Expression, new Expression("JavaScript", "old"))
+            .Add(x => x.Captured, host => _host = host));
+
+        Assert.NotNull(pendingUpdate);
+        await pendingUpdate;
+
         Assert.Equal("Liquid", cut.FindComponent<MudMenu>().Instance.Label);
         Assert.True(cut.FindComponent<StudioCodeEditor>().Instance.IsReady);
     }
@@ -125,6 +152,27 @@ public sealed class ExpressionEditorReadinessTests : BunitContext, IAsyncLifetim
 
         public Task<IEnumerable<ExpressionDescriptor>> ListDescriptorsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IEnumerable<ExpressionDescriptor>>(Descriptors);
+
+        public Task<ExpressionDescriptor?> GetByTypeAsync(string type, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Descriptors.FirstOrDefault(x => x.Type == type));
+    }
+
+    private sealed class DeferredExpressionService : IExpressionService
+    {
+        private readonly TaskCompletionSource _ready = new();
+        private static readonly ExpressionDescriptor[] Descriptors =
+        [
+            new("JavaScript", "JavaScript") { Properties = { ["MonacoLanguage"] = "javascript" } },
+            new("Liquid", "Liquid") { Properties = { ["MonacoLanguage"] = "liquid" } }
+        ];
+
+        public void Complete() => _ready.TrySetResult();
+
+        public async Task<IEnumerable<ExpressionDescriptor>> ListDescriptorsAsync(CancellationToken cancellationToken = default)
+        {
+            await _ready.Task;
+            return Descriptors;
+        }
 
         public Task<ExpressionDescriptor?> GetByTypeAsync(string type, CancellationToken cancellationToken = default) =>
             Task.FromResult(Descriptors.FirstOrDefault(x => x.Type == type));
