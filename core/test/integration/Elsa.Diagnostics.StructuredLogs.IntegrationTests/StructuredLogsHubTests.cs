@@ -91,16 +91,27 @@ public class StructuredLogsHubTests
     [InlineData(true)]
     public void Hub_CanBeActivatedWithOrWithoutTenantAccessor(bool registerTenantAccessor)
     {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSignalR();
-        services.AddStructuredLogsServices();
-        if (registerTenantAccessor)
-            services.AddSingleton<ITenantAccessor>(new TestTenantAccessor("tenant-a"));
-
-        using var serviceProvider = services.BuildServiceProvider();
+        using var serviceProvider = CreateHubServiceProvider(registerTenantAccessor);
 
         Assert.NotNull(ActivatorUtilities.CreateInstance<StructuredLogsHub>(serviceProvider));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Hub_CanBeActivatedTheWaySignalRDoes_WithOrWithoutTenantAccessor(bool registerTenantAccessor)
+    {
+        using var serviceProvider = CreateHubServiceProvider(registerTenantAccessor);
+
+        // SignalR's DefaultHubActivator uses CreateFactory with no extra arguments, then IHubActivator.Create().
+        var hub = (StructuredLogsHub)ActivatorUtilities.CreateFactory(typeof(StructuredLogsHub), Type.EmptyTypes)(serviceProvider, []);
+        Assert.NotNull(hub);
+
+        using var scope = serviceProvider.CreateScope();
+        var activator = scope.ServiceProvider.GetRequiredService<IHubActivator<StructuredLogsHub>>();
+        var activated = activator.Create();
+        Assert.NotNull(activated);
+        activator.Release(activated);
     }
 
     [Fact]
@@ -169,6 +180,18 @@ public class StructuredLogsHubTests
             Assert.Equal([StructuredLogsHub.SourceChangesGroup], fixture.NotifiedGroups);
             Assert.Equal(["source-1"], fixture.ReceivedSourceIds);
         });
+    }
+
+    private static ServiceProvider CreateHubServiceProvider(bool registerTenantAccessor)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSignalR();
+        services.AddStructuredLogsServices();
+        if (registerTenantAccessor)
+            services.AddSingleton<ITenantAccessor>(new TestTenantAccessor("tenant-a"));
+
+        return services.BuildServiceProvider();
     }
 
     private static StructuredLogEvent Event(string id, string? tenantId) => new() { Id = id, TenantId = tenantId, Category = "Test", SourceId = "source-1" };
