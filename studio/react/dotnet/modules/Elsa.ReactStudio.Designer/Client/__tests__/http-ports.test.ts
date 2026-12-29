@@ -23,6 +23,7 @@ describe("HTTP flow ports", () => {
     ["an emptied list", "[]", []],
     ["an expression that isn't a list", "getStatusCodes()", []],
     ["invalid items", '[200,null,"","abc",200.5,"0x1F4","2e2"]', ["200"]],
+    ["numbers outside the server's integer range", `[200,2147483648,"2147483648","${"9".repeat(309)}"]`, ["200"]],
   ])("reads %s", (_, value, codes) => {
     expect(outcomes(objectInput(value))).toEqual([...codes, ...fixedOutcomes]);
   });
