@@ -25,6 +25,7 @@ public static class ServiceCollectionExtensions
             .AddScoped<IMenuProvider, LabelsMenu>()
             .AddScoped<IWorkflowDefinitionLabelsProvider, RemoteWorkflowDefinitionLabelsProvider>()
             .AddRemoteApi<IWorkflowDefinitionLabelsApi>(backendApiConfig)
-            .AddRemoteApi<ILabelsApi>(backendApiConfig);
+            .AddRemoteApi<ILabelsApi>(backendApiConfig)
+            .AddRemoteApi<ILabelsQueryApi>(backendApiConfig);
     }
 }

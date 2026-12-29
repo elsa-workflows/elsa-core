@@ -10,9 +10,8 @@ using Xunit;
 namespace Elsa.Studio.Administration.Tests;
 
 /// <summary>
-/// <c>GET /labels</c> returns <c>totalCount</c>. Shared <see cref="ListResponse{T}"/> binds that into
-/// <see cref="ListResponse{T}.Count"/> when JSON <c>count</c> is absent, without changing how <c>count</c>
-/// payloads deserialize or how <see cref="ListResponse{T}"/> serializes.
+/// <c>GET /labels</c> returns <c>totalCount</c>. <see cref="ILabelsQueryApi"/> reads that contract.
+/// Shared <see cref="ListResponse{T}"/> and <see cref="ILabelsApi.ListAsync(CancellationToken)"/> stay unchanged.
 /// </summary>
 public sealed class LabelListContractTests
 {
@@ -23,25 +22,45 @@ public sealed class LabelListContractTests
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     [Fact]
-    public async Task ILabelsApi_ListAsync_ReadsTotalCountFromTheLabelsListPayload()
+    public async Task Refit_ILabelsQueryApi_CallsTheEndpointAndReadsTotalCount()
     {
-        var api = RestService.For<ILabelsApi>(new HttpClient(new StaticJsonHandler(LabelsListPayload))
+        var handler = new RecordingHandler(LabelsListPayload);
+        var api = RestService.For<ILabelsQueryApi>(new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://elsa.example.test")
+        });
+
+        var result = await api.ListAsync(1, 10);
+
+        Assert.NotNull(handler.Request);
+        Assert.Equal(HttpMethod.Get, handler.Request.Method);
+        Assert.Equal("/labels", handler.Request.RequestUri!.AbsolutePath);
+        Assert.Contains("page=1", handler.Request.RequestUri.Query, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("pageSize=10", handler.Request.RequestUri.Query, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(3, result.TotalCount);
+        Assert.Equal("Urgent", Assert.Single(result.Items).Name);
+    }
+
+    [Fact]
+    public async Task Refit_ILabelsApi_ListAsync_DoesNotBindTotalCount()
+    {
+        var api = RestService.For<ILabelsApi>(new HttpClient(new RecordingHandler(LabelsListPayload))
         {
             BaseAddress = new Uri("https://elsa.example.test")
         });
 
         var result = await api.ListAsync();
 
-        Assert.Equal(3, result.Count);
+        Assert.Equal(0, result.Count);
         Assert.Equal("Urgent", Assert.Single(result.Items).Name);
     }
 
     [Fact]
-    public void SharedListResponse_BindsTotalCountWhenCountIsAbsent()
+    public void SharedListResponse_DoesNotBindTotalCount()
     {
         var result = JsonSerializer.Deserialize<ListResponse<Label>>(LabelsListPayload, JsonOptions)!;
 
-        Assert.Equal(3, result.Count);
+        Assert.Equal(0, result.Count);
         Assert.Equal("Urgent", Assert.Single(result.Items).Name);
     }
 
@@ -54,30 +73,18 @@ public sealed class LabelListContractTests
         Assert.Empty(result.Items);
     }
 
-    [Fact]
-    public void SharedListResponse_PrefersCountWhenBothArePresent()
+    private sealed class RecordingHandler(string json) : HttpMessageHandler
     {
-        var result = JsonSerializer.Deserialize<ListResponse<Label>>("""{"items":[],"count":0,"totalCount":9}""", JsonOptions)!;
+        public HttpRequestMessage? Request { get; private set; }
 
-        Assert.Equal(0, result.Count);
-    }
-
-    [Fact]
-    public void SharedListResponse_SerializesCountAndOmitsTotalCount()
-    {
-        var json = JsonSerializer.Serialize(new ListResponse<Label>([], 4), JsonOptions);
-
-        Assert.Contains("\"count\":4", json);
-        Assert.DoesNotContain("totalCount", json);
-    }
-
-    private sealed class StaticJsonHandler(string json) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Request = request;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 RequestMessage = request,
                 Content = new StringContent(json, Encoding.UTF8, "application/json")
             });
+        }
     }
 }
