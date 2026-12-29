@@ -11,7 +11,7 @@ namespace Elsa.Studio.Components;
 public partial class CodeEditorDialog : IDisposable
 {
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";
-    private StandaloneCodeEditor? _monacoEditor;
+    private StudioCodeEditor? _monacoEditor;
     private bool _isInternalContentChange;
     private string? _lastMonacoEditorContent;
     private string? _validationError;

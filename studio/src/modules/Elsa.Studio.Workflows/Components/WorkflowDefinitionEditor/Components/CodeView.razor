@@ -26,12 +26,16 @@
                                Color="Color.Primary"
                                Label="@Localizer["Auto-apply"]"
                                LabelPlacement="Placement.Start"
+                               Disabled="@(!_editorReady)"
+                               Class="code-view-auto-apply"
                                ValueChanged="@OnAutoApplyChanged" />
                 </MudTooltip>
                 <MudTooltip Text="@Localizer["Apply changes to editor."]" Delay="500">
                     <MudIconButton Icon="@Icons.Material.Outlined.Check"
                                    Color="Color.Success"
                                    label="@Localizer["Apply"]"
+                                   Class="code-view-apply"
+                                   Disabled="@(!_editorReady)"
                                    OnClick="OnApplyClicked" />
                 </MudTooltip>
             </MudToolBar>
@@ -43,6 +47,8 @@
                         <MudTooltip Text="@Localizer["Reload from editor"]" Delay="500">
                             <MudIconButton Icon="@Icons.Material.Outlined.Refresh"
                                            Size="Size.Small"
+                                           Class="code-view-reload"
+                                           Disabled="@(!_editorReady)"
                                            OnClick="ReloadMonacoClick" />
                         </MudTooltip>
                     </MudStack>
@@ -55,6 +61,7 @@
                               Id="@_monacoEditorId"
                               ConstructionOptions="ConfigureMonacoEditor"
                               OnDidChangeModelContent="OnMonacoContentChangedAsync"
+                              IsReadyChanged="OnEditorReady"
                               CssClass="code-view-monaco-editor" />
     </div>
 </div>
