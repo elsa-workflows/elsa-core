@@ -38,6 +38,7 @@ public class ElsaExpressionNode : ExpressionNode
 /// <summary>
 /// Represents a template string expression.
 /// </summary>
+[Obsolete("Not used by Elsa. Removed in the next major version.")]
 public class TemplateStringNode : ExpressionNode
 {
     /// <summary>
@@ -49,6 +50,7 @@ public class TemplateStringNode : ExpressionNode
 /// <summary>
 /// Represents a part of a template string.
 /// </summary>
+[Obsolete("Not used by Elsa. Removed in the next major version.")]
 public class TemplatePartNode : AstNode
 {
     /// <summary>
@@ -87,6 +89,7 @@ public class ArrayLiteralNode : ExpressionNode
 /// <summary>
 /// Represents a binary expression (e.g., a + b).
 /// </summary>
+[Obsolete("Not used by Elsa. Removed in the next major version.")]
 public class BinaryExpressionNode : ExpressionNode
 {
     /// <summary>
@@ -108,6 +111,7 @@ public class BinaryExpressionNode : ExpressionNode
 /// <summary>
 /// Represents a unary expression (e.g., ++i, i++).
 /// </summary>
+[Obsolete("Not used by Elsa. Removed in the next major version.")]
 public class UnaryExpressionNode : ExpressionNode
 {
     /// <summary>

@@ -3,6 +3,7 @@ namespace Elsa.Dsl.ElsaScript.Ast;
 /// <summary>
 /// Represents a while statement.
 /// </summary>
+[Obsolete("Not used by Elsa. Removed in the next major version.")]
 public class WhileNode : StatementNode
 {
     /// <summary>
