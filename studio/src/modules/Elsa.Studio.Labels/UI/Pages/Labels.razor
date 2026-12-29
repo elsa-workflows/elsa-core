@@ -32,7 +32,7 @@
             @if (CanDelete)
             {
                 <MudMenu EndIcon="@Icons.Material.Filled.KeyboardArrowDown" Label="@Localizer["Bulk actions"]" Color="Color.Default" Variant="Variant.Filled">
-                    <MudMenuItem OnClick="@OnBulkDeleteClicked">@Localizer["Delete"]</MudMenuItem>
+                    <MudMenuItem Icon="@Icons.Material.Outlined.Delete" Disabled="@(!_selectedRows.Any())" OnClick="@OnBulkDeleteClicked">@Localizer["Delete"]</MudMenuItem>
                 </MudMenu>
             }
             <MudSpacer/>
@@ -48,6 +48,7 @@
             <col/>
             <col/>
             <col />
+            <col />
         </ColGroup>
         <HeaderContent>
             <MudTh>
@@ -59,11 +60,21 @@
             <MudTh>
                 <MudTableSortLabel SortLabel="Scope" T="LabelModel">@Localizer["Color"]</MudTableSortLabel>
             </MudTh>
+            <MudTh/>
         </HeaderContent>
         <RowTemplate>
             <MudTd DataLabel="Name">@context.Name</MudTd>
             <MudTd DataLabel="Description">@context.Description</MudTd>
             <MudTd DataLabel="Color">@context.Color</MudTd>
+            <MudTd DataLabel="" Style="text-align:right">
+                @if (CanDelete)
+                {
+                    <MudMenu Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small" Dense="true">
+                        <MudMenuItem Icon="@Icons.Material.Outlined.Edit" OnClick="@(() => OnEditClicked(context.Id))">@Localizer["Edit"]</MudMenuItem>
+                        <MudMenuItem Icon="@Icons.Material.Outlined.Delete" OnClick="@(() => OnDeleteClicked(context))">@Localizer["Delete"]</MudMenuItem>
+                    </MudMenu>
+                }
+            </MudTd>
         </RowTemplate>
         <NoRecordsContent>
             <MudText>@Localizer["No Labels found"]</MudText>
