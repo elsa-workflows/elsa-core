@@ -10,8 +10,9 @@ using Xunit;
 namespace Elsa.Studio.Administration.Tests;
 
 /// <summary>
-/// <c>GET /labels</c> returns <c>totalCount</c>. The shared <see cref="ListResponse{T}"/> binds <c>count</c>,
-/// which is why the Labels pager showed "0-0 of 0" while rows were listed.
+/// <c>GET /labels</c> returns <c>totalCount</c>. Shared <see cref="ListResponse{T}"/> binds that into
+/// <see cref="ListResponse{T}.Count"/> when JSON <c>count</c> is absent, without changing how <c>count</c>
+/// payloads deserialize or how <see cref="ListResponse{T}"/> serializes.
 /// </summary>
 public sealed class LabelListContractTests
 {
@@ -31,16 +32,16 @@ public sealed class LabelListContractTests
 
         var result = await api.ListAsync();
 
-        Assert.Equal(3, result.TotalCount);
+        Assert.Equal(3, result.Count);
         Assert.Equal("Urgent", Assert.Single(result.Items).Name);
     }
 
     [Fact]
-    public void SharedListResponse_DoesNotBindTotalCount()
+    public void SharedListResponse_BindsTotalCountWhenCountIsAbsent()
     {
         var result = JsonSerializer.Deserialize<ListResponse<Label>>(LabelsListPayload, JsonOptions)!;
 
-        Assert.Equal(0, result.Count);
+        Assert.Equal(3, result.Count);
         Assert.Equal("Urgent", Assert.Single(result.Items).Name);
     }
 
@@ -51,6 +52,23 @@ public sealed class LabelListContractTests
 
         Assert.Equal(7, result.Count);
         Assert.Empty(result.Items);
+    }
+
+    [Fact]
+    public void SharedListResponse_PrefersCountWhenBothArePresent()
+    {
+        var result = JsonSerializer.Deserialize<ListResponse<Label>>("""{"items":[],"count":0,"totalCount":9}""", JsonOptions)!;
+
+        Assert.Equal(0, result.Count);
+    }
+
+    [Fact]
+    public void SharedListResponse_SerializesCountAndOmitsTotalCount()
+    {
+        var json = JsonSerializer.Serialize(new ListResponse<Label>([], 4), JsonOptions);
+
+        Assert.Contains("\"count\":4", json);
+        Assert.DoesNotContain("totalCount", json);
     }
 
     private sealed class StaticJsonHandler(string json) : HttpMessageHandler

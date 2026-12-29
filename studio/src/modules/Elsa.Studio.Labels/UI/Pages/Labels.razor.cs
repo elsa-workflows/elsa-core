@@ -69,7 +69,7 @@ public partial class Labels
 
         return new TableData<LabelModel>
         {
-            TotalItems = (int)labels.TotalCount,
+            TotalItems = (int)labels.Count,
             Items = labels.Items
         };
     }
