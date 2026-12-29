@@ -56,7 +56,7 @@ public class JavaScriptAndNetTypeTest
         var script = "return Array(1,2,3)";
         var result = await EvaluateAsync<int[]>(script);
 
-        Assert.NotNull(result);
+        Assert.Equal([1, 2, 3], result);
     }
 
     private async Task<T?> EvaluateAsync<T>(string script)

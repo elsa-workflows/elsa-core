@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
+  Circle,
   Copy,
   Download,
   FileUp,
@@ -81,6 +82,7 @@ export function EditorHeader(p: EditorHeaderProps) {
   const { definition, readOnly, isDirty } = useWorkflowEditor();
   const showDataFlow = useDesignerState((s) => s.showDataFlow);
   const setShowDataFlow = useDesignerState((s) => s.setShowDataFlow);
+  const saveStatus = p.saving ? _t("Saving…") : isDirty ? _t("Unsaved changes") : _t("Saved");
   return (
     <>
       <nav
@@ -197,31 +199,36 @@ export function EditorHeader(p: EditorHeaderProps) {
         )}
         {!readOnly && (
           <>
+            <span
+              title={saveStatus}
+              className={cn(
+                "inline-flex items-center gap-1 text-sm whitespace-nowrap [&_svg]:size-4",
+                isDirty ? "text-status-warning" : "text-muted-foreground",
+              )}
+            >
+              {p.saving ? (
+                <Loader2 className="animate-spin" />
+              ) : isDirty ? (
+                <Circle className="size-2! fill-current" />
+              ) : (
+                <Check className="text-status-success" />
+              )}
+              <span className="sr-only 2xl:not-sr-only">{saveStatus}</span>
+            </span>
             <Tooltip>
               <TooltipTrigger
                 render={
                   <Button
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
+                    aria-label={_t("Save")}
                     onClick={p.onSave}
                     disabled={p.saving || !isDirty}
-                    className={cn(
-                      "gap-1.5",
-                      isDirty ? "text-status-warning" : "text-muted-foreground",
-                    )}
                   />
                 }
               >
-                {p.saving ? (
-                  <Loader2 className="animate-spin" />
-                ) : isDirty ? (
-                  <Save />
-                ) : (
-                  <Check className="text-status-success" />
-                )}
-                <span className="hidden md:inline">
-                  {p.saving ? _t("Saving…") : isDirty ? _t("Unsaved changes") : _t("Saved")}
-                </span>
+                <Save />
+                <span className="hidden md:inline">{_t("Save")}</span>
               </TooltipTrigger>
               <TooltipContent>
                 {formatShortcut(p.state.autoSave
