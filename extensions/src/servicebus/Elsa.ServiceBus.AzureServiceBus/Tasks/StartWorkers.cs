@@ -3,6 +3,7 @@ using Elsa.Extensions;
 using Elsa.ServiceBus.AzureServiceBus.Activities;
 using Elsa.ServiceBus.AzureServiceBus.Contracts;
 using Elsa.ServiceBus.AzureServiceBus.Models;
+using Elsa.ServiceBus.AzureServiceBus.Services;
 using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
@@ -24,15 +25,24 @@ public class StartWorkers(ITriggerStore triggerStore, IBookmarkStore bookmarkSto
         {
             Name = activityType
         };
-        var triggerStimuli = (await triggerStore.FindManyAsync(triggerFilter, cancellationToken)).Select(x => x.GetPayload<MessageReceivedStimulus>()).ToList();
+        var triggers = (await triggerStore.FindManyAsync(triggerFilter, cancellationToken)).ToList();
         var bookmarkFilter = new BookmarkFilter
         {
             Name = activityType
         };
-        var bookmarkStimuli = (await bookmarkStore.FindManyAsync(bookmarkFilter, cancellationToken)).Select(x => x.GetPayload<MessageReceivedStimulus>()).ToList();
-        var stimuli = triggerStimuli.Concat(bookmarkStimuli).ToList();
+        var bookmarks = (await bookmarkStore.FindManyAsync(bookmarkFilter, cancellationToken)).ToList();
 
-        await EnsureWorkersAsync(stimuli, cancellationToken);
+        foreach (var trigger in triggers)
+        {
+            var stimulus = trigger.GetPayload<MessageReceivedStimulus>();
+            await StartTriggerWorkerAsync(trigger.TenantId, stimulus, cancellationToken);
+        }
+
+        foreach (var bookmark in bookmarks)
+        {
+            var stimulus = bookmark.GetPayload<MessageReceivedStimulus>();
+            await workerManager.StartWorkerAsync(stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
+        }
     }
 
     /// <inheritdoc />
@@ -41,9 +51,8 @@ public class StartWorkers(ITriggerStore triggerStore, IBookmarkStore bookmarkSto
         return Task.CompletedTask;
     }
 
-    private async Task EnsureWorkersAsync(IEnumerable<MessageReceivedStimulus> stimuli, CancellationToken cancellationToken)
-    {
-        foreach (var stimulus in stimuli)
-            await workerManager.StartWorkerAsync(stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
-    }
+    private Task StartTriggerWorkerAsync(string? storedTenantId, MessageReceivedStimulus stimulus, CancellationToken cancellationToken) =>
+        workerManager is WorkerManager concrete
+            ? concrete.StartWorkerForTriggerAsync(stimulus.QueueOrTopic, stimulus.Subscription, storedTenantId, cancellationToken)
+            : workerManager.StartWorkerAsync(stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
 }
