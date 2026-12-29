@@ -29,7 +29,7 @@
 
 @if (WorkflowDefinition != null && WorkflowInstance != null)
 {
-<MudTabs Elevation="0" ApplyEffectsToContainer="true">
+<MudTabs Elevation="0" ApplyEffectsToContainer="true" MinimumTabWidth="100px">
     <MudTabPanel Text="@Localizer["Details"]">
         <VerticalWell>
             <DataPanel Title="@Localizer["Workflow"]" Data="WorkflowInstanceData" HideEmptyValues="true"/>
