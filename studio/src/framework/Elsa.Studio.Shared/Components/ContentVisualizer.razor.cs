@@ -1,7 +1,6 @@
 using BlazorMonaco.Editor;
 using Elsa.Studio.Contracts;
 using Elsa.Studio.DomInterop.Contracts;
-using Elsa.Studio.Extensions;
 using Elsa.Studio.Localization;
 using Elsa.Studio.Models;
 using Elsa.Studio.Visualizers;
@@ -34,11 +33,11 @@ public partial class ContentVisualizer : ComponentBase
         set
         {
             field = value;
-            var editor = _monacoEditor;
-            if (editor is null)
-                return;
-
-            _ = ApplyReadOnlyOptionAsync(editor, value);
+            _monacoEditor?.UpdateOptions(
+                new()
+                {
+                    ReadOnly = value
+                });
         }
     } = true;
 
@@ -116,34 +115,8 @@ public partial class ContentVisualizer : ComponentBase
         {
             FormatUsing(visualizer);
 
-            var editor = _monacoEditor;
-            if (editor is null)
-                return;
-
-            try
-            {
-                var model = await editor.GetModel();
-                await Global.SetModelLanguage(JSRuntime, model, _selectedVisualizer.Syntax);
-            }
-            catch (JSException exception) when (exception.IsMissingMonacoEditor())
-            {
-                // The visualizer can close while a formatter switch is still applying the language.
-            }
-        }
-    }
-
-    private static async Task ApplyReadOnlyOptionAsync(StandaloneCodeEditor editor, bool isReadOnly)
-    {
-        try
-        {
-            await editor.UpdateOptions(new()
-            {
-                ReadOnly = isReadOnly
-            });
-        }
-        catch (JSException exception) when (exception.IsMissingMonacoEditor())
-        {
-            // The visualizer can close while a read-only option update is still in flight.
+            var model = await _monacoEditor!.GetModel();
+            await Global.SetModelLanguage(JSRuntime, model, _selectedVisualizer.Syntax);
         }
     }
 

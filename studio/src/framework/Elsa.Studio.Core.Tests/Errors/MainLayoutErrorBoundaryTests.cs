@@ -8,7 +8,6 @@ using Elsa.Studio.Localization;
 using Elsa.Studio.Testing;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.JSInterop;
 using MudBlazor.Services;
 using Xunit;
 using DefaultBrandingProvider = Elsa.Studio.Branding.DefaultBrandingProvider;
@@ -25,7 +24,6 @@ public sealed class MainLayoutErrorBoundaryTests : BunitContext, IAsyncLifetime
     public MainLayoutErrorBoundaryTests()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
-        Services.AddLogging();
         Services.AddMudServices();
         Services.AddCoreInternal();
         Services.AddSingleton<ILocalizer>(new DefaultLocalizer(new StubTranslations([])));
@@ -81,9 +79,7 @@ public sealed class MainLayoutErrorBoundaryTests : BunitContext, IAsyncLifetime
     {
         { ApiExceptions.Create(HttpStatusCode.Forbidden), AuthorizationFailureExtensions.ForbiddenMessage },
         { ApiExceptions.Create(HttpStatusCode.InternalServerError), "500" },
-        { new InvalidOperationException("boom"), "boom" },
-        { new JSException("Unexpected script failure"), "Unexpected script failure" },
-        { new JSException("Couldn't find the editor with id: monaco-editor-abc editors.length: 0"), "Couldn't find the editor with id" }
+        { new InvalidOperationException("boom"), "boom" }
     };
 
     private IRenderedComponent<MainLayout> RenderLayoutWith(Exception failure) =>

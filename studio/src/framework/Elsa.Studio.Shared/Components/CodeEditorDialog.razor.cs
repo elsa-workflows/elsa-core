@@ -1,5 +1,4 @@
 using BlazorMonaco.Editor;
-using Elsa.Studio.Extensions;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using MudBlazor;
@@ -14,7 +13,6 @@ public partial class CodeEditorDialog : IDisposable
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";
     private StandaloneCodeEditor? _monacoEditor;
     private bool _isInternalContentChange;
-    private bool _isDisposed;
     private string? _lastMonacoEditorContent;
     private string? _validationError;
 
@@ -68,26 +66,12 @@ public partial class CodeEditorDialog : IDisposable
 
     private async Task OnMonacoInitializedAsync()
     {
-        var editor = _monacoEditor;
-        if (_isDisposed || editor == null)
-            return;
-
         _isInternalContentChange = true;
-        try
-        {
-            var model = await editor.GetModel();
-            _lastMonacoEditorContent = Value;
-            await model.SetValue(Value);
-            await Global.SetModelLanguage(JSRuntime, model, MonacoLanguage);
-        }
-        catch (JSException exception) when (exception.IsMissingMonacoEditor())
-        {
-            // The dialog can close before BlazorMonaco finishes initializing the editor.
-        }
-        finally
-        {
-            _isInternalContentChange = false;
-        }
+        var model = await _monacoEditor!.GetModel();
+        _lastMonacoEditorContent = Value;
+        await model.SetValue(Value);
+        _isInternalContentChange = false;
+        await Global.SetModelLanguage(JSRuntime, model, MonacoLanguage);
     }
 
     private StandaloneEditorConstructionOptions ConfigureMonacoEditor(StandaloneCodeEditor editor)
@@ -123,20 +107,7 @@ public partial class CodeEditorDialog : IDisposable
         if (_isInternalContentChange)
             return;
 
-        var editor = _monacoEditor;
-        if (_isDisposed || editor == null)
-            return;
-
-        string value;
-        try
-        {
-            value = await editor.GetValue();
-        }
-        catch (JSException exception) when (exception.IsMissingMonacoEditor())
-        {
-            return;
-        }
-
+        var value = await _monacoEditor!.GetValue();
         if (value == _lastMonacoEditorContent)
             return;
 
@@ -165,6 +136,5 @@ public partial class CodeEditorDialog : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        _isDisposed = true;
     }
 }

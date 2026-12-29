@@ -1,3 +1,4 @@
+@using BlazorMonaco.Editor
 @using Elsa.Studio.Workflows.Components.WorkflowDefinitionEditor.Components.WorkflowProperties
 @using Orientation = Radzen.Orientation
 @inherits StudioComponentBase
@@ -72,8 +73,7 @@
                                     ShowCloseIcon="false"
                                     Style="height:100%;">
                         <div class="code-tab-content">
-                            <CodeView @key="_selectedWorkflowDefinition.Id"
-                                      @ref="CodeView"
+                            <CodeView @ref="CodeView"
                                       @bind-AutoApply="_autoApply"
                                       IsReadOnly="IsReadOnly"
                                       WorkflowDefinitionSerialized="@WorkflowDefinitionSerialized"
