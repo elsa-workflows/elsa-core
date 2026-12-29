@@ -137,15 +137,10 @@ public class ConsoleLogsRegistrationTests : IAsyncLifetime
         var hostedService = Assert.Single(GetCaptureHostedServices(serviceProvider));
 
         await hostedService.StartAsync(CancellationToken.None);
-
-        try
-        {
-            await AssertCapturedOnceAsync(serviceProvider, $"classic-console-capture-{Guid.NewGuid():N}");
-        }
-        finally
-        {
-            await hostedService.StopAsync(CancellationToken.None);
-        }
+        await AssertCapturedOnceAsync(
+            serviceProvider,
+            $"classic-console-capture-{Guid.NewGuid():N}",
+            () => hostedService.StopAsync(CancellationToken.None));
     }
 
     [Theory]
@@ -156,26 +151,25 @@ public class ConsoleLogsRegistrationTests : IAsyncLifetime
         var services = new ServiceCollection();
         services.AddLogging();
         if (hostFirst)
+        {
             services.AddConsoleLogsHost();
+        }
 
         ApplyUseConsoleLogs(services);
 
         if (!hostFirst)
+        {
             services.AddConsoleLogsHost();
+        }
 
         await using var serviceProvider = services.BuildServiceProvider();
         var hostedService = Assert.Single(GetCaptureHostedServices(serviceProvider));
 
         await hostedService.StartAsync(CancellationToken.None);
-
-        try
-        {
-            await AssertCapturedOnceAsync(serviceProvider, $"classic-dual-console-capture-{Guid.NewGuid():N}");
-        }
-        finally
-        {
-            await hostedService.StopAsync(CancellationToken.None);
-        }
+        await AssertCapturedOnceAsync(
+            serviceProvider,
+            $"classic-dual-console-capture-{Guid.NewGuid():N}",
+            () => hostedService.StopAsync(CancellationToken.None));
     }
 
     [Fact]
@@ -198,12 +192,16 @@ public class ConsoleLogsRegistrationTests : IAsyncLifetime
         var services = new ServiceCollection();
         services.AddLogging();
         if (hostFirst)
+        {
             services.AddConsoleLogsHost();
+        }
 
         services.AddConsoleLogsServices();
 
         if (!hostFirst)
+        {
             services.AddConsoleLogsHost();
+        }
 
         await using var serviceProvider = services.BuildServiceProvider();
         var hostedService = Assert.Single(GetCaptureHostedServices(serviceProvider));
@@ -211,17 +209,15 @@ public class ConsoleLogsRegistrationTests : IAsyncLifetime
 
         await hostedService.StartAsync(CancellationToken.None);
         await initializer.InitializeAsync(CancellationToken.None);
-
-        try
-        {
-            await AssertCapturedOnceAsync(serviceProvider, $"cshells-dual-console-capture-{Guid.NewGuid():N}");
-        }
-        finally
-        {
-            var drainHandler = serviceProvider.GetServices<IDrainHandler>().OfType<ConsoleLogCaptureShellDrainHandler>().Single();
-            await drainHandler.DrainAsync(new NoopDrainExtensionHandle(), CancellationToken.None);
-            await hostedService.StopAsync(CancellationToken.None);
-        }
+        await AssertCapturedOnceAsync(
+            serviceProvider,
+            $"cshells-dual-console-capture-{Guid.NewGuid():N}",
+            async () =>
+            {
+                var drainHandler = serviceProvider.GetServices<IDrainHandler>().OfType<ConsoleLogCaptureShellDrainHandler>().Single();
+                await drainHandler.DrainAsync(new NoopDrainExtensionHandle(), CancellationToken.None);
+                await hostedService.StopAsync(CancellationToken.None);
+            });
     }
 
     [Fact]
@@ -403,22 +399,37 @@ public class ConsoleLogsRegistrationTests : IAsyncLifetime
     private static IReadOnlyList<IHostedService> GetCaptureHostedServices(IServiceProvider serviceProvider) =>
         serviceProvider.GetServices<IHostedService>().Where(x => x.GetType() == typeof(ConsoleLogCaptureHostedService)).ToList();
 
-    private static async Task AssertCapturedOnceAsync(IServiceProvider serviceProvider, string line)
+    private static async Task AssertCapturedOnceAsync(IServiceProvider serviceProvider, string line, Func<Task> drainCaptureAsync)
     {
         Console.WriteLine(line);
 
         var provider = serviceProvider.GetRequiredService<IConsoleLogProvider>();
 
-        await AssertEventuallyAsync(async () =>
+        try
         {
-            var result = await provider.GetRecentAsync(new()
+            await AssertEventuallyAsync(async () =>
             {
-                Query = line,
-                Limit = 10
-            });
+                var result = await provider.GetRecentAsync(new()
+                {
+                    Query = line,
+                    Limit = 10
+                });
 
-            Assert.Single(result.Items, x => x.Text.Contains(line, StringComparison.Ordinal));
+                Assert.Contains(result.Items, x => x.Text.Contains(line, StringComparison.Ordinal));
+            });
+        }
+        finally
+        {
+            await drainCaptureAsync();
+        }
+
+        var finalResult = await provider.GetRecentAsync(new()
+        {
+            Query = line,
+            Limit = 10
         });
+
+        Assert.Single(finalResult.Items, x => x.Text.Contains(line, StringComparison.Ordinal));
     }
 
     private static void AssertConsoleLogPipelineContributors(IServiceProvider serviceProvider)
