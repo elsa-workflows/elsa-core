@@ -56,6 +56,11 @@ public partial class Labels
         return await ApiClientProvider.GetApiAsync<ILabelsApi>();
     }
 
+    private async Task<ILabelsQueryApi> GetQueryApiAsync()
+    {
+        return await ApiClientProvider.GetApiAsync<ILabelsQueryApi>();
+    }
+
     /// <summary>
     /// Reloads the table data from the server.
     /// </summary>
@@ -64,12 +69,12 @@ public partial class Labels
     /// <returns>The table data.</returns>
     private async Task<TableData<LabelModel>> ServerReload(TableState state, CancellationToken cancellationToken)
     {
-        var apiClient = await GetApiAsync();
-        var labels = await apiClient.ListAsync(cancellationToken);
+        var apiClient = await GetQueryApiAsync();
+        var labels = await apiClient.ListAsync(state.Page, state.PageSize, cancellationToken);
 
         return new TableData<LabelModel>
         {
-            TotalItems = (int)labels.Count,
+            TotalItems = (int)labels.TotalCount,
             Items = labels.Items
         };
     }
