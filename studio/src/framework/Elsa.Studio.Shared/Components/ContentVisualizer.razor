@@ -76,7 +76,7 @@
                      TabPanelsClass="pa-4">
                 <MudPaper Height="655px" Width="100%" Elevation="0">
                     <MudTabPanel Text="@Localizer["Pretty"]" Visible="@(_pretty is not null)">
-                        <StandaloneCodeEditor @ref="_monacoEditor"
+                        <StudioCodeEditor @ref="_monacoEditor"
                                               Id="@_monacoEditorId"
                                               ConstructionOptions="ConfigureMonacoEditor"
                                               CssClass="studio-expression-input-monaco-editor studio-monaco-editor-large" />
