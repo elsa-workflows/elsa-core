@@ -16,6 +16,8 @@ namespace Elsa.Mqtt.Services;
 /// </summary>
 public class MqttSubscriber : IDisposable
 {
+    private const int MaxRejectedSubscriptionAttempts = 5;
+
     private readonly string _connectionName;
     private readonly IMqttClient _mqttClient;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -25,8 +27,11 @@ public class MqttSubscriber : IDisposable
     private readonly ConcurrentDictionary<string, MqttBookmarkBinding> _bookmarkBindings = new(StringComparer.OrdinalIgnoreCase);
     private readonly int _maxReconnectAttempts;
     private readonly TimeSpan _reconnectBaseDelay;
-    private HashSet<string> _subscribedTopics = [];
+    private readonly Func<CancellationToken, Task>? _reconnectAsync;
+    private readonly CancellationTokenSource _disposeCts = new();
+    private HashSet<string> _subscribedTopics = new(StringComparer.OrdinalIgnoreCase);
     private int _reconnectAttempts;
+    private int _recoveryLoopRunning;
     private bool _disposed;
 
     public MqttSubscriber(
@@ -36,6 +41,18 @@ public class MqttSubscriber : IDisposable
         ILogger<MqttSubscriber> logger,
         int maxReconnectAttempts,
         TimeSpan reconnectBaseDelay)
+        : this(connectionName, mqttClient, scopeFactory, logger, maxReconnectAttempts, reconnectBaseDelay, reconnectAsync: null)
+    {
+    }
+
+    internal MqttSubscriber(
+        string connectionName,
+        IMqttClient mqttClient,
+        IServiceScopeFactory scopeFactory,
+        ILogger<MqttSubscriber> logger,
+        int maxReconnectAttempts,
+        TimeSpan reconnectBaseDelay,
+        Func<CancellationToken, Task>? reconnectAsync)
     {
         _connectionName = connectionName;
         _mqttClient = mqttClient;
@@ -43,8 +60,10 @@ public class MqttSubscriber : IDisposable
         _logger = logger;
         _maxReconnectAttempts = maxReconnectAttempts;
         _reconnectBaseDelay = reconnectBaseDelay;
+        _reconnectAsync = reconnectAsync;
 
         _mqttClient.ApplicationMessageReceivedAsync += OnApplicationMessageReceivedAsync;
+        _mqttClient.ConnectedAsync += OnConnectedAsync;
         _mqttClient.DisconnectedAsync += OnDisconnectedAsync;
     }
 
@@ -52,14 +71,17 @@ public class MqttSubscriber : IDisposable
     {
         if (!_disposed)
         {
+            _disposed = true;
+
             if (disposing)
             {
+                _disposeCts.Cancel();
+                _disposeCts.Dispose();
                 _mqttClient.ApplicationMessageReceivedAsync -= OnApplicationMessageReceivedAsync;
+                _mqttClient.ConnectedAsync -= OnConnectedAsync;
                 _mqttClient.DisconnectedAsync -= OnDisconnectedAsync;
                 _mqttClient.Dispose();
             }
-
-            _disposed = true;
         }
     }
 
@@ -131,14 +153,14 @@ public class MqttSubscriber : IDisposable
         await UpdateTopicSubscriptionsAsync();
     }
 
-    private async Task UpdateTopicSubscriptionsAsync(bool resubscribeAll = false)
+    private async Task<bool> UpdateTopicSubscriptionsAsync(bool resubscribeAll = false)
     {
         await _subscriptionSemaphore.WaitAsync();
         try
         {
             if (resubscribeAll)
             {
-                _subscribedTopics = [];
+                _subscribedTopics = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             }
 
             var requiredTopics = _triggerBindings.Values
@@ -158,10 +180,56 @@ public class MqttSubscriber : IDisposable
                     builder.WithTopicFilter(topic, MqttQualityOfServiceLevel.AtLeastOnce);
                 }
 
-                await _mqttClient.SubscribeAsync(builder.Build());
+                var subscribeResult = await _mqttClient.SubscribeAsync(builder.Build());
 
-                _logger.LogInformation("Subscribed to MQTT topics on connection '{Connection}': {Topics}",
-                    _connectionName, string.Join(", ", toSubscribe));
+                if (subscribeResult is null)
+                {
+                    foreach (var topic in toSubscribe)
+                    {
+                        _subscribedTopics.Add(topic);
+                    }
+
+                    _logger.LogInformation("Subscribed to MQTT topics on connection '{Connection}': {Topics}",
+                        _connectionName, string.Join(", ", toSubscribe));
+                }
+                else
+                {
+                    var grantedTopics = new List<string>();
+                    var seenTopics = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (var item in subscribeResult.Items)
+                    {
+                        var topic = item.TopicFilter.Topic;
+                        seenTopics.Add(topic);
+
+                        if (item.ResultCode is MqttClientSubscribeResultCode.GrantedQoS0
+                            or MqttClientSubscribeResultCode.GrantedQoS1
+                            or MqttClientSubscribeResultCode.GrantedQoS2)
+                        {
+                            _subscribedTopics.Add(topic);
+                            grantedTopics.Add(topic);
+                        }
+                        else
+                        {
+                            _logger.LogWarning(
+                                "MQTT broker rejected subscription to topic '{Topic}' on connection '{Connection}' with result code {ResultCode}.",
+                                topic, _connectionName, item.ResultCode);
+                        }
+                    }
+
+                    foreach (var missingTopic in toSubscribe.Where(t => !seenTopics.Contains(t)))
+                    {
+                        _logger.LogWarning(
+                            "MQTT broker did not return a subscription result for topic '{Topic}' on connection '{Connection}'.",
+                            missingTopic, _connectionName);
+                    }
+
+                    if (grantedTopics.Count > 0)
+                    {
+                        _logger.LogInformation("Subscribed to MQTT topics on connection '{Connection}': {Topics}",
+                            _connectionName, string.Join(", ", grantedTopics));
+                    }
+                }
             }
 
             if (toUnsubscribe.Count > 0)
@@ -175,15 +243,53 @@ public class MqttSubscriber : IDisposable
 
                 await _mqttClient.UnsubscribeAsync(builder.Build());
 
+                foreach (var topic in toUnsubscribe)
+                {
+                    _subscribedTopics.Remove(topic);
+                }
+
                 _logger.LogInformation("Unsubscribed from MQTT topics on connection '{Connection}': {Topics}",
                     _connectionName, string.Join(", ", toUnsubscribe));
             }
 
-            _subscribedTopics = requiredTopics;
+            return requiredTopics.All(t => _subscribedTopics.Contains(t));
         }
         finally
         {
             _subscriptionSemaphore.Release();
+        }
+    }
+
+    private async Task OnConnectedAsync(MqttClientConnectedEventArgs args)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _reconnectAttempts, 0);
+
+        try
+        {
+            _logger.LogInformation(
+                "Connected to MQTT broker on connection '{Connection}'. Restoring topic subscriptions.",
+                _connectionName);
+
+            var allSubscribed = await UpdateTopicSubscriptionsAsync(resubscribeAll: true);
+            if (!allSubscribed)
+            {
+                _logger.LogWarning(
+                    "One or more MQTT topic subscriptions were not granted on connection '{Connection}'. Scheduling recovery.",
+                    _connectionName);
+                StartRecoveryLoop();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to restore MQTT topic subscriptions on connection '{Connection}' after reconnect.",
+                _connectionName);
+            StartRecoveryLoop();
         }
     }
 
@@ -194,49 +300,158 @@ public class MqttSubscriber : IDisposable
             return;
         }
 
-        while (true)
+        await RunRecoveryLoopAsync();
+    }
+
+    private void StartRecoveryLoop()
+    {
+        if (_disposed || Volatile.Read(ref _recoveryLoopRunning) != 0)
         {
-            var attempt = Interlocked.Increment(ref _reconnectAttempts);
+            return;
+        }
 
-            if (_maxReconnectAttempts > 0 && attempt > _maxReconnectAttempts)
-            {
-                _logger.LogError(
-                    "MQTT connection '{Connection}' could not be re-established after {MaxAttempts} attempt(s). Giving up.",
-                    _connectionName, _maxReconnectAttempts);
-                return;
-            }
+        _ = RunRecoveryLoopAsync();
+    }
 
-            // Exponential back-off: base * 2^(attempt-1), capped at 5 minutes.
-            var delaySeconds = Math.Min(_reconnectBaseDelay.TotalSeconds * Math.Pow(2, attempt - 1), 300);
-            _logger.LogWarning(
-                "MQTT connection '{Connection}' was lost (attempt {Attempt}). Reconnecting in {Delay:F0}s.",
-                _connectionName, attempt, delaySeconds);
+    private async Task ReconnectWithTimeoutAsync(CancellationToken cancellationToken)
+    {
+        var timeout = _mqttClient.Options?.Timeout ?? Timeout.InfiniteTimeSpan;
+        if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan)
+        {
+            await _mqttClient.ReconnectAsync(cancellationToken);
+            return;
+        }
 
-            await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+        await _mqttClient.ReconnectAsync(timeoutCts.Token);
+    }
 
-            if (_disposed)
-            {
-                return;
-            }
+    private async Task RunRecoveryLoopAsync()
+    {
+        if (_disposed || Interlocked.CompareExchange(ref _recoveryLoopRunning, 1, 0) != 0)
+        {
+            return;
+        }
 
+        var restartIfDisconnected = false;
+        try
+        {
+            CancellationToken cancellationToken;
             try
             {
-                await _mqttClient.ReconnectAsync();
-
-                Interlocked.Exchange(ref _reconnectAttempts, 0);
-                _logger.LogInformation(
-                    "Reconnected to MQTT broker on connection '{Connection}'. Restoring topic subscriptions.",
-                    _connectionName);
-
-                await UpdateTopicSubscriptionsAsync(resubscribeAll: true);
-
+                cancellationToken = _disposeCts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
                 return;
             }
-            catch (Exception ex)
+
+            var rejectedSubscriptionAttempts = 0;
+
+            while (!_disposed)
             {
-                _logger.LogError(ex,
-                    "Failed to reconnect to MQTT broker on connection '{Connection}' (attempt {Attempt}).",
-                    _connectionName, attempt);
+                var attempt = Interlocked.Increment(ref _reconnectAttempts);
+
+                if (_maxReconnectAttempts > 0 && attempt > _maxReconnectAttempts)
+                {
+                    _logger.LogError(
+                        "MQTT connection '{Connection}' could not be re-established after {MaxAttempts} attempt(s). Giving up.",
+                        _connectionName, _maxReconnectAttempts);
+                    return;
+                }
+
+                // Exponential back-off: base * 2^(attempt-1), capped at 5 minutes.
+                var delaySeconds = Math.Min(_reconnectBaseDelay.TotalSeconds * Math.Pow(2, attempt - 1), 300);
+                _logger.LogWarning(
+                    "MQTT connection '{Connection}' was lost (attempt {Attempt}). Reconnecting in {Delay:F0}s.",
+                    _connectionName, attempt, delaySeconds);
+
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(delaySeconds), cancellationToken);
+                }
+                catch (OperationCanceledException) when (_disposed)
+                {
+                    return;
+                }
+
+                if (_disposed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    var wasConnectedBeforeAttempt = _mqttClient.IsConnected;
+
+                    if (_reconnectAsync is not null)
+                    {
+                        // When a publish has reconnected the client, this only waits until that is done, including OnConnectedAsync.
+                        await _reconnectAsync(cancellationToken);
+                    }
+                    else if (!wasConnectedBeforeAttempt)
+                    {
+                        await ReconnectWithTimeoutAsync(cancellationToken);
+                    }
+
+                    // ReconnectAsync does not throw when the broker refuses the connection.
+                    if (!_mqttClient.IsConnected)
+                    {
+                        rejectedSubscriptionAttempts = 0;
+                        throw new InvalidOperationException($"MQTT connection '{_connectionName}' is still not connected.");
+                    }
+
+                    if (!wasConnectedBeforeAttempt)
+                    {
+                        rejectedSubscriptionAttempts = 0;
+                    }
+
+                    // OnConnectedAsync runs before the connect call returns and restores the subscriptions.
+                    // This subscribes only to the topics that are missing because restoring them failed or was rejected.
+                    var allSubscribed = await UpdateTopicSubscriptionsAsync();
+                    if (!allSubscribed)
+                    {
+                        if (++rejectedSubscriptionAttempts >= MaxRejectedSubscriptionAttempts)
+                        {
+                            Interlocked.Exchange(ref _reconnectAttempts, 0);
+                            _logger.LogError(
+                                "MQTT broker repeatedly rejected one or more topic subscriptions on connection '{Connection}' after {MaxAttempts} attempt(s). Stopping subscription retries.",
+                                _connectionName, MaxRejectedSubscriptionAttempts);
+                            restartIfDisconnected = true;
+                            return;
+                        }
+
+                        throw new InvalidOperationException($"One or more MQTT topic subscriptions on connection '{_connectionName}' are still missing.");
+                    }
+
+                    Interlocked.Exchange(ref _reconnectAttempts, 0);
+                    _logger.LogInformation(
+                        "MQTT connection '{Connection}' and its topic subscriptions are restored.",
+                        _connectionName);
+
+                    restartIfDisconnected = true;
+                    return;
+                }
+                catch (OperationCanceledException) when (_disposed)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex,
+                        "Failed to restore MQTT connection '{Connection}' or its topic subscriptions (attempt {Attempt}).",
+                        _connectionName, attempt);
+                }
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _recoveryLoopRunning, 0);
+
+            if (restartIfDisconnected && !_disposed && !_mqttClient.IsConnected)
+            {
+                StartRecoveryLoop();
             }
         }
     }
