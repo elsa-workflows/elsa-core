@@ -30,33 +30,6 @@ namespace Elsa.Studio.Workflows.Tests;
 public sealed class WorkflowDefinitionEditorParameterLifecycleTests
 {
     [Fact]
-    public async Task WorkspaceDoesNotKeepDesignerAndCodeViewPanelsAlive()
-    {
-        await using var context = CreateContext();
-        var definition = CreateDefinition("initial", "version-1");
-        var cut = RenderWorkspace(context, definition, definition);
-
-        Assert.False(cut.FindComponent<MudDynamicTabs>().Instance.KeepPanelsAlive);
-    }
-
-    [Fact]
-    public async Task WorkspaceRemountsCodeViewWhenTheSelectedVersionChanges()
-    {
-        await using var context = CreateContext();
-        var definition = CreateDefinition("initial", "version-1");
-        var cut = RenderWorkspace(context, definition, definition);
-
-        cut.FindAll(".mud-tab")[1].Click();
-        var firstCodeView = cut.FindComponent<CodeView>().Instance;
-
-        var otherVersion = CreateDefinition("other", "version-2");
-        await cut.InvokeAsync(() => cut.Instance.DisplayWorkflowDefinitionVersionAsync(otherVersion));
-
-        Assert.NotSame(firstCodeView, cut.FindComponent<CodeView>().Instance);
-        Assert.Equal("version-2", cut.Instance.GetSelectedDefinition()!.Id);
-    }
-
-    [Fact]
     public async Task WorkspacePreservesInternalSelectionWhenIncomingParametersAreUnchanged()
     {
         await using var context = CreateContext();

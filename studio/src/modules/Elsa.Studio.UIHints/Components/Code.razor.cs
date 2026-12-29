@@ -26,7 +26,6 @@ public partial class Code : IDisposable
     private readonly RateLimitedFunc<Task> _throttledValueChanged;
     private CodeEditorOptions _codeEditorOptions = new();
     private bool _isInternalContentChange;
-    private bool _isDisposed;
 
     [Inject] private IJSRuntime JSRuntime { get; set; } = null!;
     [Inject] private IEnumerable<IMonacoHandler> MonacoHandlers { get; set; } = null!;
@@ -82,27 +81,13 @@ public partial class Code : IDisposable
 
     private async Task OnMonacoInitializedAsync()
     {
-        var editor = _monacoEditor;
-        if (_isDisposed || editor == null)
-            return;
-
         _isInternalContentChange = true;
-        try
-        {
-            var model = await editor.GetModel();
-            _lastMonacoEditorContent = InputValue;
-            await model.SetValue(InputValue);
-            await Global.SetModelLanguage(JSRuntime, model, _monacoLanguage);
-            await RunMonacoHandlersAsync(editor);
-        }
-        catch (JSException exception) when (exception.IsMissingMonacoEditor())
-        {
-            // The component was disposed before BlazorMonaco completed initialization.
-        }
-        finally
-        {
-            _isInternalContentChange = false;
-        }
+        var model = await _monacoEditor!.GetModel();
+        _lastMonacoEditorContent = InputValue;
+        await model.SetValue(InputValue);
+        _isInternalContentChange = false;
+        await Global.SetModelLanguage(JSRuntime, model, _monacoLanguage);
+        await RunMonacoHandlersAsync(_monacoEditor);
     }
 
     private async Task OnMonacoContentChanged(ModelContentChangedEvent e)
@@ -114,19 +99,7 @@ public partial class Code : IDisposable
 
     private async Task InvokeValueChangedCallback()
     {
-        var editor = _monacoEditor;
-        if (_isDisposed || editor == null)
-            return;
-
-        string value;
-        try
-        {
-            value = await editor.GetValue();
-        }
-        catch (JSException exception) when (exception.IsMissingMonacoEditor())
-        {
-            return;
-        }
+        var value = await _monacoEditor!.GetValue();
 
         // This event gets fired even when the content hasn't changed, but for example when the containing pane is resized.
         // This happens from within the monaco editor itself (or the Blazor wrapper, not sure).
@@ -176,25 +149,10 @@ public partial class Code : IDisposable
             var expression = Expression.CreateLiteral(newValue);
             await EditorContext.UpdateExpressionAsync(expression);
 
-            var editor = _monacoEditor;
-            if (_isDisposed || editor == null)
-                return;
-
-            try
-            {
-                var model = await editor.GetModel();
-                await model.SetValue(newValue);
-            }
-            catch (JSException exception) when (exception.IsMissingMonacoEditor())
-            {
-                // The parent rebuilt the input editor after accepting the dialog value.
-            }
+            var model = await _monacoEditor!.GetModel();
+            await model.SetValue(newValue);
         }
     }
 
-    void IDisposable.Dispose()
-    {
-        _isDisposed = true;
-        _throttledValueChanged.Dispose();
-    }
+    void IDisposable.Dispose() => _throttledValueChanged.Dispose();
 }

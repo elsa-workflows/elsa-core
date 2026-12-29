@@ -19,12 +19,5 @@
       <ProjectReference Include="../Elsa.Studio.Core/Elsa.Studio.Core.csproj" />
       <ProjectReference Include="../Elsa.Studio.DomInterop/Elsa.Studio.DomInterop.csproj" />
     </ItemGroup>
-
-    <ItemGroup>
-        <InternalsVisibleTo Include="Elsa.Studio.Core.Tests" />
-        <InternalsVisibleTo Include="Elsa.Studio.Workflows" />
-        <InternalsVisibleTo Include="Elsa.Studio.Workflows.Tests" />
-        <InternalsVisibleTo Include="Elsa.Studio.UIHints" />
-    </ItemGroup>
     
 </Project>

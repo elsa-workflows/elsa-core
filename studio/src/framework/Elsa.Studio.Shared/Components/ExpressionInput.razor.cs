@@ -113,7 +113,7 @@ public partial class ExpressionInput : IDisposable
             await Global.SetModelLanguage(JSRuntime, model, monacoLanguage);
             await RunMonacoHandlersAsync(editor);
         }
-        catch (JSException e) when (e.IsMissingMonacoEditor())
+        catch (JSException e) when (IsMissingMonacoEditorException(e))
         {
             // The activity input can be rebuilt while a syntax change is still being handled.
             // In that case BlazorMonaco has already removed this editor from its JS registry.
@@ -176,7 +176,7 @@ public partial class ExpressionInput : IDisposable
             await Global.SetModelLanguage(JSRuntime, model, MonacoLanguage);
             await RunMonacoHandlersAsync(editor);
         }
-        catch (JSException e) when (e.IsMissingMonacoEditor())
+        catch (JSException e) when (IsMissingMonacoEditorException(e))
         {
             // The component was disposed before BlazorMonaco completed initialization.
         }
@@ -248,7 +248,7 @@ public partial class ExpressionInput : IDisposable
         {
             value = await editor.GetValue();
         }
-        catch (JSException exception) when (exception.IsMissingMonacoEditor())
+        catch (JSException exception) when (IsMissingMonacoEditorException(exception))
         {
             return;
         }
@@ -319,12 +319,15 @@ public partial class ExpressionInput : IDisposable
                 var model = await editor.GetModel();
                 await model.SetValue(InputValue);
             }
-            catch (JSException exception) when (exception.IsMissingMonacoEditor())
+            catch (JSException exception) when (IsMissingMonacoEditorException(exception))
             {
                 // The parent rebuilt the input editor after accepting the dialog value.
             }
         }
     }
+
+    private static bool IsMissingMonacoEditorException(JSException exception) =>
+        exception.Message.Contains("Couldn't find the editor with id:", StringComparison.Ordinal);
 
     /// <inheritdoc />
     void IDisposable.Dispose()
