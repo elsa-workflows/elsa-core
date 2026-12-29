@@ -26,7 +26,7 @@
                                Color="Color.Primary"
                                Label="@Localizer["Auto-apply"]"
                                LabelPlacement="Placement.Start"
-                               Disabled="@(!_editorReady)"
+                               Disabled="@(!EditorIsReady)"
                                Class="code-view-auto-apply"
                                ValueChanged="@OnAutoApplyChanged" />
                 </MudTooltip>
@@ -35,7 +35,7 @@
                                    Color="Color.Success"
                                    label="@Localizer["Apply"]"
                                    Class="code-view-apply"
-                                   Disabled="@(!_editorReady)"
+                                   Disabled="@(!EditorIsReady)"
                                    OnClick="OnApplyClicked" />
                 </MudTooltip>
             </MudToolBar>
@@ -48,7 +48,7 @@
                             <MudIconButton Icon="@Icons.Material.Outlined.Refresh"
                                            Size="Size.Small"
                                            Class="code-view-reload"
-                                           Disabled="@(!_editorReady)"
+                                           Disabled="@(!EditorIsReady)"
                                            OnClick="ReloadMonacoClick" />
                         </MudTooltip>
                     </MudStack>

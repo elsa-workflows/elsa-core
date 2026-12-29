@@ -22,8 +22,7 @@ public partial class ContentVisualizer : ComponentBase
     private IContentVisualizer _selectedVisualizer = new DefaultContentVisualizer();
     private List<IContentVisualizer> _availableVisualizers = new();
     private readonly string _monacoEditorId = $"monaco-editor-{Guid.NewGuid():N}";
-    private StudioCodeEditor? _monacoEditor;
-    private bool _editorReady;
+    private StandaloneCodeEditor? _monacoEditor;
 
     /// <summary>
     /// Indicates whether the editor is in read-only mode.
@@ -34,7 +33,7 @@ public partial class ContentVisualizer : ComponentBase
         set
         {
             field = value;
-            if (_monacoEditor is not { IsReady: true })
+            if (_monacoEditor is not StudioCodeEditor { IsReady: true })
                 return;
 
             _monacoEditor.UpdateOptions(
@@ -112,13 +111,6 @@ public partial class ContentVisualizer : ComponentBase
         };
     }
 
-    private Task OnEditorReady(bool ready)
-    {
-        _editorReady = ready;
-        StateHasChanged();
-        return Task.CompletedTask;
-    }
-
     private async Task OnFormatterChanged()
     {
         var visualizer = _availableVisualizers.FirstOrDefault(f => f.Name == SelectedItem);
@@ -127,7 +119,7 @@ public partial class ContentVisualizer : ComponentBase
 
         FormatUsing(visualizer);
 
-        if (_monacoEditor is not { IsReady: true })
+        if (_monacoEditor is not StudioCodeEditor { IsReady: true })
             return;
 
         var model = await _monacoEditor.GetModel();

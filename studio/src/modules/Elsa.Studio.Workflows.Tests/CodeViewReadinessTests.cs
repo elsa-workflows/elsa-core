@@ -6,7 +6,10 @@ using Elsa.Studio.Contracts;
 using Elsa.Studio.Localization;
 using Elsa.Studio.Testing;
 using Elsa.Studio.Workflows.Components.WorkflowDefinitionEditor.Components;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.JSInterop.Infrastructure;
 using MudBlazor;
 using MudBlazor.Services;
 using Xunit;
@@ -15,6 +18,8 @@ namespace Elsa.Studio.Workflows.Tests;
 
 public sealed class CodeViewReadinessTests : BunitContext, IAsyncLifetime
 {
+    private CodeViewHost? _host;
+
     public CodeViewReadinessTests()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
@@ -28,84 +33,112 @@ public sealed class CodeViewReadinessTests : BunitContext, IAsyncLifetime
     async Task IAsyncLifetime.DisposeAsync() => await base.DisposeAsync();
 
     [Fact]
-    public async Task Apply_WhileWaitForMonacoIsPending_DoesNotReadTheEditor()
+    public void Apply_WhileWaitForMonacoIsPending_DoesNotReadTheEditor()
     {
-        var wait = SetupPendingWaitForMonaco();
+        // bUnit Render waits for OnAfterRenderAsync, so the waitForMonaco handler is the
+        // window where the JS editor does not exist yet.
+        var module = JSInterop.SetupModule(StudioCodeEditor.MonacoReadyModulePath);
         var applied = false;
-        var cut = RenderCodeView("""{"id":"wf"}""", _ =>
+        var inspected = false;
+
+        module.AddInvocationHandler(new WaitForMonacoThenInspectHandler(() =>
         {
-            applied = true;
-            return Task.CompletedTask;
-        });
+            Assert.NotNull(_host?.View);
+            var codeView = GetRendered(_host.View);
+            Assert.False(codeView.FindComponent<StudioCodeEditor>().Instance.IsReady);
 
-        Assert.False(cut.FindComponent<StudioCodeEditor>().Instance.IsReady);
-        Assert.True(IsDisabled(cut.Find(".code-view-apply")));
-        Assert.True(IsDisabled(cut.Find(".code-view-auto-apply")));
+            var apply = FindApplyButton(codeView);
+            Assert.True(apply.Instance.Disabled);
+            Assert.True(FindAutoApplySwitch(codeView).Instance.Disabled);
 
-        await cut.InvokeAsync(() => InvokeApplyAsync(cut.Instance));
+            apply.Instance.OnClick.InvokeAsync();
+            inspected = true;
+        }));
 
+        Render<MudPopoverProvider>();
+        var cut = Render<CodeViewHost>(parameters => parameters
+            .Add(x => x.Json, """{"id":"wf"}""")
+            .Add(x => x.Apply, _ =>
+            {
+                applied = true;
+                return Task.CompletedTask;
+            })
+            .Add(x => x.Captured, host => _host = host));
+
+        Assert.True(inspected);
         Assert.False(applied);
         Assert.Equal(0, CountInvocations("getValue"));
-
-        wait.SetVoidResult();
-        cut.WaitForAssertion(() => Assert.True(cut.FindComponent<StudioCodeEditor>().Instance.IsReady));
-        cut.WaitForAssertion(() => Assert.False(IsDisabled(cut.Find(".code-view-apply"))));
+        Assert.True(cut.FindComponent<StudioCodeEditor>().Instance.IsReady);
+        Assert.False(FindApplyButton(cut.FindComponent<CodeView>()).Instance.Disabled);
+        Assert.False(FindAutoApplySwitch(cut.FindComponent<CodeView>()).Instance.Disabled);
     }
 
-    [Fact]
-    public async Task UpdateCodeViewFromEditorAsync_WhileWaitForMonacoIsPending_WritesWhenReady()
+    private IRenderedComponent<CodeView> GetRendered(CodeView instance)
     {
-        var wait = SetupPendingWaitForMonaco();
-        var cut = RenderCodeView("""{"id":"original"}""");
+        var renderer = Renderer;
+        for (var type = renderer.GetType(); type is not null; type = type.BaseType)
+        {
+            var method = type.GetMethod(
+                "GetComponentState",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                [typeof(IComponent)]);
+            if (method is not null)
+                return (IRenderedComponent<CodeView>)method.Invoke(renderer, [instance])!;
+        }
 
-        await cut.Instance.UpdateCodeViewFromEditorAsync("""{"id":"from-properties"}""");
-        Assert.Equal(0, CountInvocations("getModel"));
-        Assert.Equal("""{"id":"from-properties"}""", GetPendingJson(cut.Instance));
-
-        wait.SetVoidResult();
-        cut.WaitForAssertion(() => Assert.True(cut.FindComponent<StudioCodeEditor>().Instance.IsReady));
-        cut.WaitForAssertion(() => Assert.Null(GetPendingJson(cut.Instance)));
+        throw new InvalidOperationException("GetComponentState was not found on the bUnit renderer.");
     }
 
-    private JSRuntimeInvocationHandler SetupPendingWaitForMonaco()
-    {
-        var module = JSInterop.SetupModule(StudioCodeEditor.MonacoReadyModulePath);
-        return module.SetupVoid("waitForMonaco", StudioCodeEditor.MonacoReadyTimeoutMs);
-    }
+    private static IRenderedComponent<MudIconButton> FindApplyButton(IRenderedComponent<CodeView> codeView) =>
+        codeView.FindComponents<MudIconButton>()
+            .Single(button => button.Instance.Class?.Contains("code-view-apply", StringComparison.Ordinal) == true);
 
-    private IRenderedComponent<CodeView> RenderCodeView(string json, Func<WorkflowDefinition, Task>? apply = null)
-    {
-        Render<MudPopoverProvider>();
-        return Render<CodeView>(parameters => parameters
-            .Add(x => x.WorkflowDefinitionSerialized, json)
-            .Add(x => x.ApplyWorkflowDefinition, apply));
-    }
+    private static IRenderedComponent<MudSwitch<bool>> FindAutoApplySwitch(IRenderedComponent<CodeView> codeView) =>
+        codeView.FindComponents<MudSwitch<bool>>()
+            .Single(button => button.Instance.Class?.Contains("code-view-auto-apply", StringComparison.Ordinal) == true);
 
     private int CountInvocations(string identifier) =>
         JSInterop.Invocations.Count(invocation =>
             invocation.Identifier.Contains(identifier, StringComparison.OrdinalIgnoreCase));
 
-    private static Task InvokeApplyAsync(CodeView view)
+    private sealed class CodeViewHost : ComponentBase
     {
-        var method = typeof(CodeView).GetMethod("OnApplyClicked", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        return (Task)method.Invoke(view, null)!;
+        public CodeView? View { get; private set; }
+
+        [Parameter] public string Json { get; set; } = string.Empty;
+        [Parameter] public Func<WorkflowDefinition, Task>? Apply { get; set; }
+        [Parameter] public Action<CodeViewHost>? Captured { get; set; }
+
+        protected override void OnInitialized() => Captured?.Invoke(this);
+
+        protected override void BuildRenderTree(RenderTreeBuilder builder)
+        {
+            builder.OpenComponent<CodeView>(0);
+            builder.AddAttribute(1, nameof(CodeView.WorkflowDefinitionSerialized), Json);
+            builder.AddAttribute(2, nameof(CodeView.ApplyWorkflowDefinition), Apply);
+            builder.AddComponentReferenceCapture(3, value => View = (CodeView)value);
+            builder.CloseComponent();
+        }
     }
 
-    private static string? GetPendingJson(CodeView view)
+    private sealed class WaitForMonacoThenInspectHandler : JSRuntimeInvocationHandler
     {
-        var field = typeof(CodeView).GetField("_pendingJson", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        return (string?)field.GetValue(view);
+        private readonly Action _onWaiting;
+
+        public WaitForMonacoThenInspectHandler(Action onWaiting)
+            : base(invocation => string.Equals(invocation.Identifier, "waitForMonaco", StringComparison.Ordinal), isCatchAllHandler: false)
+        {
+            _onWaiting = onWaiting;
+        }
+
+        protected override async Task<IJSVoidResult> HandleAsync(JSRuntimeInvocation invocation)
+        {
+            var task = base.HandleAsync(invocation);
+            _onWaiting();
+            SetVoidResult();
+            return await task;
+        }
     }
-
-    private static bool IsDisabled(AngleSharp.Dom.IElement element) =>
-        HasDisabledMarker(element)
-        || element.QuerySelector("[disabled], [aria-disabled='true'], .mud-disabled, .mud-input-control-readonly") is not null;
-
-    private static bool HasDisabledMarker(AngleSharp.Dom.IElement element) =>
-        element.HasAttribute("disabled")
-        || string.Equals(element.GetAttribute("aria-disabled"), "true", StringComparison.OrdinalIgnoreCase)
-        || element.ClassList.Contains("mud-disabled")
-        || element.ClassList.Contains("mud-input-control-readonly");
 
     private sealed class SilentUserMessageService : IUserMessageService
     {

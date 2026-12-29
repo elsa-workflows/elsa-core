@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using BlazorMonaco.Editor;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
@@ -33,11 +32,10 @@ public class StudioCodeEditor : StandaloneCodeEditor
     public bool IsReady { get; private set; }
 
     /// <summary>
-    /// Raised when <see cref="IsReady"/> changes so parents can re-enable controls and
-    /// apply state that arrived while Monaco was still loading.
+    /// Raised when <see cref="IsReady"/> becomes true so parents can re-enable controls.
     /// </summary>
     [Parameter]
-    public EventCallback<bool> IsReadyChanged { get; set; }
+    public Microsoft.AspNetCore.Components.EventCallback<bool> IsReadyChanged { get; set; }
 
     /// <inheritdoc />
     public override void Dispose()
@@ -53,62 +51,41 @@ public class StudioCodeEditor : StandaloneCodeEditor
     }
 
     /// <inheritdoc />
-    protected override Task OnAfterRenderAsync(bool firstRender)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
         {
-            _ = InitializeWhenMonacoIsReadyAsync();
-            return Task.CompletedTask;
-        }
-
-        if (!IsReady)
-            return Task.CompletedTask;
-
-        return base.OnAfterRenderAsync(firstRender);
-    }
-
-    private async Task InitializeWhenMonacoIsReadyAsync()
-    {
-        try
-        {
-            await WaitUntilMonacoIsReadyAsync();
-            if (_disposed)
-                return;
-
-            await InvokeAsync(async () =>
-            {
-                if (_disposed)
-                    return;
-
-                await base.OnAfterRenderAsync(true);
-                if (_disposed)
-                    return;
-
-                IsReady = true;
-                await IsReadyChanged.InvokeAsync(true);
-            });
-        }
-        catch (JSDisconnectedException)
-        {
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception exception)
-        {
             try
             {
-                await InvokeAsync(() => ExceptionDispatchInfo.Capture(exception).Throw());
-            }
-            catch (ObjectDisposedException)
-            {
+                await WaitUntilMonacoIsReadyAsync();
             }
             catch (JSDisconnectedException)
             {
+                return;
             }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (_disposed)
+                return;
+        }
+        else if (!IsReady)
+        {
+            return;
+        }
+
+        await base.OnAfterRenderAsync(firstRender);
+
+        if (firstRender && !_disposed && !IsReady)
+        {
+            IsReady = true;
+            await IsReadyChanged.InvokeAsync(true);
         }
     }
 
