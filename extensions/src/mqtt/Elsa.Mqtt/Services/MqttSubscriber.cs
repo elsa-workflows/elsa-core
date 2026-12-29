@@ -27,7 +27,9 @@ public class MqttSubscriber : IDisposable
     private readonly TimeSpan _reconnectBaseDelay;
     private HashSet<string> _subscribedTopics = [];
     private int _reconnectAttempts;
+    private long _lastUnmappedWarningTicks;
     private bool _disposed;
+    private const long UnmappedWarningIntervalMs = 30_000;
 
     public MqttSubscriber(
         string connectionName,
@@ -149,6 +151,21 @@ public class MqttSubscriber : IDisposable
     /// Aligns broker subscriptions with the current bindings.
     /// </summary>
     internal Task RefreshSubscriptionsAsync() => UpdateTopicSubscriptionsAsync();
+
+    /// <summary>
+    /// Returns true when an unmapped-topic warning should be logged. The interval is kept here
+    /// because the subscriber outlives the per-message handler scope.
+    /// </summary>
+    internal bool TryBeginUnmappedWarning()
+    {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastUnmappedWarningTicks);
+        if (last != 0 && now - last < UnmappedWarningIntervalMs)
+            return false;
+
+        Interlocked.Exchange(ref _lastUnmappedWarningTicks, now);
+        return true;
+    }
 
     private async Task UpdateTopicSubscriptionsAsync(bool resubscribeAll = false)
     {
