@@ -325,7 +325,7 @@ When a message arrives, it is matched against all registered trigger/bookmark bi
 
 1. **Consumer** — the message's consumer definition ID must match
 2. **Topic** — the message's topic must be in the activity's topics list
-3. **Tenant** — if the workflow trigger has a `TenantId`, the message must carry a matching value in the `Tenant` header (configurable via `TenantHeaderKey`). No `TenantId` = no filtering (backwards-compatible).
+3. **Tenant** — named-tenant bindings require a matching `Tenant` header (configurable via `TenantHeaderKey`). Default-tenant bindings (empty `TenantId`) accept any header unless `RequireEmptyTenantHeaderForDefaultBindings` is true. Shared (`*`) bindings choose the receiving tenant from the header (the default tenant when the header is absent or empty) and never run as `*`.
 4. **Schema Full Name** — if set, `KafkaTransportMessage.SchemaFullName` must match exactly.
 5. **Predicate** — the JavaScript expression is evaluated last.
 
@@ -399,17 +399,15 @@ The module integrates with Elsa's multi-tenancy infrastructure. Each stored trig
 
 ### Trigger-Level Tenant Filtering
 
-When a workflow trigger has a non-null `TenantId`, the module filters incoming messages by the value of the **Tenant header** (default header name: `Tenant`, configurable via `KafkaOptions.TenantHeaderKey`):
+Incoming messages are routed using the **Tenant header** (default header name: `Tenant`, configurable via `KafkaOptions.TenantHeaderKey`). That header is a routing hint, not authentication: producers that can set headers must be trusted.
 
-- Message has no `Tenant` header → trigger is **skipped**
-- Message header value does not match `TenantId` → trigger is **skipped**
-- Exact match → trigger **fires**
-
-Triggers with no `TenantId` are unfiltered — they fire for every matching message regardless of tenant headers. This ensures backwards compatibility with single-tenant deployments.
+- **Named-tenant bindings** require a matching header. A missing or empty header, or a value that does not match, skips the binding.
+- **Default-tenant bindings** (empty `TenantId`) accept every matching message, including those whose header names another tenant. This matches the original trigger behavior. Set `KafkaOptions.RequireEmptyTenantHeaderForDefaultBindings` to `true` so default bindings accept only messages with no header or an empty one.
+- **Shared (`*`) bindings** stay on the worker for every tenant. Each message is delivered to the active tenant named in the header (the default tenant when the header is absent or empty). Delivery never runs as `*`. A tenant override for the same workflow definition hides the shared binding for that tenant. Stopping one tenant does not remove the shared binding.
 
 ### Tenant Context on Invocation
 
-When a trigger fires, the module pushes the trigger's `TenantId` as an ambient tenant context (`ITenantAccessor.PushContext`) before calling `ITriggerInvoker.InvokeAsync`. This ensures Elsa's EF Core query filters resolve to the correct tenant's data during workflow execution.
+When a trigger fires, the module pushes the receiving tenant as an ambient tenant context (`ITenantAccessor.PushContext`) before calling `ITriggerInvoker.InvokeAsync`. This ensures Elsa's EF Core query filters resolve to the correct tenant's data during workflow execution.
 
 ### Changing the Tenant Header Name
 
@@ -417,6 +415,8 @@ When a trigger fires, the module pushes the trigger's `TenantId` as an ambient t
 kafka.ConfigureOptions(options =>
 {
     options.TenantHeaderKey = "X-Tenant-ID";
+    // Optional. Default bindings then ignore messages that name a tenant in the header.
+    // options.RequireEmptyTenantHeaderForDefaultBindings = true;
 });
 ```
 
