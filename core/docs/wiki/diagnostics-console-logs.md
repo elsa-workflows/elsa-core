@@ -13,6 +13,7 @@ This module captures raw process console output only. It does not parse `ILogger
 [ConsoleLogsFeature](../../src/modules/Elsa.Diagnostics.ConsoleLogs/Features/ConsoleLogsFeature.cs):
 
 - registers FastEndpoints assembly
+- registers `ConsoleLogCaptureHostedService` so classic `AddElsa` hosts start capture
 - calls `AddConsoleLogsServices`
 - adds FastEndpoints from the module
 
@@ -20,11 +21,14 @@ This module captures raw process console output only. It does not parse `ILogger
 
 - SignalR
 - `ConsoleLogStream.Core.Options.ConsoleLogOptions`
-- host-owned `ConsoleLogStream.Core` provider, source registry, redaction pipeline, formatter, capture services, and hosted service
+- host-owned `ConsoleLogStream.Core` provider, source registry, redaction pipeline, formatter, and capture services
 - `ConsoleLogContextAccessor` for ambient workflow metadata
 - subscription manager
+- `ConsoleLogCaptureShellInitializer` for CShells hosts
 
-The core hosted service initializes the process-wide `ConsoleLogStream.Core.ConsoleLogStreamHost`. Original stdout and stderr destinations are preserved by the core capture hook.
+Classic hosts start capture through `ConsoleLogCaptureHostedService`. CShells hosts start it through `ConsoleLogCaptureShellInitializer`. `AddConsoleLogsHost()` remains available when enabling capture without `UseConsoleLogs()`; calling it together with `UseConsoleLogs()` registers the hosted service only once.
+
+The hosted service and shell initializer both start the process-wide `ConsoleLogStream.Core.ConsoleLogStreamingHost`. Original stdout and stderr destinations are preserved by the core capture hook.
 
 ## Core Contracts
 
@@ -110,6 +114,8 @@ Map the live hub after routing is configured:
 ```csharp
 app.UseConsoleLogs();
 ```
+
+That documented setup starts capture on classic hosts. `AddConsoleLogsHost()` is optional there and does not start a second capture pipeline.
 
 ## Design Spec
 
