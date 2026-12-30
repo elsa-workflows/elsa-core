@@ -39,18 +39,6 @@ internal sealed class ScriptValueGuardConverter(IJavaScriptValueMapper[] mappers
             return false;
         }
 
-        foreach (var mapper in mappers)
-        {
-            if (mapper.TryMapToJavaScript(value, out var mapped))
-            {
-                if (mapped is IScriptValue)
-                    ProducedScriptValue = true;
-
-                result = mapped is null ? JsValue.Null : JsValue.FromObject(engine, mapped);
-                return true;
-            }
-        }
-
         if (allowLiveDataSetAccess)
         {
             if (DataSetScriptTypes.IsLiveAdoNet(value))
@@ -66,6 +54,18 @@ internal sealed class ScriptValueGuardConverter(IJavaScriptValueMapper[] mappers
 
             result = dataMapped is null ? JsValue.Null : JsValue.FromObject(engine, dataMapped);
             return true;
+        }
+
+        foreach (var mapper in mappers)
+        {
+            if (mapper.TryMapToJavaScript(value, out var mapped))
+            {
+                if (mapped is IScriptValue)
+                    ProducedScriptValue = true;
+
+                result = mapped is null ? JsValue.Null : JsValue.FromObject(engine, mapped);
+                return true;
+            }
         }
 
         if (allowLiveHttpRequestAccess)
