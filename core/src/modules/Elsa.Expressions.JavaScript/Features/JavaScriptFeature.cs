@@ -82,6 +82,7 @@ public class JavaScriptFeature : FeatureBase
             .AddFunctionDefinitionProvider<ActivityOutputFunctionsDefinitionProvider>()
             .AddFunctionDefinitionProvider<RunJavaScriptFunctionsDefinitionProvider>()
             .AddTypeDefinitionProvider<CommonTypeDefinitionProvider>()
+            .AddTypeDefinitionProvider<DataSetScriptTypeDefinitionProvider>()
             .AddTypeDefinitionProvider<VariableTypeDefinitionProvider>()
             .AddTypeDefinitionProvider<WorkflowVariablesTypeDefinitionProvider>()
             .AddVariableDefinitionProvider<WorkflowVariablesVariableProvider>()

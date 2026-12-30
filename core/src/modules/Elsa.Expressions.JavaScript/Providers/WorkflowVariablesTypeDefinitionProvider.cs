@@ -1,5 +1,6 @@
 using Elsa.Extensions;
 using Elsa.Expressions.JavaScript.Extensions;
+using Elsa.Expressions.JavaScript.Interop;
 using Elsa.Expressions.JavaScript.Options;
 using Elsa.Expressions.JavaScript.TypeDefinitions.Abstractions;
 using Elsa.Expressions.JavaScript.TypeDefinitions.Models;
@@ -30,10 +31,19 @@ internal class WorkflowVariablesTypeDefinitionProvider(IOptions<JintOptions> opt
             workflowTypeDefinition.Properties.Add(new PropertyDefinition
             {
                 Name = variable.Name,
-                Type = variableType.Name
+                Type = TypeNameForScript(variableType)
             });
         }
         
         yield return workflowTypeDefinition;
+    }
+
+    private string TypeNameForScript(Type variableType)
+    {
+        if (!options.Value.AllowLiveDataSetAccess && !options.Value.AllowClrAccess
+            && DataSetScriptTypes.RestrictedViewTypeName(variableType) is { } viewName)
+            return viewName;
+
+        return variableType.Name;
     }
 }
