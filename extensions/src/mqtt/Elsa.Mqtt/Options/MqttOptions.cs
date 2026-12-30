@@ -54,4 +54,25 @@ public class MqttOptions
     /// back-off capped at 5 minutes. Defaults to 5 seconds.
     /// </summary>
     public TimeSpan ReconnectBaseDelay { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Optional mapping of MQTT topic filters to tenant IDs. MQTT topics are case-sensitive.
+    /// </summary>
+    /// <remarks>
+    /// When tenancy is enabled, a mapping is required for delivery, including when only one tenant matches the topic.
+    /// Each key is an MQTT topic filter (<c>+</c> / <c>#</c> wildcards allowed); the value is the tenant that owns
+    /// matching traffic. When exactly one mapping matches the incoming topic, only that tenant's bindings run.
+    /// When several mappings match and name different tenants, or when no mapping matches, the message is not delivered.
+    /// Hosts without tenancy still deliver to a sole matching listener.
+    /// Configuration keys are case-insensitive and are split on <c>:</c>, so a topic that contains a colon cannot be
+    /// expressed as a configuration key. MQTT topic matching itself is case-sensitive. The dictionary uses ordinal
+    /// comparison so values written in code preserve MQTT topic case. The default is an empty map.
+    /// </remarks>
+    public Dictionary<string, string> TopicTenantMappings { get; set; } = new();
+
+    /// <summary>
+    /// When tenancy is enabled, unmapped topics are not delivered unless this is <c>true</c>.
+    /// The default is <c>false</c>. Hosts without tenancy ignore this setting and keep the sole-listener behavior.
+    /// </summary>
+    public bool AllowUnmappedSoleListener { get; set; }
 }

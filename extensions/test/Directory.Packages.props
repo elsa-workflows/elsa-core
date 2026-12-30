@@ -1,3 +1,6 @@
 <Project>
   <Import Project="../src/Directory.Packages.props" />
+  <ItemGroup>
+    <PackageVersion Include="MQTTnet.Server" Version="5.1.0.1559" />
+  </ItemGroup>
 </Project>

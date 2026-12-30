@@ -25,9 +25,12 @@ public class MqttSubscriber : IDisposable
     private readonly ConcurrentDictionary<string, MqttBookmarkBinding> _bookmarkBindings = new(StringComparer.OrdinalIgnoreCase);
     private readonly int _maxReconnectAttempts;
     private readonly TimeSpan _reconnectBaseDelay;
+    private readonly CancellationTokenSource _disposeCts = new();
     private HashSet<string> _subscribedTopics = [];
     private int _reconnectAttempts;
+    private long _lastUnmappedWarningTicks;
     private bool _disposed;
+    private const long UnmappedWarningIntervalMs = 30_000;
 
     public MqttSubscriber(
         string connectionName,
@@ -52,14 +55,16 @@ public class MqttSubscriber : IDisposable
     {
         if (!_disposed)
         {
+            _disposed = true;
+
             if (disposing)
             {
+                _disposeCts.Cancel();
+                _disposeCts.Dispose();
                 _mqttClient.ApplicationMessageReceivedAsync -= OnApplicationMessageReceivedAsync;
                 _mqttClient.DisconnectedAsync -= OnDisconnectedAsync;
                 _mqttClient.Dispose();
             }
-
-            _disposed = true;
         }
     }
 
@@ -100,12 +105,19 @@ public class MqttSubscriber : IDisposable
     /// </summary>
     public async Task UnbindTriggersAsync(IEnumerable<string> triggerIds)
     {
+        RemoveTriggerBindings(triggerIds);
+        await UpdateTopicSubscriptionsAsync();
+    }
+
+    /// <summary>
+    /// Removes trigger bindings without talking to the broker.
+    /// </summary>
+    internal void RemoveTriggerBindings(IEnumerable<string> triggerIds)
+    {
         foreach (var id in triggerIds)
         {
             _triggerBindings.TryRemove(id, out _);
         }
-
-        await UpdateTopicSubscriptionsAsync();
     }
 
     /// <summary>
@@ -123,12 +135,39 @@ public class MqttSubscriber : IDisposable
     /// </summary>
     public async Task UnbindBookmarksAsync(IEnumerable<string> bookmarkIds)
     {
+        RemoveBookmarkBindings(bookmarkIds);
+        await UpdateTopicSubscriptionsAsync();
+    }
+
+    /// <summary>
+    /// Removes bookmark bindings without talking to the broker.
+    /// </summary>
+    internal void RemoveBookmarkBindings(IEnumerable<string> bookmarkIds)
+    {
         foreach (var id in bookmarkIds)
         {
             _bookmarkBindings.TryRemove(id, out _);
         }
+    }
 
-        await UpdateTopicSubscriptionsAsync();
+    /// <summary>
+    /// Aligns broker subscriptions with the current bindings.
+    /// </summary>
+    internal Task RefreshSubscriptionsAsync() => UpdateTopicSubscriptionsAsync();
+
+    /// <summary>
+    /// Returns true when an unmapped-topic warning should be logged. The interval is kept here
+    /// because the subscriber outlives the per-message handler scope.
+    /// </summary>
+    internal bool TryBeginUnmappedWarning()
+    {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastUnmappedWarningTicks);
+        if (last != 0 && now - last < UnmappedWarningIntervalMs)
+            return false;
+
+        Interlocked.Exchange(ref _lastUnmappedWarningTicks, now);
+        return true;
     }
 
     private async Task UpdateTopicSubscriptionsAsync(bool resubscribeAll = false)
@@ -174,7 +213,6 @@ public class MqttSubscriber : IDisposable
                 }
 
                 await _mqttClient.UnsubscribeAsync(builder.Build());
-
                 _logger.LogInformation("Unsubscribed from MQTT topics on connection '{Connection}': {Topics}",
                     _connectionName, string.Join(", ", toUnsubscribe));
             }
@@ -212,7 +250,18 @@ public class MqttSubscriber : IDisposable
                 "MQTT connection '{Connection}' was lost (attempt {Attempt}). Reconnecting in {Delay:F0}s.",
                 _connectionName, attempt, delaySeconds);
 
-            await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(delaySeconds), _disposeCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
 
             if (_disposed)
             {
