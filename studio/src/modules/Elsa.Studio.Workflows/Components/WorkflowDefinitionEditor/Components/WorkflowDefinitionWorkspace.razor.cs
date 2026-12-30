@@ -137,6 +137,14 @@ public partial class WorkflowDefinitionWorkspace : IWorkspace
         await DisplayWorkflowDefinitionVersionAsync(definition);
     }
 
+    private async Task OnActivePanelIndexChanged(int index)
+    {
+        _tabIndex = index;
+
+        if (_isCodeViewTab && CodeView is not null)
+            await CodeView.SyncFromEditorUnlessDirtyAsync(WorkflowDefinitionSerialized);
+    }
+
     private async Task OnWorkflowDefinitionPropsUpdated()
     {
         if (WorkflowEditor != null)
