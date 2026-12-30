@@ -88,7 +88,7 @@ public class PublishMqttMessage : Activity<bool>
             return;
         }
 
-        var mqttClient = await mqttClientFactory.CreateClientAsync(connectionName);
+        var mqttClient = await mqttClientFactory.CreateClientAsync(connectionName, context.CancellationToken);
 
         var response = await mqttClient.PublishStringAsync(
             topic: topic!,

@@ -105,6 +105,39 @@ public sealed class WorkflowInstanceDetailsLogPersistenceTests : BunitContext, I
         Assert.Contains("Include", row.TextContent);
     }
 
+    [Fact]
+    public void DetailsTabsAreNarrowerThanMudBlazorDefaultSoTheLabelFitsA1280Pane()
+    {
+        var definition = new WorkflowDefinition
+        {
+            Id = "version-1",
+            DefinitionId = "definition-1",
+            Name = "Order"
+        };
+        var instance = new WorkflowInstance
+        {
+            Id = "instance-1",
+            DefinitionId = definition.DefinitionId,
+            DefinitionVersionId = definition.Id,
+            Version = 1,
+            Status = WorkflowStatus.Finished,
+            SubStatus = WorkflowSubStatus.Finished,
+            WorkflowState = new WorkflowState(),
+            CreatedAt = DateTimeOffset.Parse("2024-04-18T08:17:36Z"),
+            UpdatedAt = DateTimeOffset.Parse("2024-04-18T08:17:36Z"),
+            FinishedAt = DateTimeOffset.Parse("2024-04-18T08:17:36Z")
+        };
+
+        var cut = Render<WorkflowInstanceDetails>(parameters => parameters
+            .Add(x => x.WorkflowDefinition, definition)
+            .Add(x => x.WorkflowInstance, instance));
+        var tabs = cut.FindComponent<MudTabs>();
+
+        Assert.Equal("100px", tabs.Instance.MinimumTabWidth);
+        Assert.Contains("Details", cut.Find(".mud-tab").TextContent);
+        Assert.Contains("min-width:100px", (cut.Find(".mud-tab").GetAttribute("style") ?? string.Empty).Replace(" ", ""), StringComparison.OrdinalIgnoreCase);
+    }
+
     private sealed class ClipboardStub : IClipboard
     {
         public Task CopyText(string text, CancellationToken cancellationToken = default) => Task.CompletedTask;

@@ -9,7 +9,7 @@
 
         <MudField Variant="Variant.Outlined" Label="@DisplayName" HelperText="@Description" Margin="Margin.Dense"
                   Class="@(DisplayCodeEditor ? "d-block" : "d-none")" Disabled="ReadOnly">
-            <StandaloneCodeEditor @ref="_monacoEditor"
+            <StudioCodeEditor @ref="_monacoEditor"
                                   Id="@_monacoEditorId"
                                   ConstructionOptions="ConfigureMonacoEditor"
                                   CssClass="studio-expression-input-monaco-editor"

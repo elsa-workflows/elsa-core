@@ -258,6 +258,7 @@
       "extensions/test/modules/servicebus/Elsa.ServiceBus.MassTransit.UnitTests/Elsa.ServiceBus.MassTransit.UnitTests.csproj",
       "extensions/test/modules/servicebus/Elsa.ServiceBus.Rebus.UnitTests/Elsa.ServiceBus.Rebus.UnitTests.csproj",
       "extensions/test/modules/slack/Elsa.Slack.Tests/Elsa.Slack.Tests.csproj",
+      "extensions/test/modules/sql/Elsa.Sql.UnitTests/Elsa.Sql.UnitTests.csproj",
       "extensions/test/workbench/Elsa.TestServer.Web/Elsa.TestServer.Web.csproj",
       "studio/react/dotnet/Elsa.ReactStudio.Host/Elsa.ReactStudio.Host.csproj",
       "studio/react/dotnet/Elsa.ReactStudio/Elsa.ReactStudio.csproj",

@@ -7,7 +7,7 @@
 @inject ILocalizer Localizer
 @inherits StudioComponentBase
 
-<MudTabs Elevation="0" ApplyEffectsToContainer="true">
+<MudTabs Elevation="0" ApplyEffectsToContainer="true" MinimumTabWidth="100px">
     <MudTabPanel Text="@Localizer["Properties"]">
         <PropertiesTab WorkflowDefinition="@WorkflowDefinition" WorkflowDefinitionUpdated="WorkflowDefinitionUpdated"/>
     </MudTabPanel>

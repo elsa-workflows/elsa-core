@@ -71,16 +71,19 @@ public class SqlSingleValue : Activity
         if (string.IsNullOrWhiteSpace(command))
             return;
 
+        var client = Client.GetOrDefault(context);
+        var connectionString = ConnectionString.GetOrDefault(context);
+
         // Get and execute the SQL evaluator.
         var evaluator = context.GetRequiredService<ISqlEvaluator>();
-        var evaluatedQuery = await evaluator.EvaluateAsync(command, context.ExpressionExecutionContext, new ExpressionEvaluatorOptions(), context.CancellationToken);
+        var evaluatedQuery = await evaluator.EvaluateAsync(command, context.ExpressionExecutionContext, new ExpressionEvaluatorOptions(), client, connectionString, context.CancellationToken);
 
         // Create client
         var factory = context.GetRequiredService<ISqlClientFactory>();
-        var client = factory.CreateClient(Client.GetOrDefault(context), ConnectionString.GetOrDefault(context));
+        var sqlClient = factory.CreateClient(client, connectionString);
 
         // Execute command
-        var result = await client.ExecuteScalarAsync(evaluatedQuery);
+        var result = await sqlClient.ExecuteScalarAsync(evaluatedQuery);
         context.Set(Result, result);
 
         await CompleteAsync(context);
