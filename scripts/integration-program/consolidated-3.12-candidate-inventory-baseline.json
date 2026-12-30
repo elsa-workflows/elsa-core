@@ -1,6 +1,6 @@
 {
   "evidence": {
-    "exclusion_count": 144,
+    "exclusion_count": 145,
     "package_count": 256,
     "scope": "Evaluated 3.12.0 inventory for review. Package bytes require the sealed candidate and consumer checks.",
     "source_commit": "7340c785f683b96a7e64b401e7ee66fc6d691ff4",
@@ -565,6 +565,11 @@
     {
       "id": "Elsa.ServiceBus.AzureServiceBus.ComponentTests",
       "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.AzureServiceBus.ComponentTests/Elsa.ServiceBus.AzureServiceBus.ComponentTests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
+      "id": "Elsa.ServiceBus.Kafka.UnitTests",
+      "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.Kafka.UnitTests/Elsa.ServiceBus.Kafka.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
