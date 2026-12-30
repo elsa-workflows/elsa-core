@@ -27,6 +27,7 @@ public partial class ExpressionEditor : IDisposable
     private readonly RateLimitedFunc<Expression, Task> _throttledValueChanged;
     private ICollection<ExpressionDescriptor> _expressionDescriptors = new List<ExpressionDescriptor>();
     private TaskCompletionSource<bool>? _initializationTcs;
+    private int _syntaxSelectionsWhilePending;
 
     /// <inheritdoc />
     public ExpressionEditor()
@@ -105,13 +106,17 @@ public partial class ExpressionEditor : IDisposable
     /// <param name="expression">The expression to update the editor with. Can be null.</param>
     public async Task UpdateAsync(Expression? expression)
     {
+        var syntaxSelectionsWhenStarted = _syntaxSelectionsWhilePending;
+
         if (!_isInitialized || _monacoEditor == null)
         {
             _initializationTcs ??= new();
             await _initializationTcs.Task;
         }
 
-        await UpdateMonacoEditorAsync(expression);
+        var keepSelectedType = _syntaxSelectionsWhilePending != syntaxSelectionsWhenStarted;
+        await UpdateMonacoEditorAsync(expression, keepSelectedType);
+        StateHasChanged();
     }
 
     /// <inheritdoc />
@@ -124,7 +129,7 @@ public partial class ExpressionEditor : IDisposable
 
     private async Task UpdateMonacoLanguageAsync()
     {
-        if (_monacoEditor == null)
+        if (_monacoEditor is not StudioCodeEditor { IsReady: true })
             return;
 
         if (SelectedExpressionDescriptor?.Type == null)
@@ -133,7 +138,7 @@ public partial class ExpressionEditor : IDisposable
         if (string.IsNullOrWhiteSpace(MonacoLanguage))
             return;
 
-        var model = await _monacoEditor!.GetModel();
+        var model = await _monacoEditor.GetModel();
         await Global.SetModelLanguage(JSRuntime, model, MonacoLanguage);
         await RunMonacoHandlersAsync(_monacoEditor);
     }
@@ -173,9 +178,11 @@ public partial class ExpressionEditor : IDisposable
         };
     }
 
-    private async Task OnSyntaxSelectedAsync(string? syntax)
+    internal async Task OnSyntaxSelectedAsync(string? syntax)
     {
         _selectedExpressionType = syntax;
+        if (!_isInitialized || _monacoEditor == null)
+            _syntaxSelectionsWhilePending++;
 
         var value = Expression?.Value?.ToString() ?? "";
         var expressionType = syntax ?? DefaultOption;
@@ -227,14 +234,14 @@ public partial class ExpressionEditor : IDisposable
         await UpdateMonacoEditorAsync(Expression);
     }
 
-    private async Task UpdateMonacoEditorAsync(Expression? expression)
+    private async Task UpdateMonacoEditorAsync(Expression? expression, bool keepSelectedType = false)
     {
+        if (!keepSelectedType && expression?.Type != null)
+            _selectedExpressionType = expression.Type;
+
         _isInternalContentChange = true;
         var model = await _monacoEditor!.GetModel();
         var expressionText = expression?.Value?.ToString() ?? string.Empty;
-
-        if (expression?.Type != null)
-            _selectedExpressionType = expression.Type;
 
         _lastMonacoEditorContent = expressionText;
         await model.SetValue(expressionText);
@@ -284,7 +291,8 @@ public partial class ExpressionEditor : IDisposable
             if (ExpressionChanged != null)
                 await ExpressionChanged.Invoke(Expression);
 
-            await UpdateMonacoEditorAsync(Expression);
+            if (_monacoEditor is StudioCodeEditor { IsReady: true })
+                await UpdateMonacoEditorAsync(Expression);
         }
     }
 
