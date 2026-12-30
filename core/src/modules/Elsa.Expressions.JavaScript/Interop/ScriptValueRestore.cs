@@ -1,4 +1,3 @@
-using System.Dynamic;
 using System.Runtime.CompilerServices;
 using Elsa.Expressions.JavaScript.ObjectConverters;
 using Jint;
@@ -39,12 +38,20 @@ internal static class ScriptValueRestore
             return RestoreArray((object[])value, seen);
         }
 
-        if (type == typeof(ExpandoObject))
+        if (value is IDictionary<string, object> objects && !objects.IsReadOnly)
         {
             if (!seen.Add(value))
                 return value;
 
-            return RestoreExpando((IDictionary<string, object>)value, seen);
+            return RestoreDictionary(objects, seen);
+        }
+
+        if (value is IDictionary<string, object?> nullableObjects && !nullableObjects.IsReadOnly)
+        {
+            if (!seen.Add(value))
+                return value;
+
+            return RestoreDictionary(nullableObjects, seen);
         }
 
         return value;
@@ -63,14 +70,14 @@ internal static class ScriptValueRestore
         return array;
     }
 
-    private static object RestoreExpando(IDictionary<string, object> dictionary, HashSet<object> seen)
+    private static object RestoreDictionary<TValue>(IDictionary<string, TValue> dictionary, HashSet<object> seen)
     {
         foreach (var key in dictionary.Keys.ToList())
         {
             var current = dictionary[key];
             var restored = Walk(current, seen);
             if (!ReferenceEquals(current, restored))
-                dictionary[key] = restored!;
+                dictionary[key] = (TValue)restored!;
         }
 
         return dictionary;
