@@ -192,10 +192,13 @@ public partial class WorkflowEditor : WorkflowEditorComponentBase, INotification
             await _diagramDesigner.LoadActivityAsync(workflowDefinition.Root);
 
             var selectedId = SelectedActivityId;
+            JsonObject? found = null;
             if (!string.IsNullOrEmpty(selectedId))
-                await RefreshSelectedActivityAsync(selectedId);
+                found = await FindActivityByIdAsync(workflowDefinition.Root, selectedId);
 
-            if (SelectedActivity is null || SelectedActivity.GetId() != selectedId)
+            if (found != null)
+                await RefreshSelectedActivityAsync(selectedId!);
+            else
                 await SelectActivityAsync(workflowDefinition.Root);
         }
 
@@ -655,13 +658,6 @@ public partial class WorkflowEditor : WorkflowEditorComponentBase, INotification
 
             // Only call StateHasChanged once to update the UI without disrupting focus
             await InvokeAsync(StateHasChanged);
-        }
-        else
-        {
-            // The applied graph no longer contains this activity. Clear so callers fall back to the root.
-            SelectedActivity = null;
-            SelectedActivityId = null;
-            ActivityDescriptor = null;
         }
     }
 
