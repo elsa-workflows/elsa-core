@@ -90,6 +90,6 @@ public class HttpRequestSnapshotTests
         Assert.Equal("/widgets/1", snapshot.Path.Value);
         Assert.Equal("?q=red", snapshot.QueryString.Value);
         Assert.Equal("example.com", snapshot.Host.Value);
-        Assert.Equal(IPAddress.Parse("203.0.113.5"), snapshot.HttpContext?.Connection.RemoteIpAddress);
+        Assert.Equal("203.0.113.5", snapshot.HttpContext?.Connection.RemoteIpAddress);
     }
 }

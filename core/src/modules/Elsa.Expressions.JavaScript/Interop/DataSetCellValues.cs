@@ -7,6 +7,9 @@ internal static class DataSetCellValues
         if (value is null or DBNull)
             return null;
 
+        if (value is byte[] bytes)
+            return (byte[])bytes.Clone();
+
         if (IsPassThrough(value))
             return value;
 
@@ -28,6 +31,5 @@ internal static class DataSetCellValues
             or TimeSpan
             or Guid
             or decimal
-            or byte[]
             || value.GetType().IsPrimitive;
 }

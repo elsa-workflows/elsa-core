@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Net;
 using Elsa.Expressions.JavaScript.Interop;
 using Microsoft.AspNetCore.Http;
 
@@ -15,11 +14,12 @@ internal sealed class HttpConnectionSnapshot : IScriptValue
     public HttpConnectionSnapshot(ConnectionInfo connection)
     {
         _original = connection;
-        RemoteIpAddress = connection.RemoteIpAddress;
+        // Store the address as a string so scripts can still call toString() while writes cannot reach the original IPAddress.
+        RemoteIpAddress = connection.RemoteIpAddress?.ToString();
         RemotePort = connection.RemotePort;
     }
 
-    public IPAddress? RemoteIpAddress { get; }
+    public string? RemoteIpAddress { get; }
     public int RemotePort { get; }
 
     bool IScriptValue.TryGetOriginal([NotNullWhen(true)] out object? original)
