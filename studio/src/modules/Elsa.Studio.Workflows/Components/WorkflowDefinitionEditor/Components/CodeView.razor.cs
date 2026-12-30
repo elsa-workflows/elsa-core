@@ -57,7 +57,9 @@ public partial class CodeView : IDisposable
     /// <inheritdoc/>
     protected override void OnInitialized()
     {
-        _throttledValueChanged = Debouncer.Debounce(UpdateEditorFromCodeViewAsync, TimeSpan.FromMilliseconds(500));
+        _throttledValueChanged = Debouncer.Debounce(
+            () => InvokeAsync(() => UpdateEditorFromCodeViewAsync(notifyIfUnchanged: false)),
+            TimeSpan.FromMilliseconds(500));
         _lastMonacoEditorContent = WorkflowDefinitionSerialized;
     }
 
@@ -74,23 +76,6 @@ public partial class CodeView : IDisposable
             return;
 
         await SetMonacoValueAsync(json);
-    }
-
-    /// <summary>
-    /// Refreshes the Monaco buffer from the designer when the user has no unapplied JSON edits.
-    /// Keeps unsaved Code View edits instead of overwriting them with designer state.
-    /// </summary>
-    internal async Task SyncFromEditorUnlessDirtyAsync(string json)
-    {
-        if (!EditorIsReady || _monacoEditor is null)
-            return;
-
-        var current = await _monacoEditor.GetValue();
-        if (!string.Equals(current, _lastMonacoEditorContent, StringComparison.Ordinal)
-            && !string.Equals(current, json, StringComparison.Ordinal))
-            return;
-
-        await UpdateCodeViewFromEditorAsync(json);
     }
 
     private StandaloneEditorConstructionOptions ConfigureMonacoEditor(StandaloneCodeEditor editor)
@@ -134,8 +119,7 @@ public partial class CodeView : IDisposable
             return;
 
         // Content-changed can arrive after a programmatic SetValue over JS interop, and Monaco
-        // also fires it on pane resize. Skip identical content so those do not auto-apply or
-        // show "No changes to apply".
+        // also fires it on pane resize. Skip identical content so those do not auto-apply.
         var value = await _monacoEditor!.GetValue();
         if (string.Equals(value, _lastMonacoEditorContent, StringComparison.Ordinal))
             return;
@@ -154,7 +138,7 @@ public partial class CodeView : IDisposable
             UserMessageService.ShowSnackbarTextMessage(Localizer["Changes applied"], Severity.Success);
     }
 
-    private async Task<bool> UpdateEditorFromCodeViewAsync()
+    private async Task<bool> UpdateEditorFromCodeViewAsync(bool notifyIfUnchanged = true)
     {
         if (!EditorIsReady)
             return false;
@@ -162,7 +146,8 @@ public partial class CodeView : IDisposable
         var value = await _monacoEditor!.GetValue();
         if (string.Equals(value, _lastMonacoEditorContent))
         {
-            UserMessageService.ShowSnackbarTextMessage(Localizer["No changes to apply"], Severity.Info);
+            if (notifyIfUnchanged)
+                UserMessageService.ShowSnackbarTextMessage(Localizer["No changes to apply"], Severity.Info);
             return false;
         }
 
@@ -211,6 +196,8 @@ public partial class CodeView : IDisposable
 
     private async Task SetMonacoValueAsync(string json)
     {
+        // GetValue during SetValue can still return the previous document, so identical-content
+        // skipping is not enough to ignore the event that fires while this write is in flight.
         _isInternalContentChange = true;
         try
         {

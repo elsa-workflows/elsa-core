@@ -30,15 +30,25 @@ namespace Elsa.Studio.Workflows.Tests;
 public sealed class WorkflowDefinitionEditorParameterLifecycleTests
 {
     [Fact]
-    public async Task WorkspaceKeepsDesignerAndCodeViewPanelsAlive()
+    public async Task WorkspaceKeepsTheSameDesignerInstanceWhenSwitchingToCodeView()
     {
         await using var context = CreateContext();
         var definition = CreateDefinition("initial", "version-1");
         var cut = RenderWorkspace(context, definition, definition);
 
         Assert.True(cut.FindComponent<MudDynamicTabs>().Instance.KeepPanelsAlive);
-        Assert.NotNull(cut.FindComponent<WorkflowEditor>());
+        var editor = cut.FindComponent<WorkflowEditor>().Instance;
+        Assert.Empty(cut.FindComponents<CodeView>());
+
+        cut.FindAll(".tabs-root .mud-tab")[1].Click();
+
+        Assert.Same(editor, cut.FindComponent<WorkflowEditor>().Instance);
         Assert.NotNull(cut.FindComponent<CodeView>());
+
+        cut.FindAll(".tabs-root .mud-tab")[0].Click();
+
+        Assert.Same(editor, cut.FindComponent<WorkflowEditor>().Instance);
+        Assert.Empty(cut.FindComponents<CodeView>());
     }
 
     [Fact]

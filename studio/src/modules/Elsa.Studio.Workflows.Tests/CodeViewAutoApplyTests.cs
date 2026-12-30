@@ -32,14 +32,13 @@ public sealed class CodeViewAutoApplyTests : BunitContext, IAsyncLifetime
         Services.AddLogging();
         Services.AddSingleton<ILocalizer, TestLocalizer>();
         Services.AddSingleton<IUserMessageService>(_messages);
-        Services.AddSingleton(_messages);
     }
 
     Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
     async Task IAsyncLifetime.DisposeAsync() => await base.DisposeAsync();
 
     [Fact]
-    public async Task DelayedContentChangedAfterPropertiesUpdate_DoesNotApplyOrWarn_AndLaterUserEditApplies()
+    public async Task DelayedContentChangedAfterPropertiesUpdate_DoesNotApplyOrWarn_AndLaterUserEditAutoApplies()
     {
         var applied = new List<string>();
         var cut = RenderCodeView(json =>
@@ -56,14 +55,14 @@ public sealed class CodeViewAutoApplyTests : BunitContext, IAsyncLifetime
         Assert.DoesNotContain("No changes to apply", _messages.Messages);
 
         _monacoValue = UserJson;
-        await cut.Find("button.code-view-apply").ClickAsync();
+        await RaiseContentChangedAndWaitForDebounceAsync(cut);
 
         Assert.Equal(["from-user"], applied);
         Assert.DoesNotContain("No changes to apply", _messages.Messages);
     }
 
     [Fact]
-    public async Task DelayedContentChangedAfterReload_DoesNotApplyOrWarn_AndLaterUserEditApplies()
+    public async Task DelayedContentChangedAfterReload_DoesNotApplyOrWarn_AndLaterUserEditAutoApplies()
     {
         var applied = new List<string>();
         var cut = RenderCodeView(json =>
@@ -84,25 +83,10 @@ public sealed class CodeViewAutoApplyTests : BunitContext, IAsyncLifetime
         Assert.DoesNotContain("No changes to apply", _messages.Messages);
 
         _monacoValue = UserJson;
-        await cut.Find("button.code-view-apply").ClickAsync();
+        await RaiseContentChangedAndWaitForDebounceAsync(cut);
 
         Assert.Equal(["from-user"], applied);
         Assert.DoesNotContain("No changes to apply", _messages.Messages);
-    }
-
-    [Fact]
-    public async Task SyncFromEditorUnlessDirty_KeepsUnsavedEdits_AndRefreshesWhenClean()
-    {
-        var cut = RenderCodeView(_ => Task.CompletedTask);
-
-        _monacoValue = UserJson;
-        await cut.InvokeAsync(() => cut.Instance.SyncFromEditorUnlessDirtyAsync(PropsJson));
-        Assert.Equal(UserJson, _monacoValue);
-
-        _monacoValue = SeedJson;
-        await cut.InvokeAsync(() => cut.Instance.UpdateCodeViewFromEditorAsync(SeedJson));
-        await cut.InvokeAsync(() => cut.Instance.SyncFromEditorUnlessDirtyAsync(PropsJson));
-        Assert.Equal(PropsJson, GetLastSetValue());
     }
 
     [Fact]
@@ -127,13 +111,15 @@ public sealed class CodeViewAutoApplyTests : BunitContext, IAsyncLifetime
     private static Task RaiseContentChangedAsync(IRenderedComponent<CodeView> cut) =>
         cut.InvokeAsync(() => cut.FindComponent<StudioCodeEditor>().Instance.OnDidChangeModelContent.InvokeAsync(new ModelContentChangedEvent()));
 
-    private string? GetLastSetValue()
+    /// <summary>
+    /// The trailing debounce runs on a timer thread and marshals back with <c>InvokeAsync</c>.
+    /// bUnit does not pump that queue until the test thread re-enters the renderer.
+    /// </summary>
+    private static async Task RaiseContentChangedAndWaitForDebounceAsync(IRenderedComponent<CodeView> cut)
     {
-        var set = JSInterop.Invocations
-            .Where(invocation => invocation.Identifier.Contains("setValue", StringComparison.OrdinalIgnoreCase))
-            .Select(invocation => invocation.Arguments.ElementAtOrDefault(1)?.ToString())
-            .LastOrDefault(value => !string.IsNullOrEmpty(value));
-        return set;
+        await RaiseContentChangedAsync(cut);
+        await Task.Delay(750);
+        await cut.InvokeAsync(() => { });
     }
 
     private sealed class CurrentValueHandler : JSRuntimeInvocationHandler<string>

@@ -76,11 +76,14 @@
                                     ShowCloseIcon="false"
                                     Style="height:100%;">
                         <div class="code-tab-content">
-                            <CodeView @ref="CodeView"
-                                      @bind-AutoApply="_autoApply"
-                                      IsReadOnly="IsReadOnly"
-                                      WorkflowDefinitionSerialized="@WorkflowDefinitionSerialized"
-                                      ApplyWorkflowDefinition="OnApplyWorkflowDefinition" />
+                            @if (_isCodeViewTab)
+                            {
+                                <CodeView @ref="CodeView"
+                                          @bind-AutoApply="_autoApply"
+                                          IsReadOnly="IsReadOnly"
+                                          WorkflowDefinitionSerialized="@WorkflowDefinitionSerialized"
+                                          ApplyWorkflowDefinition="OnApplyWorkflowDefinition" />
+                            }
                         </div>
                     </MudTabPanel>
                 </MudDynamicTabs>
