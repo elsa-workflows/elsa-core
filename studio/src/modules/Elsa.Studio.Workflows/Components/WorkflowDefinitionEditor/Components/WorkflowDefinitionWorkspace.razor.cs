@@ -25,6 +25,7 @@ public partial class WorkflowDefinitionWorkspace : IWorkspace
     private WorkflowDefinition? _lastIncomingWorkflowDefinition;
     private WorkflowDefinition? _lastIncomingSelectedWorkflowDefinition;
     private long _workflowDefinitionReloadVersion;
+    private long _codeViewVersion;
     private WorkflowEditor WorkflowEditor { get; set; } = null!;
     private CodeView CodeView { get; set; } = null!;
 
@@ -65,7 +66,11 @@ public partial class WorkflowDefinitionWorkspace : IWorkspace
     public string? SelectedActivityId => WorkflowEditor?.SelectedActivityId;
 
     /// Gets the workflow definition serialized as a formatted JSON string.
-    public string WorkflowDefinitionSerialized => JsonSerializer.Serialize(WorkflowEditor?.WorkflowDefinition ?? _workflowDefinition, new JsonSerializerOptions { WriteIndented = true });
+    /// Prefer the selected version: the editor @ref still holds the previous definition while a replacement is rendered,
+    /// and a stale editor remains after Version History swaps in the read-only viewer.
+    public string WorkflowDefinitionSerialized => JsonSerializer.Serialize(
+        _selectedWorkflowDefinition ?? WorkflowEditor?.WorkflowDefinition ?? _workflowDefinition,
+        new JsonSerializerOptions { WriteIndented = true });
 
     /// <inheritdoc />
     protected override void OnInitialized()
@@ -97,6 +102,7 @@ public partial class WorkflowDefinitionWorkspace : IWorkspace
 
         _selectedWorkflowDefinition = SelectedWorkflowDefinition ?? _workflowDefinition;
         _workflowDefinitionReloadVersion++;
+        _codeViewVersion++;
     }
 
     /// Displays the specified workflow definition version.
@@ -109,6 +115,7 @@ public partial class WorkflowDefinitionWorkspace : IWorkspace
             WorkflowEditor.InvalidateWorkflowDefinitionOperations();
 
         _workflowDefinitionReloadVersion++;
+        _codeViewVersion++;
         _selectedWorkflowDefinition = workflowDefinition;
 
         if (workflowDefinition.IsLatest)
@@ -135,6 +142,23 @@ public partial class WorkflowDefinitionWorkspace : IWorkspace
         var definitionId = _workflowDefinition!.DefinitionId;
         var definition = (await WorkflowDefinitionService.FindByDefinitionIdAsync(definitionId, VersionOptions.Latest))!;
         await DisplayWorkflowDefinitionVersionAsync(definition);
+    }
+
+    private async Task OnActivePanelIndexChanged(int index)
+    {
+        // Blazor does not clear @ref when WorkflowEditor is replaced by the read-only viewer,
+        // so skip capture on a disposed or read-only editor (Version History of a prior version).
+        if (index == 1 && _tabIndex != 1 && !IsReadOnly && WorkflowEditor is not null)
+        {
+            if (!await WorkflowEditor.TryCaptureDiagramIntoDefinitionAsync())
+            {
+                _tabIndex = 0;
+                await InvokeAsync(StateHasChanged);
+                return;
+            }
+        }
+
+        _tabIndex = index;
     }
 
     private async Task OnWorkflowDefinitionPropsUpdated()
