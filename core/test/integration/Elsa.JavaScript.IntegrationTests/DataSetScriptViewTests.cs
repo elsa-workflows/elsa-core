@@ -370,7 +370,10 @@ public class DataSetScriptViewTests(ITestOutputHelper testOutputHelper)
         Assert.Contains("Select: (filterExpression: string, sort?: string) => DataRow[];", generated);
         Assert.Contains("IsNull: (column: string | number) => boolean;", generated);
         Assert.Contains("[index: number]: DataTable;", generated);
-        Assert.Contains("[name: string]: DataTable | null;", generated);
+        Assert.Contains("[index: number]: DataColumn;", generated);
+        Assert.Contains("[name: string]: any;", generated);
+        Assert.DoesNotContain("[name: string]: DataTable | null;", generated);
+        Assert.DoesNotContain("[name: string]: DataColumn | null;", generated);
         Assert.Contains("[Symbol.iterator]: () => Iterator<DataTable>;", generated);
         Assert.DoesNotContain("Select: (filterExpression: string) => DataRow[];", generated);
     }
