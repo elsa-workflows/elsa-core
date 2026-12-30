@@ -37,13 +37,15 @@
             @if (_selectedWorkflowDefinition != null)
             {
                 <MudDynamicTabs @ref="@_dynamicTabs"
-                                @bind-ActivePanelIndex="@_tabIndex"
+                                ActivePanelIndex="_tabIndex"
+                                ActivePanelIndexChanged="OnActivePanelIndexChanged"
                                 Class="tabs-root"
                                 MinimumTabWidth="100px"
                                 AddIconClass="d-none"
                                 AddIconToolTip="@Localizer["Click to open a new workflow tab"]"
                                 CloseIconToolTip="@Localizer["Close workflow"]"
                                 Elevation="0"
+                                KeepPanelsAlive="true"
                                 ApplyEffectsToContainer>
 
                     <MudTabPanel Icon="@Icons.Material.Outlined.AccountTree"

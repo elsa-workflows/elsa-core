@@ -67,19 +67,30 @@ public partial class CodeView : IDisposable
     /// <param name="json">The JSON string representing the new content to display in the code editor.</param>
     public async Task UpdateCodeViewFromEditorAsync(string json)
     {
-        if (!EditorIsReady)
+        if (!EditorIsReady || _monacoEditor is null)
             return;
 
-        _isInternalContentChange = true;
-        if (_monacoEditor is null)
-            return;
-
-        var model = await _monacoEditor.GetModel();
         if (json == _lastMonacoEditorContent)
             return;
 
-        _lastMonacoEditorContent = json;
-        await model.SetValue(json);
+        await SetMonacoValueAsync(json);
+    }
+
+    /// <summary>
+    /// Refreshes the Monaco buffer from the designer when the user has no unapplied JSON edits.
+    /// Keeps unsaved Code View edits instead of overwriting them with designer state.
+    /// </summary>
+    internal async Task SyncFromEditorUnlessDirtyAsync(string json)
+    {
+        if (!EditorIsReady || _monacoEditor is null)
+            return;
+
+        var current = await _monacoEditor.GetValue();
+        if (!string.Equals(current, _lastMonacoEditorContent, StringComparison.Ordinal)
+            && !string.Equals(current, json, StringComparison.Ordinal))
+            return;
+
+        await UpdateCodeViewFromEditorAsync(json);
     }
 
     private StandaloneEditorConstructionOptions ConfigureMonacoEditor(StandaloneCodeEditor editor)
@@ -120,6 +131,13 @@ public partial class CodeView : IDisposable
     private async Task OnMonacoContentChangedAsync(ModelContentChangedEvent e)
     {
         if (_isInternalContentChange || !AutoApply || IsReadOnly || !EditorIsReady)
+            return;
+
+        // Content-changed can arrive after a programmatic SetValue over JS interop, and Monaco
+        // also fires it on pane resize. Skip identical content so those do not auto-apply or
+        // show "No changes to apply".
+        var value = await _monacoEditor!.GetValue();
+        if (string.Equals(value, _lastMonacoEditorContent, StringComparison.Ordinal))
             return;
 
         if (_throttledValueChanged is not null)
@@ -191,15 +209,27 @@ public partial class CodeView : IDisposable
         }
     }
 
+    private async Task SetMonacoValueAsync(string json)
+    {
+        _isInternalContentChange = true;
+        try
+        {
+            var model = await _monacoEditor!.GetModel();
+            _lastMonacoEditorContent = json;
+            await model.SetValue(json);
+        }
+        finally
+        {
+            _isInternalContentChange = false;
+        }
+    }
+
     private async Task ReloadMonacoClick()
     {
         if (!EditorIsReady)
             return;
 
-        _isInternalContentChange = true;
-        var model = await _monacoEditor!.GetModel();
-        await model.SetValue(WorkflowDefinitionSerialized);
-        _lastMonacoEditorContent = WorkflowDefinitionSerialized;
+        await SetMonacoValueAsync(WorkflowDefinitionSerialized);
     }
 
     private async Task OnAutoApplyChanged(bool value)
