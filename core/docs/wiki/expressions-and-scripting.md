@@ -48,6 +48,23 @@ elsa.UseJavaScript(options =>
 
 By default the evaluator applies a 30-second execution timeout and Jint's native stack-overflow guard, so a runaway loop or unbounded recursion fails the expression instead of occupying the thread forever or ending the host process. [JintOptions](../../src/modules/Elsa.Expressions.JavaScript/Options/JintOptions.cs) also exposes opt-in statement, memory and recursion-count limits.
 
+### HTTP request view
+
+JavaScript expressions that read an inbound HTTP request receive a read-only view of that request by default. Method, path, host, query, route values, and non-credential headers are available. Body, form, cookies, features, request services, and the live response are not on the view — use `ParsedContent`, `Files`, and `WriteHttpResponse` instead.
+
+C# activity code, Variable/Input/Output expressions, and C# or Python scripts still receive the live `HttpRequest`. The live object gives broad access to the server. Turn live request access on for JavaScript only when every workflow author is trusted with that object.
+
+Opt in from code, configuration, or a shell feature:
+
+```csharp
+elsa.UseJavaScript(options => options.AllowLiveHttpRequestAccess = true);
+```
+
+- Configuration: `JavaScript:AllowLiveHttpRequestAccess` (env `JavaScript__AllowLiveHttpRequestAccess`)
+- Shell: JavaScript Expressions → Allow Live HTTP Request Access
+
+`AllowClrAccess=true` also keeps the live request. `AllowConfigurationAccess` does not.
+
 Additional JavaScript libraries are in [Elsa.Expressions.JavaScript.Libraries](../../src/modules/Elsa.Expressions.JavaScript.Libraries), including Lodash, Lodash FP, and Moment feature packages.
 
 ## CSharp
@@ -87,6 +104,8 @@ Python.NET hardening is part of the broader script execution security tracking i
 - `keys`
 
 The reference server configures the Fluid encoder to `HtmlEncoder.Default`.
+
+Liquid templates use the same read-only HTTP request view by default. Opt in with `FluidOptions.AllowLiveHttpRequestAccess`, `Liquid:AllowLiveHttpRequestAccess` (env `Liquid__AllowLiveHttpRequestAccess`), or the Liquid shell setting. The live object gives broad access to the server. `AllowConfigurationAccess` does not keep the live request.
 
 ## Expression Descriptors
 
