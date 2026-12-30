@@ -738,23 +738,30 @@ public class TriggerMqttWorkflowsTenantTests
             accessor,
             tenantsOptions: Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true }));
 
-        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
-            await manager.BindBookmarksAsync([Bookmark("bm-a", "tenant-a", ["orders"])]);
+        try
+        {
+            using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+                await manager.BindBookmarksAsync([Bookmark("bm-a", "tenant-a", ["orders"])]);
 
-        await PublishMqttAsync(port, "orders", "one");
-        await gate.WaitAsync();
-        Assert.Equal(["tenant-a"], seen);
+            await PublishMqttAsync(port, "orders", "one");
+            await gate.WaitAsync();
+            Assert.Equal(["tenant-a"], seen);
 
-        gate.Reset();
-        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
-            await new StartMqttSubscriptionsTask(manager).StopAsync(CancellationToken.None);
+            gate.Reset();
+            using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+                await new StartMqttSubscriptionsTask(manager).StopAsync(CancellationToken.None);
 
-        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
-            await manager.BindBookmarksAsync([Bookmark("bm-a2", "tenant-a", ["orders"])]);
+            using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+                await manager.BindBookmarksAsync([Bookmark("bm-a2", "tenant-a", ["orders"])]);
 
-        await PublishMqttAsync(port, "orders", "two");
-        await gate.WaitAsync();
-        Assert.Equal(["tenant-a", "tenant-a"], seen);
+            await PublishMqttAsync(port, "orders", "two");
+            await gate.WaitAsync();
+            Assert.Equal(["tenant-a", "tenant-a"], seen);
+        }
+        finally
+        {
+            await manager.StopAllAsync();
+        }
     }
 
     [Fact]
