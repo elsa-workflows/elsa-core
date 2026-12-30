@@ -1,4 +1,7 @@
 using Elsa.Common.Serialization;
+using Elsa.Expressions.Contracts;
+using Elsa.Expressions.Options;
+using Elsa.Expressions.Services;
 using Elsa.Extensions;
 using Elsa.UserTasks.Models;
 using Elsa.Workflows;
@@ -79,9 +82,7 @@ public sealed class UserTasksFeatureActivityRegistrationTests
             x => x.Type == typeof(UserTaskResult));
         Assert.Equal("User Tasks", descriptor.Category);
 
-        var aliases = serviceProvider.GetRequiredService<IOptions<SerializationTypeOptions>>().Value;
-        var alias = Assert.Contains(typeof(UserTaskResult), aliases.TypeAliasDictionary);
-        Assert.Equal(nameof(UserTaskResult), alias);
+        AssertUserTaskResultAliases(serviceProvider);
     }
 
     [Fact(DisplayName = "The User Tasks shell feature registers the UserTaskResult variable type and alias")]
@@ -96,9 +97,7 @@ public sealed class UserTasksFeatureActivityRegistrationTests
             x => x.Type == typeof(UserTaskResult));
         Assert.Equal("User Tasks", descriptor.Category);
 
-        var aliases = serviceProvider.GetRequiredService<IOptions<SerializationTypeOptions>>().Value;
-        var alias = Assert.Contains(typeof(UserTaskResult), aliases.TypeAliasDictionary);
-        Assert.Equal(nameof(UserTaskResult), alias);
+        AssertUserTaskResultAliases(serviceProvider);
     }
 
     [Fact(DisplayName = "The UserTask descriptor exposes ActionDefinitions with the user-task-actions UI hint")]
@@ -116,5 +115,25 @@ public sealed class UserTasksFeatureActivityRegistrationTests
         Assert.Equal("user-task-actions", input.UIHint);
         Assert.Equal("Literal", input.DefaultSyntax);
         Assert.True(input.IsWrapped);
+    }
+
+    private static void AssertUserTaskResultAliases(IServiceProvider serviceProvider)
+    {
+        IWellKnownTypeRegistry wellKnownTypeRegistry = new WellKnownTypeRegistry(
+            serviceProvider.GetRequiredService<IOptions<ExpressionOptions>>());
+        ISerializationTypeRegistry serializationTypeRegistry = new SerializationTypeRegistry(
+            serviceProvider.GetRequiredService<IOptions<SerializationTypeOptions>>());
+
+        Assert.True(wellKnownTypeRegistry.TryGetAlias(typeof(UserTaskResult), out var wellKnownAlias));
+        Assert.True(serializationTypeRegistry.TryGetAlias(typeof(UserTaskResult), out var serializationAlias));
+        Assert.Equal(nameof(UserTaskResult), wellKnownAlias);
+        Assert.Equal(wellKnownAlias, serializationAlias);
+
+        // The legacy full CLR name must keep resolving for already-saved workflows.
+        Assert.True(SerializationTypeResolver.TryResolveType(
+            serializationTypeRegistry,
+            "Elsa.UserTasks.Models.UserTaskResult, Elsa.UserTasks",
+            out var resolvedType));
+        Assert.Equal(typeof(UserTaskResult), resolvedType);
     }
 }
