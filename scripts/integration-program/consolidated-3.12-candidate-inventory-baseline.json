@@ -1,6 +1,6 @@
 {
   "evidence": {
-    "exclusion_count": 145,
+    "exclusion_count": 146,
     "package_count": 256,
     "scope": "Evaluated 3.12.0 inventory for review. Package bytes require the sealed candidate and consumer checks.",
     "source_commit": "7340c785f683b96a7e64b401e7ee66fc6d691ff4",
@@ -585,6 +585,11 @@
     {
       "id": "Elsa.Slack.Tests",
       "project": "extensions/test/modules/slack/Elsa.Slack.Tests/Elsa.Slack.Tests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
+      "id": "Elsa.Sql.UnitTests",
+      "project": "extensions/test/modules/sql/Elsa.Sql.UnitTests/Elsa.Sql.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
