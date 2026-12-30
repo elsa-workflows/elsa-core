@@ -36,10 +36,14 @@ internal class VariableTypeDefinitionProvider(ITypeDescriber typeDescriber, IOpt
             select variableType;
 
         var describeLiveHttpTypes = jintOptions.Value.AllowLiveHttpRequestAccess || jintOptions.Value.AllowClrAccess;
+        var describeLiveDataSetTypes = jintOptions.Value.AllowLiveDataSetAccess || jintOptions.Value.AllowClrAccess;
 
         foreach (var variableType in variableTypes.Distinct())
         {
             if (!describeLiveHttpTypes && AspNetHttpTypes.IsHttpRequestOrResponse(variableType))
+                continue;
+
+            if (!describeLiveDataSetTypes && DataSetScriptTypes.IsDescribedClrType(variableType))
                 continue;
 
             yield return typeDescriber.DescribeType(variableType);
