@@ -23,16 +23,16 @@ internal class TenantIncomingStep(IServiceProvider services) : IIncomingStep
         }
 
         var tenantFinder = services.GetService<ITenantFinder>();
-        Tenant tenant;
-        if (tenantFinder != null)
+        if (tenantFinder == null)
         {
-            tenant = await tenantFinder.FindByIdAsync(tenantId)
-                ?? throw new InvalidOperationException("The Rebus message names a tenant that is not registered.");
+            // Identity and Connections register ITenantAccessor without ITenantFinder when
+            // Multitenancy is not enabled. Leave the ambient tenant unchanged.
+            await next();
+            return;
         }
-        else
-        {
-            tenant = new Tenant { Id = tenantId, Name = tenantId };
-        }
+
+        var tenant = await tenantFinder.FindByIdAsync(tenantId)
+            ?? throw new InvalidOperationException("The Rebus message names a tenant that is not registered.");
 
         var tenantScopeFactory = services.GetService<ITenantScopeFactory>();
         if (tenantScopeFactory != null)

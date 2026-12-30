@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Serialization;
+using Elsa.ServiceBus.Rebus;
 using Elsa.ServiceBus.Rebus.Extensions;
 using Elsa.ServiceBus.Rebus.Messages;
 using Elsa.ServiceBus.Rebus.Pipeline;
@@ -14,6 +16,10 @@ using Elsa.Workflows.Serialization.Serializers;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Rebus.Handlers;
+using Rebus.Messages;
+using Rebus.Pipeline;
+using Rebus.Pipeline.Send;
+using Rebus.Transport;
 using Rebus.Transport.InMem;
 
 namespace Elsa.ServiceBus.Rebus.UnitTests.Dispatch;
@@ -92,38 +98,42 @@ public class RebusTenantPropagationTests
     }
 
     [Fact]
-    public async Task UnknownTenant_FailsTheMessage_AndDoesNotInvokeTheHandler()
+    public async Task IncomingStep_UnknownTenant_ThrowsAndDoesNotCallNext()
+    {
+        var finder = Substitute.For<ITenantFinder>();
+        finder.FindByIdAsync("missing", Arg.Any<CancellationToken>()).Returns((Tenant?)null);
+        var services = new ServiceCollection().AddSingleton<ITenantFinder>(finder).BuildServiceProvider();
+        var step = new TenantIncomingStep(services);
+        var nextCalled = false;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            step.Process(IncomingContext("missing"), () =>
+            {
+                nextCalled = true;
+                return Task.CompletedTask;
+            }));
+
+        Assert.False(nextCalled);
+    }
+
+    [Fact]
+    public async Task IncomingStep_NamedTenantWithoutFinder_DoesNotSetAmbientTenant()
     {
         var accessor = new DefaultTenantAccessor();
-        var seen = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sender = Substitute.For<IStimulusSender>();
-        sender.SendAsync(Arg.Any<string>(), Arg.Any<object>(), Arg.Any<StimulusMetadata?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                seen.TrySetResult(accessor.TenantId);
-                return Task.FromResult(new SendStimulusResult([]));
-            });
+        var services = new ServiceCollection().AddSingleton<ITenantAccessor>(accessor).BuildServiceProvider();
+        var step = new TenantIncomingStep(services);
+        var nextCalled = false;
+        string? ambientDuringNext = "unset";
 
-        var finder = CreateFinder();
-        finder.FindByIdAsync("missing", Arg.Any<CancellationToken>()).Returns((Tenant?)null);
-
-        await using var instance = await StartWorkBusAsync(accessor, services =>
+        await step.Process(IncomingContext("missing"), () =>
         {
-            services.AddSingleton<ITenantFinder>(finder);
-            services.AddSingleton(sender);
-            new RebusStimulusDispatcherFeature().ConfigureServices(services);
-        }, finder);
-
-        var bus = instance.Provider.GetRequiredService<global::Rebus.Bus.IBus>();
-        var payload = instance.Provider.GetRequiredService<IPayloadSerializer>();
-        var request = payload.Serialize(new DispatchStimulusRequest { ActivityTypeName = "Elsa.Event", Stimulus = "x" });
-        await bus.SendLocal(new DispatchStimulusMessage(request), new Dictionary<string, string>
-        {
-            [HeaderNames.TenantId] = "missing"
+            nextCalled = true;
+            ambientDuringNext = accessor.TenantId;
+            return Task.CompletedTask;
         });
 
-        var completed = await Task.WhenAny(seen.Task, Task.Delay(TimeSpan.FromSeconds(2)));
-        Assert.NotSame(seen.Task, completed);
+        Assert.True(nextCalled);
+        Assert.Equal(Tenant.DefaultTenantId, ambientDuringNext);
         Assert.Null(accessor.Tenant);
     }
 
@@ -173,10 +183,19 @@ public class RebusTenantPropagationTests
     }
 
     [Fact]
-    public void OutgoingStep_NamedTenant_SetsHeader_DefaultTenant_DoesNot()
+    public async Task OutgoingStep_NamedTenant_SetsHeader_DefaultTenant_DoesNot()
     {
-        Assert.Equal("TenantId", HeaderNames.TenantId);
-        Assert.Equal(typeof(TenantOutgoingStep).Assembly, typeof(TenantIncomingStep).Assembly);
+        var accessor = new DefaultTenantAccessor();
+        var step = new TenantOutgoingStep(accessor);
+
+        var named = OutgoingContext();
+        using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            await step.Process(named.Context, () => Task.CompletedTask);
+        Assert.Equal("tenant-a", named.Message.Headers[HeaderNames.TenantId]);
+
+        var unnamed = OutgoingContext();
+        await step.Process(unnamed.Context, () => Task.CompletedTask);
+        Assert.False(unnamed.Message.Headers.ContainsKey(HeaderNames.TenantId));
     }
 
     [Fact]
@@ -257,6 +276,23 @@ public class RebusTenantPropagationTests
         services.AddSingleton<ITenantAccessor>(accessor);
         services.AddSingleton(finder);
         services.AddSingleton<ITenantScopeFactory, DefaultTenantScopeFactory>();
+    }
+
+    private static IncomingStepContext IncomingContext(string tenantId)
+    {
+        var headers = new Dictionary<string, string> { [HeaderNames.TenantId] = tenantId };
+        var transaction = Substitute.For<ITransactionContext>();
+        transaction.Items.Returns(new ConcurrentDictionary<string, object>());
+        return new IncomingStepContext(new TransportMessage(headers, []), transaction);
+    }
+
+    private static (OutgoingStepContext Context, Message Message) OutgoingContext()
+    {
+        var message = new Message(new Dictionary<string, string>(), new object());
+        var transaction = Substitute.For<ITransactionContext>();
+        transaction.Items.Returns(new ConcurrentDictionary<string, object>());
+        var context = new OutgoingStepContext(message, transaction, new DestinationAddresses([]));
+        return (context, message);
     }
 
     private static ITenantFinder CreateFinder()
