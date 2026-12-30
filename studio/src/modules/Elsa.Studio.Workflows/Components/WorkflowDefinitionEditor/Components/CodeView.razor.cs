@@ -1,11 +1,12 @@
+using System.Text.Json;
 using BlazorMonaco.Editor;
 using Elsa.Api.Client.Resources.WorkflowDefinitions.Models;
+using Elsa.Studio.Components;
 using Elsa.Studio.Contracts;
 using Elsa.Studio.Extensions;
 using Elsa.Studio.Localization;
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
-using System.Text.Json;
 using ThrottleDebounce;
 
 namespace Elsa.Studio.Workflows.Components.WorkflowDefinitionEditor.Components;
@@ -51,6 +52,8 @@ public partial class CodeView : IDisposable
     /// </summary>
     [Parameter] public EventCallback<bool> AutoApplyChanged { get; set; }
 
+    private bool EditorIsReady => _monacoEditor is StudioCodeEditor { IsReady: true };
+
     /// <inheritdoc/>
     protected override void OnInitialized()
     {
@@ -64,6 +67,9 @@ public partial class CodeView : IDisposable
     /// <param name="json">The JSON string representing the new content to display in the code editor.</param>
     public async Task UpdateCodeViewFromEditorAsync(string json)
     {
+        if (!EditorIsReady)
+            return;
+
         _isInternalContentChange = true;
         if (_monacoEditor is null)
             return;
@@ -105,9 +111,15 @@ public partial class CodeView : IDisposable
         };
     }
 
+    private Task OnEditorReady(bool _)
+    {
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
     private async Task OnMonacoContentChangedAsync(ModelContentChangedEvent e)
     {
-        if (_isInternalContentChange || !AutoApply || IsReadOnly)
+        if (_isInternalContentChange || !AutoApply || IsReadOnly || !EditorIsReady)
             return;
 
         if (_throttledValueChanged is not null)
@@ -116,6 +128,9 @@ public partial class CodeView : IDisposable
 
     private async Task OnApplyClicked()
     {
+        if (!EditorIsReady)
+            return;
+
         var success = await UpdateEditorFromCodeViewAsync();
         if (success)
             UserMessageService.ShowSnackbarTextMessage(Localizer["Changes applied"], Severity.Success);
@@ -123,6 +138,9 @@ public partial class CodeView : IDisposable
 
     private async Task<bool> UpdateEditorFromCodeViewAsync()
     {
+        if (!EditorIsReady)
+            return false;
+
         var value = await _monacoEditor!.GetValue();
         if (string.Equals(value, _lastMonacoEditorContent))
         {
@@ -175,6 +193,9 @@ public partial class CodeView : IDisposable
 
     private async Task ReloadMonacoClick()
     {
+        if (!EditorIsReady)
+            return;
+
         _isInternalContentChange = true;
         var model = await _monacoEditor!.GetModel();
         await model.SetValue(WorkflowDefinitionSerialized);
@@ -187,7 +208,7 @@ public partial class CodeView : IDisposable
         if (AutoApplyChanged.HasDelegate)
             await AutoApplyChanged.InvokeAsync(AutoApply);
 
-        if (AutoApply)
+        if (AutoApply && EditorIsReady)
             await UpdateEditorFromCodeViewAsync();
     }
 

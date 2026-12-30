@@ -33,7 +33,10 @@ public partial class ContentVisualizer : ComponentBase
         set
         {
             field = value;
-            _monacoEditor?.UpdateOptions(
+            if (_monacoEditor is not StudioCodeEditor { IsReady: true })
+                return;
+
+            _monacoEditor.UpdateOptions(
                 new()
                 {
                     ReadOnly = value
@@ -111,13 +114,16 @@ public partial class ContentVisualizer : ComponentBase
     private async Task OnFormatterChanged()
     {
         var visualizer = _availableVisualizers.FirstOrDefault(f => f.Name == SelectedItem);
-        if (visualizer != null)
-        {
-            FormatUsing(visualizer);
+        if (visualizer == null)
+            return;
 
-            var model = await _monacoEditor!.GetModel();
-            await Global.SetModelLanguage(JSRuntime, model, _selectedVisualizer.Syntax);
-        }
+        FormatUsing(visualizer);
+
+        if (_monacoEditor is not StudioCodeEditor { IsReady: true })
+            return;
+
+        var model = await _monacoEditor.GetModel();
+        await Global.SetModelLanguage(JSRuntime, model, _selectedVisualizer.Syntax);
     }
 
     private void FormatUsing(IContentVisualizer visualizer)
