@@ -604,6 +604,14 @@ public class HttpRequestScriptViewTests(ITestOutputHelper testOutputHelper)
     }
 
     [Fact]
+    public void ShellHttpJavaScriptFeature_RegistersTypeDefinitionProvider()
+    {
+        var services = new ServiceCollection();
+        new Elsa.Http.ShellFeatures.HttpJavaScriptFeature().ConfigureServices(services);
+        Assert.Contains(services, d => d.ImplementationType?.Name == "HttpRequestScriptTypeDefinitionProvider");
+    }
+
+    [Fact]
     public void ShellJavaScriptFeature_BindsAllowLiveHttpRequestAccess()
     {
         var services = new ServiceCollection();
@@ -638,6 +646,64 @@ public class HttpRequestScriptViewTests(ITestOutputHelper testOutputHelper)
             .AddInMemoryCollection(new Dictionary<string, string?> { ["AllowLiveHttpRequestAccess"] = "true" })
             .Build());
         Assert.True(services.BuildServiceProvider().GetRequiredService<IOptions<Elsa.Expressions.Liquid.Options.FluidOptions>>().Value.AllowLiveHttpRequestAccess);
+    }
+
+    [Fact]
+    public void OneKeyConfigurationBind_AbsentKeyLeavesLiquidAllowLiveHttpRequestAccessDefault()
+    {
+        var services = new ServiceCollection();
+        services.AddOptions();
+        services.Configure<Elsa.Expressions.Liquid.Options.FluidOptions>(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["AllowLiveHttpRequestAccess"] = null })
+            .Build());
+        Assert.False(services.BuildServiceProvider().GetRequiredService<IOptions<Elsa.Expressions.Liquid.Options.FluidOptions>>().Value.AllowLiveHttpRequestAccess);
+    }
+
+    [Fact]
+    public async Task ByteArrayResult_PassesThroughUnchanged_WithAndWithoutViewInSameEvaluation()
+    {
+        var bytes = new byte[] { 9, 8, 7 };
+        var request = CreateRequest();
+        await _fixture.BuildAsync();
+        var context = await _fixture.CreateExpressionExecutionContextAsync([
+            new Variable<HttpRequest>("Req", request),
+            new Variable<byte[]>("Bytes", bytes)
+        ]);
+        var evaluator = _fixture.Services.GetRequiredService<IJavaScriptEvaluator>();
+
+        var withoutView = await evaluator.EvaluateAsync("return getBytes();", typeof(object), context);
+        Assert.Same(bytes, withoutView);
+
+        var withView = await evaluator.EvaluateAsync("getReq(); return getBytes();", typeof(object), context);
+        Assert.Same(bytes, withView);
+
+        var nested = await evaluator.EvaluateAsync("return [getReq(), getBytes()];", typeof(object), context);
+        var list = Assert.IsAssignableFrom<IList>(nested);
+        Assert.Same(request, list[0]);
+        Assert.Same(bytes, list[1]);
+    }
+
+    [Fact]
+    public async Task TypeDefinitions_EmitHttpRequestView_AndVariableResolvesToIt()
+    {
+        await _fixture.BuildAsync();
+        var workflow = new Workflow
+        {
+            Variables = { new Variable<HttpRequest>("Req", default!) { Id = "req" } }
+        };
+        var workflowGraphBuilder = _fixture.Services.GetRequiredService<IWorkflowGraphBuilder>();
+        var workflowGraph = await workflowGraphBuilder.BuildAsync(workflow);
+        var typeDefinitionContext = new Elsa.Expressions.JavaScript.TypeDefinitions.Models.TypeDefinitionContext(workflowGraph, null, null, CancellationToken.None);
+        var typeDefinitionService = _fixture.Services.GetRequiredService<Elsa.Expressions.JavaScript.TypeDefinitions.Contracts.ITypeDefinitionService>();
+        var typeDefinitions = await typeDefinitionService.GenerateTypeDefinitionsAsync(typeDefinitionContext);
+
+        Assert.Contains("declare class HttpRequest {", typeDefinitions);
+        Assert.Contains("Method: string;", typeDefinitions);
+        Assert.DoesNotContain("Body:", typeDefinitions);
+        Assert.DoesNotContain("Cookies:", typeDefinitions);
+        Assert.DoesNotContain("Form:", typeDefinitions);
+        Assert.Contains("declare class HttpRequestStringDictionary {", typeDefinitions);
+        Assert.Contains("Req: HttpRequest;", typeDefinitions);
     }
 
     private static async Task AssertIsRequestView(

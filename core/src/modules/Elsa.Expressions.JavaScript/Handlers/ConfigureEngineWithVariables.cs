@@ -61,7 +61,7 @@ public partial class ConfigureEngineWithVariables(IOptions<JintOptions> options)
                 continue;
 
             var processedValue = variableValue is JsObject jsValue ? jsValue.ToObject() : variableValue ?? context.GetVariableInScope(variableName);
-            processedValue = ScriptValueRestore.Restore(processedValue);
+            processedValue = ScriptValueRestore.Restore(engine, processedValue);
             if (ScriptValueRestore.IsView(processedValue))
                 continue;
             context.SetVariable(variableName, processedValue);

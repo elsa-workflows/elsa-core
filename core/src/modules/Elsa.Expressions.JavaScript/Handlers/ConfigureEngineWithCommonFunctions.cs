@@ -45,7 +45,7 @@ public class ConfigureEngineWithCommonFunctions(IOptions<JintOptions> options) :
         AddFunction("getWorkflowInstanceName", e => JsValue.FromObject(e, (Func<string?>)(() => context.GetWorkflowExecutionContext().Name)));
         AddFunction("setVariable", e => JsValue.FromObject(e, (Action<string, object>)((name, value) =>
         {
-            value = ScriptValueRestore.Restore(value)!;
+            value = ScriptValueRestore.Restore(engine, value)!;
             engine.SyncVariablesContainer(options, name, value);
             context.SetVariableInScope(name, value);
         })));

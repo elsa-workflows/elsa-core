@@ -6,6 +6,15 @@ The HTTP Endpoint activity still stores the live request as its result. C# activ
 
 The view includes method, scheme, path, host, query, route values, non-credential headers, and a small HTTP context (trace id, remote address, user name). It does not include body, form, cookies, features, request services, or the response. Use `ParsedContent` and `Files` for body and uploads, and `WriteHttpResponse` to write a response.
 
+Compared with the live request:
+
+- Credential headers are omitted.
+- Cookies are unavailable.
+- Claims and `IsInRole` are unavailable; only `User.Identity.Name` and `IsAuthenticated` are on the view.
+- Header and query values are strings instead of `StringValues`, so multiple values are comma-joined and `.Count` or `[0]` now act on a string.
+- Missing header, query, and route keys return null.
+- `IServiceProvider` and `IConfiguration` no longer reach scripts by default.
+
 To restore the previous JavaScript or Liquid behavior:
 
 ```csharp
@@ -13,4 +22,4 @@ elsa.UseJavaScript(options => options.AllowLiveHttpRequestAccess = true);
 elsa.UseLiquid(liquid => liquid.FluidOptions += options => options.AllowLiveHttpRequestAccess = true);
 ```
 
-Or set `JavaScript__AllowLiveHttpRequestAccess=true` and/or `Liquid__AllowLiveHttpRequestAccess=true`. Shell hosts have the same settings on the JavaScript and Liquid features. `AllowClrAccess=true` also keeps the live request for JavaScript. `AllowConfigurationAccess` does not. The live object gives broad access to the server. Enable live request access only when every workflow author is trusted with that object.
+The bundled server hosts (`Elsa.Server.Web` and the `apps/` images) also read `JavaScript:AllowLiveHttpRequestAccess` (env `JavaScript__AllowLiveHttpRequestAccess`) and, where Liquid is enabled, `Liquid:AllowLiveHttpRequestAccess` (env `Liquid__AllowLiveHttpRequestAccess`). Custom hosts and projects created from the templates set the option in code. Shell hosts have the same settings on the JavaScript and Liquid features. `AllowClrAccess=true` also keeps the live request for JavaScript. `AllowConfigurationAccess` does not. The live object gives broad access to the server. Enable live request access only when every workflow author is trusted with that object.

@@ -139,8 +139,9 @@ and `WriteHttpResponse` to write a response. Keep values from the live request o
 logs and responses. Review access to execution records created before this change and rotate credentials confirmed to
 have been retained.
 
-To give JavaScript or Liquid the live request, set `AllowLiveHttpRequestAccess` on `JintOptions` / `FluidOptions`
-(or `JavaScript__AllowLiveHttpRequestAccess` / `Liquid__AllowLiveHttpRequestAccess`). `AllowClrAccess` also keeps
+To give JavaScript or Liquid the live request, set `AllowLiveHttpRequestAccess` on `JintOptions` / `FluidOptions`.
+The bundled server hosts also read `JavaScript__AllowLiveHttpRequestAccess` / `Liquid__AllowLiveHttpRequestAccess`.
+Custom hosts and projects created from the templates set the option in code. `AllowClrAccess` also keeps
 the live request for JavaScript. The live object gives broad access to the server. Enable it only when every
 workflow author is trusted with that object.
 
