@@ -20,8 +20,10 @@ using Elsa.Studio.Workflows.Domain.Models;
 using Elsa.Studio.Workflows.Extensions;
 using Elsa.Studio.Workflows.Shared.Components;
 using Elsa.Studio.Workflows.Tests.Support;
+using Elsa.Studio.Workflows.DiagramDesigners;
 using Elsa.Studio.Workflows.UI.Contracts;
 using Elsa.Studio.Workflows.UI.Contexts;
+using Elsa.Studio.Workflows.UI.Models;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.Extensions.DependencyInjection;
@@ -314,6 +316,64 @@ public sealed class WorkflowEditorLifecycleTests : BunitContext, IAsyncLifetime
         Assert.Equal(0, failureCount);
     }
 
+    [Fact]
+    public async Task TryCaptureDiagramIntoDefinitionAsync_CopiesTheDesignerGraphIntoRoot()
+    {
+        var designer = new RecordingDiagramDesigner();
+        Services.AddSingleton<IDiagramDesignerService>(new RecordingDiagramDesignerService(designer));
+        var definition = CreateDefinition("initial");
+        var cut = RenderEditor(definition, () => Task.CompletedTask);
+        await cut.InvokeAsync(() => GetDesigner(cut.Instance).LoadActivityAsync(definition.Root!));
+
+        designer.Canvas = new JsonObject
+        {
+            ["id"] = "canvas-root",
+            ["nodeId"] = "canvas-root",
+            ["typeName"] = "Elsa.Workflow",
+            ["version"] = 1
+        };
+
+        var captured = await cut.InvokeAsync(() => cut.Instance.TryCaptureDiagramIntoDefinitionAsync());
+
+        Assert.True(captured);
+        Assert.Equal("canvas-root", cut.Instance.WorkflowDefinition!.Root!["id"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task TryCaptureDiagramIntoDefinitionAsync_RejectsAnInvalidDesignerGraph()
+    {
+        var designer = new RecordingDiagramDesigner
+        {
+            ReadException = new DiagramDesignerValidationException("invalid graph")
+        };
+        Services.AddSingleton<IDiagramDesignerService>(new RecordingDiagramDesignerService(designer));
+        var definition = CreateDefinition("initial");
+        var cut = RenderEditor(definition, () => Task.CompletedTask);
+        await cut.InvokeAsync(() => GetDesigner(cut.Instance).LoadActivityAsync(definition.Root!));
+
+        var captured = await cut.InvokeAsync(() => cut.Instance.TryCaptureDiagramIntoDefinitionAsync());
+
+        Assert.False(captured);
+        Assert.Equal("initial-root", definition.Root!["id"]!.GetValue<string>());
+        Assert.Equal(1, _userMessageService.MessageCount);
+    }
+
+    [Fact]
+    public async Task ApplyWorkflowDefinitionAsync_LoadsTheNewRootIntoTheDesigner()
+    {
+        var designer = new RecordingDiagramDesigner();
+        Services.AddSingleton<IDiagramDesignerService>(new RecordingDiagramDesignerService(designer));
+        var initial = CreateDefinition("initial");
+        var cut = RenderEditor(initial, () => Task.CompletedTask);
+        var wrapper = GetDesigner(cut.Instance);
+        await cut.InvokeAsync(() => wrapper.LoadActivityAsync(initial.Root!));
+
+        var applied = CreateDefinition("applied");
+        await cut.InvokeAsync(() => cut.Instance.ApplyWorkflowDefinitionAsync(applied));
+
+        Assert.Equal("applied-root", wrapper.Activity!["id"]!.GetValue<string>());
+    }
+
     // The shell's page guard cascades the user's permissions; without them every action is offered.
     private IRenderedComponent<WorkflowEditor> RenderEditor(WorkflowDefinition definition, Func<Task> workflowDefinitionUpdated, UserPermissions? permissions = null)
     {
@@ -353,6 +413,12 @@ public sealed class WorkflowEditorLifecycleTests : BunitContext, IAsyncLifetime
     {
         var property = typeof(WorkflowEditorComponentBase).GetProperty("IsProgressing", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
         return (bool)property.GetValue(editor)!;
+    }
+
+    private static DiagramDesignerWrapper GetDesigner(WorkflowEditor editor)
+    {
+        var field = typeof(WorkflowEditor).GetField("_diagramDesigner", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        return (DiagramDesignerWrapper)field.GetValue(editor)!;
     }
 
     private static Task InvokeRetractAsync(WorkflowEditor editor, Func<Task>? onSuccess, Func<ValidationErrors, Task>? onFailure)
@@ -521,6 +587,33 @@ public sealed class WorkflowEditorLifecycleTests : BunitContext, IAsyncLifetime
         public Task SelectActivityAsync(string id) => Task.CompletedTask;
         public Task<JsonObject> ReadRootActivityAsync() => Task.FromResult(new JsonObject());
         public RenderFragment DisplayDesigner(DisplayContext context) => _ => { };
+    }
+
+    private sealed class RecordingDiagramDesigner : IDiagramDesigner
+    {
+        public JsonObject Canvas { get; set; } = new();
+        public Exception? ReadException { get; set; }
+
+        public Task LoadRootActivityAsync(JsonObject activity, IDictionary<string, ActivityStats>? activityStatsMap)
+        {
+            Canvas = activity;
+            return Task.CompletedTask;
+        }
+
+        public Task UpdateActivityAsync(string id, JsonObject activity) => Task.CompletedTask;
+        public Task UpdateActivityStatsAsync(string id, ActivityStats stats) => Task.CompletedTask;
+        public Task SelectActivityAsync(string id) => Task.CompletedTask;
+
+        public Task<JsonObject> ReadRootActivityAsync() =>
+            ReadException != null ? Task.FromException<JsonObject>(ReadException) : Task.FromResult(Canvas);
+
+        public RenderFragment DisplayDesigner(DisplayContext context) => _ => { };
+    }
+
+    private sealed class RecordingDiagramDesignerService(RecordingDiagramDesigner designer) : IDiagramDesignerService
+    {
+        public bool HasDiagramDesigner(JsonObject activity) => true;
+        public IDiagramDesigner GetDiagramDesigner(JsonObject activity) => designer;
     }
 
     private static TaskCompletionSource<T> NewCompletionSource<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
