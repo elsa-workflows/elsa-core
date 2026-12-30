@@ -40,10 +40,13 @@ public sealed class CodeViewAutoApplyTests : BunitContext, IAsyncLifetime
     [Fact]
     public async Task DelayedContentChangedAfterPropertiesUpdate_DoesNotApplyOrWarn_AndLaterUserEditAutoApplies()
     {
-        var applied = new List<string>();
+        var applied = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var names = new List<string>();
         var cut = RenderCodeView(json =>
         {
-            applied.Add(json.Name ?? string.Empty);
+            var name = json.Name ?? string.Empty;
+            names.Add(name);
+            applied.TrySetResult(name);
             return Task.CompletedTask;
         });
 
@@ -51,23 +54,27 @@ public sealed class CodeViewAutoApplyTests : BunitContext, IAsyncLifetime
         _monacoValue = PropsJson;
         await RaiseContentChangedAsync(cut);
 
-        Assert.Empty(applied);
+        Assert.Empty(names);
         Assert.DoesNotContain("No changes to apply", _messages.Messages);
 
         _monacoValue = UserJson;
-        await RaiseContentChangedAndWaitForDebounceAsync(cut);
+        await RaiseContentChangedAsync(cut);
+        await WaitUntilAppliedAsync(cut, applied.Task);
 
-        Assert.Equal(["from-user"], applied);
+        Assert.Equal(["from-user"], names);
         Assert.DoesNotContain("No changes to apply", _messages.Messages);
     }
 
     [Fact]
     public async Task DelayedContentChangedAfterReload_DoesNotApplyOrWarn_AndLaterUserEditAutoApplies()
     {
-        var applied = new List<string>();
+        var applied = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var names = new List<string>();
         var cut = RenderCodeView(json =>
         {
-            applied.Add(json.Name ?? string.Empty);
+            var name = json.Name ?? string.Empty;
+            names.Add(name);
+            applied.TrySetResult(name);
             return Task.CompletedTask;
         });
 
@@ -79,13 +86,14 @@ public sealed class CodeViewAutoApplyTests : BunitContext, IAsyncLifetime
         _monacoValue = SeedJson;
         await RaiseContentChangedAsync(cut);
 
-        Assert.Empty(applied);
+        Assert.Empty(names);
         Assert.DoesNotContain("No changes to apply", _messages.Messages);
 
         _monacoValue = UserJson;
-        await RaiseContentChangedAndWaitForDebounceAsync(cut);
+        await RaiseContentChangedAsync(cut);
+        await WaitUntilAppliedAsync(cut, applied.Task);
 
-        Assert.Equal(["from-user"], applied);
+        Assert.Equal(["from-user"], names);
         Assert.DoesNotContain("No changes to apply", _messages.Messages);
     }
 
@@ -113,13 +121,19 @@ public sealed class CodeViewAutoApplyTests : BunitContext, IAsyncLifetime
 
     /// <summary>
     /// The trailing debounce runs on a timer thread and marshals back with <c>InvokeAsync</c>.
-    /// bUnit does not pump that queue until the test thread re-enters the renderer.
+    /// bUnit does not pump that queue until the test thread re-enters the renderer, so wait on
+    /// the apply callback with a timeout while pumping the dispatcher.
     /// </summary>
-    private static async Task RaiseContentChangedAndWaitForDebounceAsync(IRenderedComponent<CodeView> cut)
+    private static async Task WaitUntilAppliedAsync(IRenderedComponent<CodeView> cut, Task applied)
     {
-        await RaiseContentChangedAsync(cut);
-        await Task.Delay(750);
-        await cut.InvokeAsync(() => { });
+        var timeout = applied.WaitAsync(TimeSpan.FromSeconds(8));
+        while (!timeout.IsCompleted)
+        {
+            await cut.InvokeAsync(() => { });
+            await Task.WhenAny(timeout, Task.Delay(50));
+        }
+
+        await timeout;
     }
 
     private sealed class CurrentValueHandler : JSRuntimeInvocationHandler<string>

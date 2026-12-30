@@ -139,7 +139,9 @@ public partial class WorkflowDefinitionWorkspace : IWorkspace
 
     private async Task OnActivePanelIndexChanged(int index)
     {
-        if (index == 1 && _tabIndex != 1 && WorkflowEditor is not null)
+        // Blazor does not clear @ref when WorkflowEditor is replaced by the read-only viewer,
+        // so skip capture on a disposed or read-only editor (Version History of a prior version).
+        if (index == 1 && _tabIndex != 1 && !IsReadOnly && WorkflowEditor is not null)
         {
             if (!await WorkflowEditor.TryCaptureDiagramIntoDefinitionAsync())
             {

@@ -209,7 +209,7 @@ public partial class WorkflowEditor : WorkflowEditorComponentBase, INotification
     /// <returns><see langword="false"/> when the designer rejected the graph; Code View should not open.</returns>
     internal async Task<bool> TryCaptureDiagramIntoDefinitionAsync()
     {
-        if (_workflowDefinition is null || IsBpmnDocumentBackedEdit || _diagramDesigner is null)
+        if (_disposed || _workflowDefinition is null || IsBpmnDocumentBackedEdit || _diagramDesigner is null)
             return true;
 
         try
@@ -655,6 +655,13 @@ public partial class WorkflowEditor : WorkflowEditorComponentBase, INotification
 
             // Only call StateHasChanged once to update the UI without disrupting focus
             await InvokeAsync(StateHasChanged);
+        }
+        else
+        {
+            // The applied graph no longer contains this activity. Clear so callers fall back to the root.
+            SelectedActivity = null;
+            SelectedActivityId = null;
+            ActivityDescriptor = null;
         }
     }
 
