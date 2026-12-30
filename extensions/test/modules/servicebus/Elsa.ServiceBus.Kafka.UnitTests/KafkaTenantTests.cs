@@ -597,13 +597,13 @@ public class KafkaTenantTests
     public async Task RealWorker_SurvivesCancelledTenantToken_AndStopsOnLastTenant()
     {
         var accessor = new DefaultTenantAccessor();
-        var consumeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var consumeStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var consumer = Substitute.For<IConsumer<string, string>>();
         consumer.Consume(Arg.Any<CancellationToken>()).Returns(call =>
         {
-            consumeStarted.TrySetResult();
             var token = call.Arg<CancellationToken>();
+            consumeStarted.TrySetResult(token);
             token.WaitHandle.WaitOne(TimeSpan.FromSeconds(30));
             token.ThrowIfCancellationRequested();
             return null!;
@@ -637,10 +637,10 @@ public class KafkaTenantTests
         using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
             await manager.UpdateWorkersAsync(tenantCts.Token);
 
-        await consumeStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var consumeToken = await consumeStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await tenantCts.CancelAsync();
-        var closedEarly = await Task.WhenAny(closed.Task, Task.Delay(400));
-        Assert.NotSame(closed.Task, closedEarly);
+        Assert.False(consumeToken.IsCancellationRequested);
+        Assert.False(closed.Task.IsCompleted);
 
         using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
             manager.StopWorkers();
