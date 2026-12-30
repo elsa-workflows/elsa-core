@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Microsoft.Extensions.Configuration;
 
 namespace Elsa.Expressions.JavaScript.Interop;
@@ -30,6 +31,9 @@ internal static class AspNetHttpTypes
     {
         foreach (var type in Known)
         {
+            if (type == typeof(IServiceProvider) && value is IComponent)
+                continue;
+
             if (type.IsInstanceOfType(value))
                 return true;
         }
