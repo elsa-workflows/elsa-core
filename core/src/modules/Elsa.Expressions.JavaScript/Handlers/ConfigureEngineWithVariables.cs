@@ -4,6 +4,7 @@ using Elsa.Expressions.Models;
 using Elsa.Extensions;
 using Elsa.Expressions.JavaScript.Extensions;
 using Elsa.Expressions.JavaScript.Helpers;
+using Elsa.Expressions.JavaScript.Interop;
 using Elsa.Expressions.JavaScript.Notifications;
 using Elsa.Expressions.JavaScript.Options;
 using Elsa.Mediator.Contracts;
@@ -60,6 +61,9 @@ public partial class ConfigureEngineWithVariables(IOptions<JintOptions> options)
                 continue;
 
             var processedValue = variableValue is JsObject jsValue ? jsValue.ToObject() : variableValue ?? context.GetVariableInScope(variableName);
+            processedValue = ScriptValueRestore.Restore(processedValue);
+            if (ScriptValueRestore.IsView(processedValue))
+                continue;
             context.SetVariable(variableName, processedValue);
         }
     }

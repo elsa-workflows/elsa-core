@@ -64,11 +64,14 @@ Each new key invalidates tokens issued under the previous one, so you sign in ag
 
 `JavaScript:AllowClrAccess` (env `JavaScript__AllowClrAccess`) controls whether JavaScript expressions can reach .NET types and members. It defaults to `false`. Turn it on only when every workflow author is trusted with full access to the server process.
 
+`JavaScript:AllowLiveHttpRequestAccess` (env `JavaScript__AllowLiveHttpRequestAccess`) and `Liquid:AllowLiveHttpRequestAccess` (env `Liquid__AllowLiveHttpRequestAccess`) control whether those expression languages receive the live ASP.NET Core HTTP request. They default to `false`, which supplies a read-only request view. `AllowClrAccess=true` also keeps the live request for JavaScript. The live object gives broad access to the server. Turn it on only when every workflow author is trusted with that object.
+
 ### Upgrading from earlier images
 
 - Earlier images shipped a sample signing key in `appsettings.json`. Containers that relied on it now fail at startup until you set your own `Identity__Tokens__SigningKey`. If you copied that sample value into your own configuration, startup fails outside `Development`/`Demo` as well.
 - Tokens signed with the old key become invalid after you change the key. Users must sign in again, and API clients must obtain new tokens.
 - JavaScript CLR access is now off by default. Workflows that use it need `JavaScript__AllowClrAccess=true`.
+- JavaScript and Liquid read a read-only HTTP request view by default. Workflows that need the live request can set `JavaScript__AllowLiveHttpRequestAccess=true` and/or `Liquid__AllowLiveHttpRequestAccess=true`.
 
 ## Using Docker Images from Docker Hub
 
