@@ -1,4 +1,5 @@
 using Elsa.Expressions.Liquid.Contracts;
+using Elsa.Expressions.Liquid.Interop;
 using Elsa.Expressions.Liquid.Options;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -33,6 +34,11 @@ internal sealed class HttpRequestLiquidMapper(IOptions<FluidOptions> fluidOption
                 return true;
             case HttpResponse:
             case IFeatureCollection:
+                mapped = null;
+                return true;
+            case IServiceProvider when AspNetHttpTypes.IsAdoNetValue(value):
+                mapped = null;
+                return false;
             case IServiceProvider:
             case IConfiguration:
                 mapped = null;
