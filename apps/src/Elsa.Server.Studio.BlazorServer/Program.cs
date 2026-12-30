@@ -1,4 +1,6 @@
 using Elsa.Agents;
+using Elsa.Expressions.JavaScript.Options;
+using Elsa.Expressions.Liquid.Options;
 using Elsa.Extensions;
 using Elsa.Identity;
 using Elsa.Logging.Extensions;
@@ -56,6 +58,20 @@ services
         .AddActivitiesFrom<Program>()
         .AddWorkflowsFrom<Program>()
     );
+
+// Bind only this key so older Elsa packages ignore it and no other JavaScript or Liquid option is pulled in.
+services.Configure<JintOptions>(new ConfigurationBuilder()
+    .AddInMemoryCollection(new Dictionary<string, string?>
+    {
+        ["AllowLiveHttpRequestAccess"] = configuration["JavaScript:AllowLiveHttpRequestAccess"]
+    })
+    .Build());
+services.Configure<FluidOptions>(new ConfigurationBuilder()
+    .AddInMemoryCollection(new Dictionary<string, string?>
+    {
+        ["AllowLiveHttpRequestAccess"] = configuration["Liquid:AllowLiveHttpRequestAccess"]
+    })
+    .Build());
 
 //services.AddAuthorization(options => options.AddPolicy(IdentityPolicyNames.SecurityRoot, policy => policy.AddRequirements(new LocalHostRequirement())));
 services.AddCors(cors => cors.AddDefaultPolicy(policy => policy.AllowAnyHeader().AllowAnyMethod().AllowAnyOrigin().WithExposedHeaders("*")));
