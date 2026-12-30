@@ -76,6 +76,19 @@ public class JavaScriptFeature : IFastEndpointsShellFeature
     public bool AllowLiveHttpRequestAccess { get; set; }
 
     /// <summary>
+    /// When <c>true</c>, JavaScript expressions receive the live <c>System.Data.DataSet</c> and related ADO.NET objects.
+    /// The default is <c>false</c>, which supplies a read-only view instead.
+    /// </summary>
+    [ManifestSetting(
+        DisplayName = "Allow Live DataSet Access",
+        Description = "Allow JavaScript expressions to use the live DataSet instead of a read-only view.",
+        Category = "Security",
+        DefaultValue = "false",
+        Advanced = true,
+        RestartRequired = true)]
+    public bool AllowLiveDataSetAccess { get; set; }
+
+    /// <summary>
     /// The timeout for script caching.
     /// </summary>
     /// <remarks>
@@ -123,6 +136,7 @@ public class JavaScriptFeature : IFastEndpointsShellFeature
             options.AllowClrAccess = AllowClrAccess;
             options.AllowConfigurationAccess = AllowConfigurationAccess;
             options.AllowLiveHttpRequestAccess = AllowLiveHttpRequestAccess;
+            options.AllowLiveDataSetAccess = AllowLiveDataSetAccess;
             options.ScriptCacheTimeout = ScriptCacheTimeout;
             options.DisableWrappers = DisableWrappers;
             options.DisableVariableCopying = DisableVariableCopying;
@@ -145,6 +159,7 @@ public class JavaScriptFeature : IFastEndpointsShellFeature
             .AddFunctionDefinitionProvider<ActivityOutputFunctionsDefinitionProvider>()
             .AddFunctionDefinitionProvider<RunJavaScriptFunctionsDefinitionProvider>()
             .AddTypeDefinitionProvider<CommonTypeDefinitionProvider>()
+            .AddTypeDefinitionProvider<DataSetScriptTypeDefinitionProvider>()
             .AddTypeDefinitionProvider<VariableTypeDefinitionProvider>()
             .AddTypeDefinitionProvider<WorkflowVariablesTypeDefinitionProvider>()
             .AddVariableDefinitionProvider<WorkflowVariablesVariableProvider>();

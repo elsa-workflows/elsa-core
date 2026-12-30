@@ -118,6 +118,7 @@ services
             {
                 options.AllowClrAccess = configuration.GetValue("JavaScript:AllowClrAccess", false);
                 options.AllowLiveHttpRequestAccess = configuration.GetValue("JavaScript:AllowLiveHttpRequestAccess", false);
+                options.AllowLiveDataSetAccess = configuration.GetValue("JavaScript:AllowLiveDataSetAccess", false);
                 options.ConfigureEngine(engine =>
                 {
                     engine.Execute("function greet(name) { return `Hello ${name}!`; }");
