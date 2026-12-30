@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Text.Unicode;
 using Elsa.Extensions;
 using Elsa.Expressions.JavaScript.Helpers;
+using Elsa.Expressions.JavaScript.Interop;
 using Elsa.Expressions.JavaScript.Notifications;
 using Elsa.Expressions.JavaScript.Options;
 using Elsa.Mediator.Contracts;
@@ -44,6 +45,7 @@ public class ConfigureEngineWithCommonFunctions(IOptions<JintOptions> options) :
         AddFunction("getWorkflowInstanceName", e => JsValue.FromObject(e, (Func<string?>)(() => context.GetWorkflowExecutionContext().Name)));
         AddFunction("setVariable", e => JsValue.FromObject(e, (Action<string, object>)((name, value) =>
         {
+            value = ScriptValueRestore.Restore(value)!;
             engine.SyncVariablesContainer(options, name, value);
             context.SetVariableInScope(name, value);
         })));

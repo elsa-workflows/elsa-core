@@ -1,4 +1,5 @@
 using Elsa.Agents;
+using Elsa.Expressions.JavaScript.Options;
 using Elsa.Extensions;
 using Elsa.Logging.Extensions;
 using Elsa.Persistence.EFCore.Modules.Management;
@@ -59,6 +60,14 @@ services.AddElsa(elsa =>
         .AddActivitiesFrom<Program>()
         .AddWorkflowsFrom<Program>();
 });
+
+// Bind only this key so older Elsa packages ignore it and no other JavaScript option is pulled in.
+services.Configure<JintOptions>(new ConfigurationBuilder()
+    .AddInMemoryCollection(new Dictionary<string, string?>
+    {
+        ["AllowLiveHttpRequestAccess"] = configuration["JavaScript:AllowLiveHttpRequestAccess"]
+    })
+    .Build());
 
 builder.Services.AddCors(cors => cors
     .AddDefaultPolicy(policy => policy
