@@ -60,10 +60,12 @@ Opt in from code, configuration, or a shell feature:
 elsa.UseJavaScript(options => options.AllowLiveHttpRequestAccess = true);
 ```
 
-- Configuration: `JavaScript:AllowLiveHttpRequestAccess` (env `JavaScript__AllowLiveHttpRequestAccess`)
+- Configuration: `JavaScript:AllowLiveHttpRequestAccess` (env `JavaScript__AllowLiveHttpRequestAccess`) is read by the bundled server hosts (`Elsa.Server.Web` and the `apps/` images). Custom hosts and projects created from the templates set `JintOptions.AllowLiveHttpRequestAccess` in code.
 - Shell: JavaScript Expressions → Allow Live HTTP Request Access
 
 `AllowClrAccess=true` also keeps the live request. `AllowConfigurationAccess` does not.
+
+The view differs from the live request in a few ways: credential headers are omitted; cookies are unavailable; claims and `IsInRole` are unavailable (only `User.Identity.Name` and `IsAuthenticated`); header and query values are strings instead of `StringValues`, so multiple values are comma-joined and `.Count` or `[0]` now act on a string; missing keys return null. `IServiceProvider` and `IConfiguration` no longer reach scripts by default.
 
 Additional JavaScript libraries are in [Elsa.Expressions.JavaScript.Libraries](../../src/modules/Elsa.Expressions.JavaScript.Libraries), including Lodash, Lodash FP, and Moment feature packages.
 
@@ -105,7 +107,7 @@ Python.NET hardening is part of the broader script execution security tracking i
 
 The reference server configures the Fluid encoder to `HtmlEncoder.Default`.
 
-Liquid templates use the same read-only HTTP request view by default. Opt in with `FluidOptions.AllowLiveHttpRequestAccess`, `Liquid:AllowLiveHttpRequestAccess` (env `Liquid__AllowLiveHttpRequestAccess`), or the Liquid shell setting. The live object gives broad access to the server. `AllowConfigurationAccess` does not keep the live request.
+Liquid templates use the same read-only HTTP request view by default. Opt in with `FluidOptions.AllowLiveHttpRequestAccess` in code, or the Liquid shell setting. `Liquid:AllowLiveHttpRequestAccess` (env `Liquid__AllowLiveHttpRequestAccess`) is read by the bundled server hosts that enable Liquid. Custom hosts and projects created from the templates set the option in code. The live object gives broad access to the server. `AllowConfigurationAccess` does not keep the live request.
 
 ## Expression Descriptors
 

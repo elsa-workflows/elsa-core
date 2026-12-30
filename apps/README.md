@@ -64,7 +64,7 @@ Each new key invalidates tokens issued under the previous one, so you sign in ag
 
 `JavaScript:AllowClrAccess` (env `JavaScript__AllowClrAccess`) controls whether JavaScript expressions can reach .NET types and members. It defaults to `false`. Turn it on only when every workflow author is trusted with full access to the server process.
 
-`JavaScript:AllowLiveHttpRequestAccess` (env `JavaScript__AllowLiveHttpRequestAccess`) and `Liquid:AllowLiveHttpRequestAccess` (env `Liquid__AllowLiveHttpRequestAccess`) control whether those expression languages receive the live ASP.NET Core HTTP request. They default to `false`, which supplies a read-only request view. `AllowClrAccess=true` also keeps the live request for JavaScript. The live object gives broad access to the server. Turn it on only when every workflow author is trusted with that object.
+`JavaScript:AllowLiveHttpRequestAccess` (env `JavaScript__AllowLiveHttpRequestAccess`) and `Liquid:AllowLiveHttpRequestAccess` (env `Liquid__AllowLiveHttpRequestAccess`) control whether those expression languages receive the live ASP.NET Core HTTP request. They default to `false`, which supplies a read-only request view. The Liquid key applies only to the images that enable Liquid. `AllowClrAccess=true` also keeps the live request for JavaScript. The live object gives broad access to the server. Turn it on only when every workflow author is trusted with that object.
 
 ### Upgrading from earlier images
 
