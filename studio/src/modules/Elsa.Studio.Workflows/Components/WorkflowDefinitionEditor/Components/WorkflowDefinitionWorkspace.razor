@@ -78,7 +78,8 @@
                         <div class="code-tab-content">
                             @if (_isCodeViewTab)
                             {
-                                <CodeView @ref="CodeView"
+                                <CodeView @key="_codeViewVersion"
+                                          @ref="CodeView"
                                           @bind-AutoApply="_autoApply"
                                           IsReadOnly="IsReadOnly"
                                           WorkflowDefinitionSerialized="@WorkflowDefinitionSerialized"
