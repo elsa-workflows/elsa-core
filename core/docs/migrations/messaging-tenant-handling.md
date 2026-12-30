@@ -2,7 +2,7 @@
 
 The MQTT, Azure Service Bus, Kafka and Rebus adapters now deliver each message as the tenant that owns it when one host serves several tenants. Messages that used to be dropped, or that ran as another tenant, now reach their owner.
 
-This applies to Elsa 3.12 and later. Hosts with tenancy enabled (`UseTenants`, which sets `TenantsOptions.IsEnabled`) are affected. Hosts without tenancy keep their previous behavior and need no changes.
+This applies to Elsa 3.12. Hosts with tenancy enabled (`UseTenants`, which sets `TenantsOptions.IsEnabled`) are affected. Hosts without tenancy keep their previous behavior and need no changes.
 
 ## MQTT
 
