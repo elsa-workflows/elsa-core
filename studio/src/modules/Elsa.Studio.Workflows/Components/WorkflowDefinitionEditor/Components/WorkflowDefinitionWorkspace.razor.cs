@@ -139,10 +139,17 @@ public partial class WorkflowDefinitionWorkspace : IWorkspace
 
     private async Task OnActivePanelIndexChanged(int index)
     {
-        _tabIndex = index;
+        if (index == 1 && _tabIndex != 1 && WorkflowEditor is not null)
+        {
+            if (!await WorkflowEditor.TryCaptureDiagramIntoDefinitionAsync())
+            {
+                _tabIndex = 0;
+                await InvokeAsync(StateHasChanged);
+                return;
+            }
+        }
 
-        if (_isCodeViewTab && CodeView is not null)
-            await CodeView.SyncFromEditorUnlessDirtyAsync(WorkflowDefinitionSerialized);
+        _tabIndex = index;
     }
 
     private async Task OnWorkflowDefinitionPropsUpdated()
