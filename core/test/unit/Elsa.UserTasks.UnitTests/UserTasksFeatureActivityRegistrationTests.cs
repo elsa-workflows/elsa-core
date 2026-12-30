@@ -67,6 +67,40 @@ public sealed class UserTasksFeatureActivityRegistrationTests
         Assert.Equal(nameof(UserTaskMaterialization), alias);
     }
 
+    [Fact(DisplayName = "UseUserTasks registers the UserTaskResult variable type and alias")]
+    public void UseUserTasks_RegistersUserTaskResultVariableTypeAndAlias()
+    {
+        var services = new ServiceCollection();
+        services.AddElsa(elsa => elsa.UseUserTasks());
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var descriptor = Assert.Single(
+            serviceProvider.GetRequiredService<IOptions<ManagementOptions>>().Value.VariableDescriptors,
+            x => x.Type == typeof(UserTaskResult));
+        Assert.Equal("User Tasks", descriptor.Category);
+
+        var aliases = serviceProvider.GetRequiredService<IOptions<SerializationTypeOptions>>().Value;
+        var alias = Assert.Contains(typeof(UserTaskResult), aliases.TypeAliasDictionary);
+        Assert.Equal(nameof(UserTaskResult), alias);
+    }
+
+    [Fact(DisplayName = "The User Tasks shell feature registers the UserTaskResult variable type and alias")]
+    public void UserTasksShellFeature_RegistersUserTaskResultVariableTypeAndAlias()
+    {
+        var services = new ServiceCollection();
+        new UserTasksShellFeature().ConfigureServices(services);
+        using var serviceProvider = services.BuildServiceProvider();
+
+        var descriptor = Assert.Single(
+            serviceProvider.GetRequiredService<IOptions<ManagementOptions>>().Value.VariableDescriptors,
+            x => x.Type == typeof(UserTaskResult));
+        Assert.Equal("User Tasks", descriptor.Category);
+
+        var aliases = serviceProvider.GetRequiredService<IOptions<SerializationTypeOptions>>().Value;
+        var alias = Assert.Contains(typeof(UserTaskResult), aliases.TypeAliasDictionary);
+        Assert.Equal(nameof(UserTaskResult), alias);
+    }
+
     [Fact(DisplayName = "The UserTask descriptor exposes ActionDefinitions with the user-task-actions UI hint")]
     public async Task UserTaskDescriptor_ExposesActionDefinitionsWithTheActionsUIHint()
     {

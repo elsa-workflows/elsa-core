@@ -6,6 +6,7 @@ using Elsa.ShellFeatures;
 using Elsa.UserTasks.Extensions;
 using Elsa.UserTasks.Models;
 using Elsa.Workflows.Management.Extensions;
+using Elsa.Workflows.Management.Models;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -30,9 +31,13 @@ public sealed class UserTasksFeature : IFastEndpointsShellFeature
         });
 
         services.AddActivitiesFrom<UserTasksFeature>();
+        services.AddVariableDescriptors([
+            new(typeof(UserTaskResult), "User Tasks", null)
+        ]);
         services.Configure<SerializationTypeOptions>(options =>
         {
             options.AddTypeAlias<UserTaskMaterialization>();
+            options.AddTypeAlias<UserTaskResult>();
         });
     }
 }

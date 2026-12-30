@@ -16,6 +16,12 @@ public sealed class UserTasksFeature(IModule module) : FeatureBase(module)
     {
         Module.AddFastEndpointsAssembly<UserTasksFeature>();
         Module.AddActivitiesFrom<UserTasksFeature>();
+        Module.UseWorkflowManagement(management =>
+        {
+            management.AddVariableTypes([
+                typeof(UserTaskResult)
+            ], "User Tasks");
+        });
     }
 
     public override void Apply()
@@ -24,6 +30,7 @@ public sealed class UserTasksFeature(IModule module) : FeatureBase(module)
         Services.Configure<SerializationTypeOptions>(options =>
         {
             options.AddTypeAlias<UserTaskMaterialization>();
+            options.AddTypeAlias<UserTaskResult>();
         });
         Module.AddFastEndpointsFromModule();
     }
