@@ -25,6 +25,7 @@ public class MqttSubscriber : IDisposable
     private readonly ConcurrentDictionary<string, MqttBookmarkBinding> _bookmarkBindings = new(StringComparer.OrdinalIgnoreCase);
     private readonly int _maxReconnectAttempts;
     private readonly TimeSpan _reconnectBaseDelay;
+    private readonly CancellationTokenSource _disposeCts = new();
     private HashSet<string> _subscribedTopics = [];
     private int _reconnectAttempts;
     private long _lastUnmappedWarningTicks;
@@ -54,14 +55,16 @@ public class MqttSubscriber : IDisposable
     {
         if (!_disposed)
         {
+            _disposed = true;
+
             if (disposing)
             {
+                _disposeCts.Cancel();
+                _disposeCts.Dispose();
                 _mqttClient.ApplicationMessageReceivedAsync -= OnApplicationMessageReceivedAsync;
                 _mqttClient.DisconnectedAsync -= OnDisconnectedAsync;
                 _mqttClient.Dispose();
             }
-
-            _disposed = true;
         }
     }
 
@@ -247,7 +250,18 @@ public class MqttSubscriber : IDisposable
                 "MQTT connection '{Connection}' was lost (attempt {Attempt}). Reconnecting in {Delay:F0}s.",
                 _connectionName, attempt, delaySeconds);
 
-            await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(delaySeconds), _disposeCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
 
             if (_disposed)
             {

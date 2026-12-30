@@ -44,8 +44,6 @@ public class MqttSubscriberManagerTests
     [Fact]
     public async Task DisposeAsync_CancelsRecovery_AfterTenantStopKeepsSharedClient()
     {
-        var reconnectStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reconnectCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<MqttClientDisconnectedEventArgs, Task>? disconnected = null;
         var mqttClient = Substitute.For<IMqttClient>();
         mqttClient.When(c => c.DisconnectedAsync += Arg.Any<Func<MqttClientDisconnectedEventArgs, Task>>())
@@ -55,10 +53,10 @@ public class MqttSubscriberManagerTests
         mqttClient.UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>())
             .Returns((MqttClientUnsubscribeResult)null!);
 
-        var factory = new RecoveryMqttClientFactory(mqttClient, reconnectStarted, reconnectCancelled);
+        var factory = new RecoveryMqttClientFactory(mqttClient);
 
         var manager = new MqttSubscriberManager(
-            MsOptions.Create(new MqttOptions { ReconnectBaseDelay = TimeSpan.FromMilliseconds(10) }),
+            MsOptions.Create(new MqttOptions { ReconnectBaseDelay = TimeSpan.FromMinutes(5) }),
             Substitute.For<IServiceScopeFactory>(),
             NullLoggerFactory.Instance,
             NullLogger<MqttSubscriberManager>.Instance,
@@ -72,13 +70,11 @@ public class MqttSubscriberManagerTests
         Assert.Equal(1, factory.CallCount);
 
         Assert.NotNull(disconnected);
-        _ = disconnected!(new MqttClientDisconnectedEventArgs(
+        var recovery = disconnected!(new MqttClientDisconnectedEventArgs(
             true, null, MqttClientDisconnectReason.UnspecifiedError, null, null, null));
-        var token = await reconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         await manager.DisposeAsync();
-        await reconnectCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.True(token.IsCancellationRequested);
+        await recovery.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Empty(Subscribers(manager));
     }
 
@@ -96,31 +92,14 @@ public class MqttSubscriberManagerTests
         Payload = new MqttMessageReceivedStimulus { ConnectionName = connectionName, Topics = ["sensors/temp"] }
     };
 
-    private sealed class RecoveryMqttClientFactory(
-        IMqttClient client,
-        TaskCompletionSource<CancellationToken> reconnectStarted,
-        TaskCompletionSource reconnectCancelled) : IMqttClientFactory
+    private sealed class RecoveryMqttClientFactory(IMqttClient client) : IMqttClientFactory
     {
         public int CallCount { get; private set; }
 
-        public async Task<IMqttClient> CreateClientAsync(string? connectionName = null, CancellationToken cancellationToken = default)
+        public Task<IMqttClient> CreateClientAsync(string? connectionName = null, CancellationToken cancellationToken = default)
         {
             CallCount++;
-            if (CallCount == 1)
-                return client;
-
-            reconnectStarted.TrySetResult(cancellationToken);
-            try
-            {
-                await Task.Delay(Timeout.Infinite, cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                reconnectCancelled.TrySetResult();
-                throw;
-            }
-
-            return client;
+            return Task.FromResult(client);
         }
     }
 
