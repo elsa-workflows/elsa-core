@@ -133,6 +133,29 @@ public class HttpRequestScriptViewTests(ITestOutputHelper testOutputHelper)
         Assert.True(services.BuildServiceProvider().GetRequiredService<IOptions<JintOptions>>().Value.AllowLiveHttpRequestAccess);
     }
 
+    [Fact]
+    public void OneKeyConfigurationBind_AbsentKeyLeavesAllowLiveHttpRequestAccessDefault()
+    {
+        var services = new ServiceCollection();
+        services.AddOptions();
+        services.Configure<JintOptions>(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["AllowLiveHttpRequestAccess"] = null })
+            .Build());
+        Assert.False(services.BuildServiceProvider().GetRequiredService<IOptions<JintOptions>>().Value.AllowLiveHttpRequestAccess);
+    }
+
+    [Fact]
+    public async Task ByteArrayResult_PassesThroughUnchanged_WithoutView()
+    {
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        var fixture = new WorkflowTestFixture(testOutputHelper);
+        await fixture.BuildAsync();
+        var context = await fixture.CreateExpressionExecutionContextAsync([new Variable<byte[]>("Bytes", bytes)]);
+        var evaluator = fixture.Services.GetRequiredService<IJavaScriptEvaluator>();
+        var result = await evaluator.EvaluateAsync("return getBytes();", typeof(object), context);
+        Assert.Same(bytes, result);
+    }
+
     private static HttpRequest CreateRequest()
     {
         var httpContext = new DefaultHttpContext();

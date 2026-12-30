@@ -12,6 +12,8 @@ namespace Elsa.Expressions.JavaScript.ObjectConverters;
 /// </summary>
 internal sealed class ScriptValueGuardConverter(IJavaScriptValueMapper[] mappers, bool allowLiveHttpRequestAccess) : IObjectConverter
 {
+    public bool ProducedScriptValue { get; private set; }
+
     public static Type[] CollectHandledTypes(IJavaScriptValueMapper[] mappers, bool allowLiveHttpRequestAccess)
     {
         var handled = mappers.SelectMany(mapper => mapper.GetHandledTypes()).ToHashSet();
@@ -36,6 +38,9 @@ internal sealed class ScriptValueGuardConverter(IJavaScriptValueMapper[] mappers
         {
             if (mapper.TryMapToJavaScript(value, out var mapped))
             {
+                if (mapped is IScriptValue)
+                    ProducedScriptValue = true;
+
                 result = mapped is null ? JsValue.Null : JsValue.FromObject(engine, mapped);
                 return true;
             }
