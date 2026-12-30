@@ -65,7 +65,7 @@ elsa.UseJavaScript(options => options.AllowLiveHttpRequestAccess = true);
 
 `AllowClrAccess=true` also keeps the live request. `AllowConfigurationAccess` does not.
 
-The view differs from the live request in a few ways: credential headers are omitted; cookies are unavailable; claims and `IsInRole` are unavailable (only `User.Identity.Name` and `IsAuthenticated`); header and query values are strings instead of `StringValues`, so multiple values are comma-joined and `.Count` or `[0]` now act on a string; missing keys return null. `IServiceProvider` and `IConfiguration` no longer reach scripts by default.
+The view differs from the live request in a few ways: credential headers are omitted; cookies are unavailable; claims and `IsInRole` are unavailable (only `User.Identity.Name` and `IsAuthenticated`); header and query values are strings instead of `StringValues`, so multiple values are comma-joined and `.Count` or `[0]` now act on a string; `HttpContext.Connection.RemoteIpAddress` is a string (`IPAddress.ToString()`), not a live `IPAddress`, and scripts can still call `.toString()`; missing keys return null. `IServiceProvider` and `IConfiguration` no longer reach scripts by default.
 
 ### DataSet view
 
