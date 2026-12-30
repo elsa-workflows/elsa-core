@@ -17,6 +17,10 @@ using Elsa.Http.Services;
 using Elsa.Http.Tasks;
 using Elsa.Http.TriggerPayloadValidators;
 using Elsa.Http.UIHints;
+using Elsa.Expressions.JavaScript.Contracts;
+using Elsa.Expressions.Liquid.Contracts;
+using Elsa.Http.Scripting.JavaScript;
+using Elsa.Http.Scripting.Liquid;
 using Elsa.Resilience.Extensions;
 using Elsa.Resilience.ShellFeatures;
 using Elsa.Workflows.Management;
@@ -168,6 +172,9 @@ public class HttpFeature : IMiddlewareShellFeature
 
             // Handlers.
             .AddNotificationHandler<UpdateRouteTable>()
+            .AddNotificationHandler<ConfigureLiquidHttpRequestSnapshot>()
+            .AddSingleton<IJavaScriptValueMapper, HttpRequestJavaScriptMapper>()
+            .AddSingleton<ILiquidValueMapper, HttpRequestLiquidMapper>()
             .AddSingleton<IWorkflowDiagnosticProvider, HttpEndpointPolicyDiagnostics>()
 
             // Content parsers.

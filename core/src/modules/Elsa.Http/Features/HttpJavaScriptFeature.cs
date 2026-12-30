@@ -2,6 +2,7 @@ using Elsa.Features.Abstractions;
 using Elsa.Features.Attributes;
 using Elsa.Features.Services;
 using Elsa.Http.Scripting.JavaScript;
+using Elsa.Expressions.JavaScript.Extensions;
 using Elsa.Expressions.JavaScript.Features;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -23,5 +24,6 @@ public class HttpJavaScriptFeature : FeatureBase
     public override void Apply()
     {
         Services.AddNotificationHandler<HttpJavaScriptHandler>();
+        Services.AddTypeDefinitionProvider<HttpRequestScriptTypeDefinitionProvider>();
     }
 }
