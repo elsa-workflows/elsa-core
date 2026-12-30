@@ -4,6 +4,7 @@ using Acornima.Ast;
 using Elsa.Expressions.Helpers;
 using Elsa.Expressions.Models;
 using Elsa.Expressions.JavaScript.Contracts;
+using Elsa.Expressions.JavaScript.Interop;
 using Elsa.Expressions.JavaScript.Notifications;
 using Elsa.Expressions.JavaScript.ObjectConverters;
 using Elsa.Expressions.JavaScript.Options;
@@ -11,6 +12,7 @@ using Elsa.Mediator.Contracts;
 using Jint;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 // ReSharper disable ConvertClosureToMethodGroup
@@ -40,8 +42,8 @@ public class JintJavaScriptEvaluator(IConfiguration configuration, INotification
         var engine = await GetConfiguredEngine(configureEngine, context, options, cancellationToken);
         await mediator.SendAsync(new EvaluatingJavaScript(engine, context, expression, preparedScript.ReferencedGlobals), cancellationToken);
         var result = await ExecuteExpressionAndGetResultAsync(engine, preparedScript, cancellationToken);
+        result = ScriptValueRestore.Restore(engine, result);
         await mediator.SendAsync(new EvaluatedJavaScript(engine, context, expression, result), cancellationToken);
-
         return result.ConvertTo(returnType);
     }
 
@@ -68,13 +70,15 @@ public class JintJavaScriptEvaluator(IConfiguration configuration, INotification
         engineOptions.Interop.EnumConversion = EnumConversionMode.String;
 
         ConfigureClrAccess(engineOptions);
-        ConfigureObjectConverters(engineOptions);
+        var guardConverter = ConfigureObjectConverters(engineOptions, context);
         ConfigureExecutionConstraints(engineOptions, cancellationToken);
 
         await mediator.SendAsync(new CreatingJavaScriptEngine(engineOptions, context), cancellationToken);
         _jintOptions.ConfigureEngineOptionsCallback(engineOptions, context);
 
         var engine = new Engine(engineOptions);
+        if (guardConverter is not null)
+            ScriptValueRestore.Attach(engine, guardConverter);
 
         configureEngine?.Invoke(engine);
         ConfigureArgumentGetters(engine, options);
@@ -113,7 +117,7 @@ public class JintJavaScriptEvaluator(IConfiguration configuration, INotification
         options.CancellationToken(cancellationToken);
     }
 
-    private void ConfigureObjectConverters(Jint.Options options)
+    private ScriptValueGuardConverter? ConfigureObjectConverters(Jint.Options options, ExpressionExecutionContext context)
     {
         // Each converter declares the CLR types it handles. A converter registered without them has to be
         // offered every value crossing the boundary, which costs Jint its compiled member-read and
@@ -121,6 +125,18 @@ public class JintJavaScriptEvaluator(IConfiguration configuration, INotification
         // lanes for the members and methods no converter can observe.
         options.AddObjectConverter(new ByteArrayConverter(), typeof(byte[]));
         options.AddObjectConverter(new JsonElementConverter(), typeof(JsonElement));
+
+        if (_jintOptions.AllowClrAccess)
+            return null;
+
+        var mappers = context.ServiceProvider.GetServices<IJavaScriptValueMapper>().ToArray();
+        var handledTypes = ScriptValueGuardConverter.CollectHandledTypes(mappers, _jintOptions.AllowLiveHttpRequestAccess);
+        if (handledTypes.Length == 0)
+            return null;
+
+        var converter = new ScriptValueGuardConverter(mappers, _jintOptions.AllowLiveHttpRequestAccess, _jintOptions.AllowLiveDataSetAccess);
+        options.AddObjectConverter(converter, handledTypes);
+        return converter;
     }
 
     private void ConfigureArgumentGetters(Engine engine, ExpressionEvaluatorOptions options)

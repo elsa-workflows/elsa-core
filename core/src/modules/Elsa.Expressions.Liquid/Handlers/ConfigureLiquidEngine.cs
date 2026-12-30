@@ -2,6 +2,7 @@ using System.Dynamic;
 using Elsa.Expressions.Models;
 using Elsa.Extensions;
 using Elsa.Expressions.Liquid.Helpers;
+using Elsa.Expressions.Liquid.Interop;
 using Elsa.Expressions.Liquid.Notifications;
 using Elsa.Expressions.Liquid.Options;
 using Elsa.Mediator.Contracts;
@@ -57,9 +58,15 @@ internal class ConfigureLiquidEngine : INotificationHandler<RenderingLiquidTempl
             memberAccessStrategy.Register<ConfigurationSectionWrapper, ConfigurationSectionWrapper?>((source, name) => source.GetSection(name));
         }
 
-        // Register all variable types.
+        // Register all variable types. The live HTTP request and response stay off the Liquid
+        // member list unless the host asks for the live request.
         foreach (var variableDescriptor in _managementOptions.VariableDescriptors.Where(x => x.Type is { IsClass: true, ContainsGenericParameters: false }))
+        {
+            if (!_fluidOptions.AllowLiveHttpRequestAccess && AspNetHttpTypes.ShouldSkipAutoRegister(variableDescriptor.Type))
+                continue;
+
             memberAccessStrategy.Register(variableDescriptor.Type);
+        }
 
         return Task.CompletedTask;
     }

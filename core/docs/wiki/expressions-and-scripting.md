@@ -48,6 +48,40 @@ elsa.UseJavaScript(options =>
 
 By default the evaluator applies a 30-second execution timeout and Jint's native stack-overflow guard, so a runaway loop or unbounded recursion fails the expression instead of occupying the thread forever or ending the host process. [JintOptions](../../src/modules/Elsa.Expressions.JavaScript/Options/JintOptions.cs) also exposes opt-in statement, memory and recursion-count limits.
 
+### HTTP request view
+
+JavaScript expressions that read an inbound HTTP request receive a read-only view of that request by default. Method, path, host, query, route values, and non-credential headers are available. Body, form, cookies, features, request services, and the live response are not on the view — use `ParsedContent`, `Files`, and `WriteHttpResponse` instead.
+
+C# activity code, Variable/Input/Output expressions, and C# or Python scripts still receive the live `HttpRequest`. The live object gives broad access to the server. Turn live request access on for JavaScript only when every workflow author is trusted with that object.
+
+Opt in from code, configuration, or a shell feature:
+
+```csharp
+elsa.UseJavaScript(options => options.AllowLiveHttpRequestAccess = true);
+```
+
+- Configuration: `JavaScript:AllowLiveHttpRequestAccess` (env `JavaScript__AllowLiveHttpRequestAccess`) is read by the bundled server hosts (`Elsa.Server.Web` and the `apps/` images). Custom hosts and projects created from the templates set `JintOptions.AllowLiveHttpRequestAccess` in code.
+- Shell: JavaScript Expressions → Allow Live HTTP Request Access
+
+`AllowClrAccess=true` also keeps the live request. `AllowConfigurationAccess` does not.
+
+The view differs from the live request in a few ways: credential headers are omitted; cookies are unavailable; claims and `IsInRole` are unavailable (only `User.Identity.Name` and `IsAuthenticated`); header and query values are strings instead of `StringValues`, so multiple values are comma-joined and `.Count` or `[0]` now act on a string; `HttpContext.Connection.RemoteIpAddress` is a string (`IPAddress.ToString()`), not a live `IPAddress`, and scripts can still call `.toString()`; missing keys return null. `IServiceProvider` and `IConfiguration` no longer reach scripts by default.
+
+### DataSet view
+
+JavaScript expressions that read a `System.Data.DataSet` (including `SqlQuery` results) receive a read-only view by default. Tables, rows, columns, `Select`, `Compute`, `DefaultView`, `GetXml`, and `GetXmlSchema` are available. File and stream I/O, mutation, relations, `GetChanges`, and `DataType` as a `System.Type` are not.
+
+C# activity code and C# or Python scripts still receive the live DataSet. Turn live DataSet access on for JavaScript only when every workflow author is trusted with that object.
+
+```csharp
+elsa.UseJavaScript(options => options.AllowLiveDataSetAccess = true);
+```
+
+- Configuration: `JavaScript:AllowLiveDataSetAccess` (env `JavaScript__AllowLiveDataSetAccess`) is read by `Elsa.Server.Web`. Custom hosts set `JintOptions.AllowLiveDataSetAccess` in code.
+- Shell: JavaScript Expressions → Allow Live DataSet Access
+
+`AllowClrAccess=true` also keeps the live object. Independent of `AllowLiveHttpRequestAccess` and `AllowConfigurationAccess`.
+
 Additional JavaScript libraries are in [Elsa.Expressions.JavaScript.Libraries](../../src/modules/Elsa.Expressions.JavaScript.Libraries), including Lodash, Lodash FP, and Moment feature packages.
 
 ## CSharp
@@ -87,6 +121,8 @@ Python.NET hardening is part of the broader script execution security tracking i
 - `keys`
 
 The reference server configures the Fluid encoder to `HtmlEncoder.Default`.
+
+Liquid templates use the same read-only HTTP request view by default. Opt in with `FluidOptions.AllowLiveHttpRequestAccess` in code, or the Liquid shell setting. `Liquid:AllowLiveHttpRequestAccess` (env `Liquid__AllowLiveHttpRequestAccess`) is read by the bundled server hosts that enable Liquid. Custom hosts and projects created from the templates set the option in code. The live object gives broad access to the server. `AllowConfigurationAccess` does not keep the live request.
 
 ## Expression Descriptors
 
