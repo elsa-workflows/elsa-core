@@ -8,19 +8,24 @@ using Jint.Runtime.Interop;
 namespace Elsa.Expressions.JavaScript.ObjectConverters;
 
 /// <summary>
-/// Converts inbound HTTP request values into a read-only view before JavaScript wraps them.
+/// Converts selected CLR values into a read-only view before JavaScript wraps them.
 /// </summary>
-internal sealed class ScriptValueGuardConverter(IJavaScriptValueMapper[] mappers, bool allowLiveHttpRequestAccess) : IObjectConverter
+internal sealed class ScriptValueGuardConverter(IJavaScriptValueMapper[] mappers, bool allowLiveHttpRequestAccess, bool allowLiveDataSetAccess) : IObjectConverter
 {
+    private readonly DataSetViewCache _dataSetCache = new();
+
     public bool ProducedScriptValue { get; private set; }
 
     public static Type[] CollectHandledTypes(IJavaScriptValueMapper[] mappers, bool allowLiveHttpRequestAccess)
     {
         var handled = mappers.SelectMany(mapper => mapper.GetHandledTypes()).ToHashSet();
-        if (allowLiveHttpRequestAccess)
-            return handled.ToArray();
+        if (!allowLiveHttpRequestAccess)
+        {
+            foreach (var type in AspNetHttpTypes.GetKnownTypes())
+                handled.Add(type);
+        }
 
-        foreach (var type in AspNetHttpTypes.GetKnownTypes())
+        foreach (var type in DataSetScriptTypes.Handled)
             handled.Add(type);
 
         return handled.ToArray();
@@ -44,6 +49,23 @@ internal sealed class ScriptValueGuardConverter(IJavaScriptValueMapper[] mappers
                 result = mapped is null ? JsValue.Null : JsValue.FromObject(engine, mapped);
                 return true;
             }
+        }
+
+        if (allowLiveDataSetAccess)
+        {
+            if (DataSetScriptTypes.IsLiveAdoNet(value))
+            {
+                result = ObjectWrapper.Create(engine, value);
+                return true;
+            }
+        }
+        else if (DataSetScriptMapper.TryMap(value, _dataSetCache, out var dataMapped))
+        {
+            if (dataMapped is IScriptValue)
+                ProducedScriptValue = true;
+
+            result = dataMapped is null ? JsValue.Null : JsValue.FromObject(engine, dataMapped);
+            return true;
         }
 
         if (allowLiveHttpRequestAccess)

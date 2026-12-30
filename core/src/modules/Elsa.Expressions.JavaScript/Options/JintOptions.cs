@@ -40,6 +40,14 @@ public class JintOptions
     public bool AllowLiveHttpRequestAccess { get; set; }
 
     /// <summary>
+    /// When <c>true</c>, JavaScript expressions receive the live <c>System.Data.DataSet</c> and related ADO.NET objects.
+    /// The default is <c>false</c>, which supplies a read-only view instead.
+    /// Independent of <see cref="AllowLiveHttpRequestAccess"/> and <see cref="AllowConfigurationAccess"/>.
+    /// <see cref="AllowClrAccess"/> also keeps the live object.
+    /// </summary>
+    public bool AllowLiveDataSetAccess { get; set; }
+
+    /// <summary>
     /// The maximum wall-clock time a single JavaScript expression may run for. Set to <c>null</c> to remove the limit.
     /// </summary>
     /// <remarks>

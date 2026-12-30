@@ -67,6 +67,21 @@ elsa.UseJavaScript(options => options.AllowLiveHttpRequestAccess = true);
 
 The view differs from the live request in a few ways: credential headers are omitted; cookies are unavailable; claims and `IsInRole` are unavailable (only `User.Identity.Name` and `IsAuthenticated`); header and query values are strings instead of `StringValues`, so multiple values are comma-joined and `.Count` or `[0]` now act on a string; missing keys return null. `IServiceProvider` and `IConfiguration` no longer reach scripts by default.
 
+### DataSet view
+
+JavaScript expressions that read a `System.Data.DataSet` (including `SqlQuery` results) receive a read-only view by default. Tables, rows, columns, `Select`, `Compute`, `DefaultView`, `GetXml`, and `GetXmlSchema` are available. File and stream I/O, mutation, relations, `GetChanges`, and `DataType` as a `System.Type` are not.
+
+C# activity code and C# or Python scripts still receive the live DataSet. Turn live DataSet access on for JavaScript only when every workflow author is trusted with that object.
+
+```csharp
+elsa.UseJavaScript(options => options.AllowLiveDataSetAccess = true);
+```
+
+- Configuration: `JavaScript:AllowLiveDataSetAccess` (env `JavaScript__AllowLiveDataSetAccess`) is read by `Elsa.Server.Web`. Custom hosts set `JintOptions.AllowLiveDataSetAccess` in code.
+- Shell: JavaScript Expressions → Allow Live DataSet Access
+
+`AllowClrAccess=true` also keeps the live object. Independent of `AllowLiveHttpRequestAccess` and `AllowConfigurationAccess`.
+
 Additional JavaScript libraries are in [Elsa.Expressions.JavaScript.Libraries](../../src/modules/Elsa.Expressions.JavaScript.Libraries), including Lodash, Lodash FP, and Moment feature packages.
 
 ## CSharp
