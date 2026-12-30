@@ -1,11 +1,13 @@
 using Elsa.Extensions;
 using Elsa.Http.Resilience;
 using Elsa.Expressions.JavaScript.Notifications;
+using Elsa.Expressions.JavaScript.Options;
 using Elsa.Expressions.JavaScript.TypeDefinitions.Builders;
 using Elsa.Expressions.JavaScript.TypeDefinitions.Contracts;
 using Elsa.Expressions.JavaScript.TypeDefinitions.Models;
 using Elsa.Mediator.Contracts;
 using JetBrains.Annotations;
+using Microsoft.Extensions.Options;
 
 namespace Elsa.Http.Scripting.JavaScript;
 
@@ -16,13 +18,23 @@ namespace Elsa.Http.Scripting.JavaScript;
 public class HttpJavaScriptHandler : INotificationHandler<EvaluatingJavaScript>, ITypeDefinitionProvider, IFunctionDefinitionProvider
 {
     private readonly ITypeDescriber _typeDescriber;
+    private readonly JintOptions _jintOptions;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="HttpJavaScriptHandler"/> class.
     /// </summary>
     public HttpJavaScriptHandler(ITypeDescriber typeDescriber)
+        : this(typeDescriber, Microsoft.Extensions.Options.Options.Create(new JintOptions()))
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="HttpJavaScriptHandler"/> class.
+    /// </summary>
+    public HttpJavaScriptHandler(ITypeDescriber typeDescriber, IOptions<JintOptions> jintOptions)
     {
         _typeDescriber = typeDescriber;
+        _jintOptions = jintOptions.Value;
     }
 
     /// <inheritdoc />
@@ -66,6 +78,18 @@ public class HttpJavaScriptHandler : INotificationHandler<EvaluatingJavaScript>,
         yield return _typeDescriber.DescribeType(typeof(HttpHeaders));
         yield return _typeDescriber.DescribeType(typeof(Downloadable));
         yield return _typeDescriber.DescribeType(typeof(HttpResilienceStrategy));
+
+        if (_jintOptions.AllowLiveHttpRequestAccess || _jintOptions.AllowClrAccess)
+            yield break;
+
+        var requestView = _typeDescriber.DescribeType(typeof(HttpRequestSnapshot));
+        requestView.Name = "HttpRequest";
+        yield return requestView;
+        yield return _typeDescriber.DescribeType(typeof(HttpContextSnapshot));
+        yield return _typeDescriber.DescribeType(typeof(HttpConnectionSnapshot));
+        yield return _typeDescriber.DescribeType(typeof(HttpUserSnapshot));
+        yield return _typeDescriber.DescribeType(typeof(HttpIdentitySnapshot));
+        yield return _typeDescriber.DescribeType(typeof(HttpRequestStringDictionary));
     }
 
     private IEnumerable<FunctionDefinition> GetFunctionDefinitions(TypeDefinitionContext context)

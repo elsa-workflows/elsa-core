@@ -61,6 +61,19 @@ public class JavaScriptFeature : IShellFeature
     public bool AllowConfigurationAccess { get; set; }
 
     /// <summary>
+    /// When <c>true</c>, JavaScript expressions receive the live ASP.NET Core HTTP request.
+    /// The default is <c>false</c>, which supplies a read-only request view instead.
+    /// </summary>
+    [ManifestSetting(
+        DisplayName = "Allow Live HTTP Request Access",
+        Description = "Allow JavaScript expressions to use the live HTTP request instead of a read-only view.",
+        Category = "Security",
+        DefaultValue = "false",
+        Advanced = true,
+        RestartRequired = true)]
+    public bool AllowLiveHttpRequestAccess { get; set; }
+
+    /// <summary>
     /// The timeout for script caching.
     /// </summary>
     /// <remarks>
@@ -107,6 +120,7 @@ public class JavaScriptFeature : IShellFeature
         {
             options.AllowClrAccess = AllowClrAccess;
             options.AllowConfigurationAccess = AllowConfigurationAccess;
+            options.AllowLiveHttpRequestAccess = AllowLiveHttpRequestAccess;
             options.ScriptCacheTimeout = ScriptCacheTimeout;
             options.DisableWrappers = DisableWrappers;
             options.DisableVariableCopying = DisableVariableCopying;
