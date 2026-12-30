@@ -20,7 +20,7 @@ namespace Elsa.Mqtt.Services;
 /// Singleton service that manages one <see cref="MqttSubscriber"/> per named MQTT connection
 /// and keeps trigger/bookmark bindings in sync with registered workflows.
 /// </summary>
-internal class MqttSubscriberManager : IMqttSubscriberManager
+internal class MqttSubscriberManager : IMqttSubscriberManager, IAsyncDisposable, IDisposable
 {
     private static readonly string ActivityTypeName = ActivityTypeNameHelper.GenerateTypeName<Activities.MqttMessageReceived>();
     
@@ -34,6 +34,7 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
     private readonly bool _tenancyEnabled;
     private readonly ConcurrentDictionary<string, MqttSubscriber> _subscribers = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _subscriberCreationLock = new(1, 1);
+    private int _disposed;
 
     public MqttSubscriberManager(
         IOptions<MqttOptions> options,
@@ -189,6 +190,25 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
         {
             _subscriberCreationLock.Release();
         }
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        DisposeAsync().AsTask().GetAwaiter().GetResult();
+        GC.SuppressFinalize(this);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        await StopAllAsync();
+        _subscriberCreationLock.Dispose();
     }
 
     /// <inheritdoc/>
