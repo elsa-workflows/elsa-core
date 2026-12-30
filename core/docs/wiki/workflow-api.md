@@ -124,12 +124,15 @@ set only a policy. Enable **Authorize** explicitly when updating those definitio
 
 ## Inbound workflow headers
 
-The HTTP Endpoint activity omits authentication, cookie, API-key, token, secret, and signature headers from its
-serializable `Headers` output. JavaScript and Liquid expressions read a read-only request view with the same headers
-omitted. C# activity code still receives the live `HttpRequest`. Use `ParsedContent` and `Files` for body and uploads,
-and `WriteHttpResponse` to write a response. Keep values from the live request out of persistent workflow variables,
-logs and responses. Review access to execution records created before this change and rotate credentials confirmed to
-have been retained.
+The HTTP Endpoint activity omits these headers from its serializable `Headers` output: `Authorization`,
+`Proxy-Authorization`, cookie headers (`Cookie`, `Cookie2`, `Set-Cookie`, `Set-Cookie2`), and the client-certificate
+and identity-proxy headers (`X-Forwarded-Client-Cert`, `X-ARR-ClientCert`, `X-Goog-IAP-JWT-Assertion`,
+`X-MS-CLIENT-PRINCIPAL`). It also omits any header whose name contains `api-key`, `apikey`, `token`, `secret`, or
+`signature`, ignoring case. JavaScript and Liquid expressions read a read-only request view with the same headers
+omitted. Other custom headers, such as `X-Auth`, are not omitted from either view. C# activity code still receives the
+live `HttpRequest`. Use `ParsedContent` and `Files` for body and uploads, and `WriteHttpResponse` to write a response.
+Keep values from the live request out of persistent workflow variables, logs and responses. Review access to execution
+records created before this change and rotate credentials confirmed to have been retained.
 
 To give JavaScript or Liquid the live request, set `AllowLiveHttpRequestAccess` on `JintOptions` / `FluidOptions`.
 The bundled server hosts also read `JavaScript__AllowLiveHttpRequestAccess` / `Liquid__AllowLiveHttpRequestAccess`.

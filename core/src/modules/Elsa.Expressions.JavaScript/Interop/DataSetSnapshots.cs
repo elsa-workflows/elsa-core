@@ -22,7 +22,14 @@ internal sealed class DataTableCollectionSnapshot(DataTableCollection tables, Da
 {
     public int Count => tables.Count;
     public DataTableSnapshot this[int index] => cache.Wrap(tables[index]!);
-    public DataTableSnapshot this[string name] => cache.Wrap(tables[name]!);
+    public DataTableSnapshot? this[string name]
+    {
+        get
+        {
+            var table = tables[name];
+            return table is null ? null : cache.Wrap(table);
+        }
+    }
     public bool Contains(string name) => tables.Contains(name);
 
     public IEnumerator<DataTableSnapshot> GetEnumerator()
@@ -114,7 +121,14 @@ internal sealed class DataColumnCollectionSnapshot(DataColumnCollection columns,
 {
     public int Count => columns.Count;
     public DataColumnSnapshot this[int index] => cache.Wrap(columns[index]!);
-    public DataColumnSnapshot this[string name] => cache.Wrap(columns[name]!);
+    public DataColumnSnapshot? this[string name]
+    {
+        get
+        {
+            var column = columns[name];
+            return column is null ? null : cache.Wrap(column);
+        }
+    }
 
     public IEnumerator<DataColumnSnapshot> GetEnumerator()
     {

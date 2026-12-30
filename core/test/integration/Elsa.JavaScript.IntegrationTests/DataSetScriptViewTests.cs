@@ -14,6 +14,7 @@ using Elsa.Workflows;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
+using Jint;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -115,6 +116,33 @@ public class DataSetScriptViewTests(ITestOutputHelper testOutputHelper)
         Assert.Equal("Widget", await evaluator.EvaluateAsync("return getDs().Tables[0].DefaultView[0]['Name'];", typeof(string), context) as string);
         Assert.Equal("https://example.com/", await evaluator.EvaluateAsync("return getDs().Tables[0].Rows[0]['Link'];", typeof(string), context) as string);
         Assert.Null(await evaluator.EvaluateAsync("return getDs().Tables[0].Rows[1]['Name'];", typeof(object), context));
+    }
+
+    [Fact]
+    public async Task MissingTableAndColumn_ReturnNull()
+    {
+        var dataSet = CreateDataSet();
+        var context = await CreateContextAsync(dataSet);
+        var evaluator = (await BuiltEvaluatorAsync()).evaluator;
+
+        Assert.Null(await evaluator.EvaluateAsync("return getDs().Tables['Missing'];", typeof(object), context));
+        Assert.Null(await evaluator.EvaluateAsync("return getDs().Tables[0].Columns['Missing'];", typeof(object), context));
+    }
+
+    [Fact]
+    public async Task BinaryCell_WriteDoesNotChangeSourceRow()
+    {
+        var dataSet = new DataSet("Products");
+        var table = dataSet.Tables.Add("Items");
+        table.Columns.Add("Blob", typeof(byte[]));
+        var original = new byte[] { 1, 2, 3 };
+        table.Rows.Add(original);
+        var context = await CreateContextAsync(dataSet);
+        var evaluator = (await BuiltEvaluatorAsync()).evaluator;
+
+        await evaluator.EvaluateAsync("new Uint8Array(getDs().Tables[0].Rows[0]['Blob'])[0] = 9;", typeof(object), context);
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, (byte[])dataSet.Tables[0].Rows[0]["Blob"]);
     }
 
     [Fact]
@@ -245,6 +273,29 @@ public class DataSetScriptViewTests(ITestOutputHelper testOutputHelper)
     }
 
     [Fact]
+    public async Task RoundTrip_RestoresLiveDataSet_FromCustomObjectDictionary()
+    {
+        var dataSet = CreateDataSet();
+        var fixture = new WorkflowTestFixture(testOutputHelper)
+            .ConfigureElsa(elsa => elsa.UseJavaScript((JintOptions jintOptions) =>
+                jintOptions.ConfigureEngineOptions(engineOptions =>
+                    engineOptions.Interop.CreateClrObject = _ => new Dictionary<string, object?>())));
+        await fixture.BuildAsync();
+        var context = await fixture.CreateExpressionExecutionContextAsync([
+            new Variable<DataSet>("Ds", dataSet),
+            new Variable<object>("Copy", default!)
+        ]);
+        var evaluator = fixture.Services.GetRequiredService<IJavaScriptEvaluator>();
+
+        var objectResult = await evaluator.EvaluateAsync("return { inner: getDs() };", typeof(object), context);
+        var objectMap = Assert.IsAssignableFrom<IDictionary<string, object?>>(objectResult);
+        Assert.Same(dataSet, objectMap["inner"]);
+        await evaluator.EvaluateAsync("setVariable('Copy', { inner: getDs() });", typeof(object), context);
+        var copy = Assert.IsAssignableFrom<IDictionary<string, object?>>(context.GetVariable<object>("Copy"));
+        Assert.Same(dataSet, copy["inner"]);
+    }
+
+    [Fact]
     public async Task Restore_DoesNotMutateLiveDataView()
     {
         var dataSet = CreateDataSet();
@@ -316,6 +367,28 @@ public class DataSetScriptViewTests(ITestOutputHelper testOutputHelper)
         Assert.Contains("GetXml:", generated);
         Assert.DoesNotContain("WriteXml", generated);
         Assert.Contains("DataType: string", generated);
+        Assert.Contains("Select: (filterExpression: string, sort?: string) => DataRow[];", generated);
+        Assert.Contains("IsNull: (column: string | number) => boolean;", generated);
+        Assert.Contains("[index: number]: DataTable;", generated);
+        Assert.Contains("[name: string]: DataTable | null;", generated);
+        Assert.Contains("[Symbol.iterator]: () => Iterator<DataTable>;", generated);
+        Assert.DoesNotContain("Select: (filterExpression: string) => DataRow[];", generated);
+    }
+
+    [Fact]
+    public async Task TypeDefinitions_MapDataSetSubclassVariableToDataSet()
+    {
+        await _fixture.BuildAsync();
+        var workflow = new Workflow
+        {
+            Variables = { new Variable<ProductsDataSet>("Ds", default!) { Id = "ds" } }
+        };
+        var graph = await _fixture.Services.GetRequiredService<IWorkflowGraphBuilder>().BuildAsync(workflow);
+        var generated = await _fixture.Services.GetRequiredService<ITypeDefinitionService>()
+            .GenerateTypeDefinitionsAsync(new TypeDefinitionContext(graph, null, null, CancellationToken.None));
+        Assert.Contains("Ds: DataSet;", generated);
+        Assert.DoesNotContain("Ds: ProductsDataSet;", generated);
+        Assert.Contains("declare class DataSet", generated);
     }
 
     [Fact]

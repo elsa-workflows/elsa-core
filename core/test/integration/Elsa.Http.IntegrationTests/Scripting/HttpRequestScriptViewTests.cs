@@ -233,14 +233,15 @@ public class HttpRequestScriptViewTests(ITestOutputHelper testOutputHelper)
         var request = CreateRequest();
         var context = await CreateContextAsync(request);
         var evaluator = (await BuiltEvaluatorAsync()).evaluator;
-        try
-        {
-            await evaluator.EvaluateAsync("getReq().Headers['X-Request-Id'] = 'mutated';", typeof(object), context);
-        }
-        catch (Exception)
-        {
-            // The dictionary is read-only; some hosts throw, others ignore the assignment.
-        }
+        var script = """
+            const r = getReq();
+            try { r.Headers['X-Request-Id'] = 'mutated'; } catch (e) {}
+            return { id: r.Headers['X-Request-Id'], extra: r.Headers['x'] };
+            """;
+        var result = await evaluator.EvaluateAsync(script, typeof(object), context) as IDictionary<string, object>;
+        Assert.NotNull(result);
+        Assert.Equal("abc", result["id"]?.ToString());
+        Assert.Null(result["extra"]);
 
         try
         {
@@ -259,10 +260,37 @@ public class HttpRequestScriptViewTests(ITestOutputHelper testOutputHelper)
         {
             // Expected when Keys is a read-only collection.
         }
-        Assert.Equal("abc", await evaluator.EvaluateAsync("return getReq().Headers['X-Request-Id'];", typeof(string), context));
-        Assert.Null(await evaluator.EvaluateAsync("return getReq().Headers['x'];", typeof(object), context));
+
         Assert.Equal("abc", request.Headers["X-Request-Id"].ToString());
         Assert.False(request.Headers.ContainsKey("x"));
+    }
+
+    [Theory]
+    [InlineData("203.0.113.5")]
+    [InlineData("fe80::1")]
+    public async Task RemoteIpAddress_ToStringWorks_AndScriptCannotChangeLiveAddress(string address)
+    {
+        var request = CreateRequest();
+        var original = IPAddress.Parse(address);
+        request.HttpContext.Connection.RemoteIpAddress = original;
+        var originalBytes = original.GetAddressBytes();
+        var context = await CreateContextAsync(request);
+        var evaluator = (await BuiltEvaluatorAsync()).evaluator;
+        var script = """
+            const ip = getReq().HttpContext.Connection.RemoteIpAddress;
+            const asString = ip.toString();
+            try { ip.Address = 0; } catch (e) {}
+            try { ip.ScopeId = 99; } catch (e) {}
+            return asString;
+            """;
+
+        var asString = await evaluator.EvaluateAsync(script, typeof(string), context) as string;
+
+        Assert.Equal(original.ToString(), asString);
+        Assert.Equal(original, request.HttpContext.Connection.RemoteIpAddress);
+        Assert.Equal(originalBytes, request.HttpContext.Connection.RemoteIpAddress!.GetAddressBytes());
+        if (original.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            Assert.Equal(original.ScopeId, request.HttpContext.Connection.RemoteIpAddress.ScopeId);
     }
 
     [Fact]
@@ -704,6 +732,7 @@ public class HttpRequestScriptViewTests(ITestOutputHelper testOutputHelper)
         Assert.DoesNotContain("Form:", typeDefinitions);
         Assert.Contains("declare class HttpRequestStringDictionary {", typeDefinitions);
         Assert.Contains("Req: HttpRequest;", typeDefinitions);
+        Assert.Contains("RemoteIpAddress: string;", typeDefinitions);
     }
 
     private static async Task AssertIsRequestView(
