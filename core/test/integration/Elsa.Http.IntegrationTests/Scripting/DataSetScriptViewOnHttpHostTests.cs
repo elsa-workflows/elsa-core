@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Data;
 using Elsa.Expressions.JavaScript.Contracts;
 using Elsa.Expressions.Liquid.Contracts;
@@ -63,32 +64,23 @@ public class DataSetScriptViewOnHttpHostTests(ITestOutputHelper testOutputHelper
 
         Assert.NotNull(services.GetService(typeof(object)));
         Assert.Null(await evaluator.EvaluateAsync("return getServices();", typeof(object), context));
+        var liquid = _fixture.Services.GetRequiredService<ILiquidTemplateManager>();
+        Assert.True(string.IsNullOrEmpty(await liquid.RenderAsync("{{ Variables.Services }}", context)));
     }
 
     [Fact]
-    public async Task DefaultSettings_LiquidDataSetMatchesHostWithoutHttp_AndWithholdsServiceProvider()
+    public async Task DefaultSettings_CustomComponentServiceProvider_MapsToNull()
     {
-        var dataSet = CreateDataSet();
-        var services = new ServiceCollection().AddSingleton<object>(new object()).BuildServiceProvider();
-
+        var component = new CustomComponent();
         await _fixture.BuildAsync();
-        var httpContext = await _fixture.CreateExpressionExecutionContextAsync([
-            new Variable<DataSet>("Ds", dataSet),
-            new Variable<object>("Services", services)
+        var context = await _fixture.CreateExpressionExecutionContextAsync([
+            new Variable<object>("Comp", component)
         ]);
-        var httpLiquid = _fixture.Services.GetRequiredService<ILiquidTemplateManager>();
+        var evaluator = _fixture.Services.GetRequiredService<IJavaScriptEvaluator>();
+        var liquid = _fixture.Services.GetRequiredService<ILiquidTemplateManager>();
 
-        var withoutHttp = new WorkflowTestFixture(testOutputHelper);
-        await withoutHttp.BuildAsync();
-        var withoutHttpContext = await withoutHttp.CreateExpressionExecutionContextAsync([
-            new Variable<DataSet>("Ds", dataSet)
-        ]);
-        var withoutHttpLiquid = withoutHttp.Services.GetRequiredService<ILiquidTemplateManager>();
-
-        var withoutHttpRender = await withoutHttpLiquid.RenderAsync("{{ Variables.Ds }}", withoutHttpContext);
-        Assert.False(string.IsNullOrEmpty(withoutHttpRender));
-        Assert.Equal(withoutHttpRender, await httpLiquid.RenderAsync("{{ Variables.Ds }}", httpContext));
-        Assert.True(string.IsNullOrEmpty(await httpLiquid.RenderAsync("{{ Variables.Services }}", httpContext)));
+        Assert.Null(await evaluator.EvaluateAsync("return getComp();", typeof(object), context));
+        Assert.True(string.IsNullOrEmpty(await liquid.RenderAsync("{{ Variables.Comp }}", context)));
     }
 
     private static DataSet CreateDataSet()
@@ -100,4 +92,6 @@ public class DataSetScriptViewOnHttpHostTests(ITestOutputHelper testOutputHelper
         table.Rows.Add(1, "Widget");
         return dataSet;
     }
+
+    private sealed class CustomComponent : MarshalByValueComponent;
 }

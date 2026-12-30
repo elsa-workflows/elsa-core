@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using Elsa.Expressions.Liquid.Contracts;
 using Elsa.Expressions.Liquid.Options;
 using Microsoft.AspNetCore.Http;
@@ -34,7 +33,7 @@ internal sealed class HttpRequestLiquidMapper(IOptions<FluidOptions> fluidOption
                 return true;
             case HttpResponse:
             case IFeatureCollection:
-            case IServiceProvider and not IComponent:
+            case IServiceProvider:
             case IConfiguration:
                 mapped = null;
                 return true;
