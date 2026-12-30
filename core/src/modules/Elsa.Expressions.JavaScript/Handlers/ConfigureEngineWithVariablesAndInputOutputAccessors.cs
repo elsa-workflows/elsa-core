@@ -99,7 +99,7 @@ public class ConfigureEngineWithVariablesAndInputOutputAccessors(IOptions<JintOp
             if (IsReferenced(referencedGlobals, setterName))
                 engine.SetValue(setterName, (Action<object?>)(value =>
                 {
-                    value = ScriptValueRestore.Restore(value);
+                    value = ScriptValueRestore.Restore(engine, value);
                     engine.SyncVariablesContainer(options, variableName, value);
                     context.SetVariableInScope(variableName, value);
                 }));

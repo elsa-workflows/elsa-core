@@ -1,11 +1,24 @@
-using System.Collections;
+using System.Dynamic;
+using System.Runtime.CompilerServices;
+using Elsa.Expressions.JavaScript.ObjectConverters;
+using Jint;
 
 namespace Elsa.Expressions.JavaScript.Interop;
 
 internal static class ScriptValueRestore
 {
-    public static object? Restore(object? value) =>
-        Walk(value, new HashSet<object>(ReferenceEqualityComparer.Instance));
+    private static readonly ConditionalWeakTable<Engine, ScriptValueGuardConverter> Converters = new();
+
+    public static void Attach(Engine engine, ScriptValueGuardConverter converter) =>
+        Converters.Add(engine, converter);
+
+    public static object? Restore(Engine engine, object? value)
+    {
+        if (!Converters.TryGetValue(engine, out var converter) || !converter.ProducedScriptValue)
+            return value;
+
+        return Walk(value, new HashSet<object>(ReferenceEqualityComparer.Instance));
+    }
 
     public static bool IsView(object? value) => value is IScriptValue;
 
@@ -17,121 +30,49 @@ internal static class ScriptValueRestore
         if (value is IScriptValue scriptValue && scriptValue.TryGetOriginal(out var original))
             return original;
 
-        if (value is string || value.GetType().IsValueType)
-            return value;
-
-        if (!seen.Add(value))
-            return value;
-
-        switch (value)
+        var type = value.GetType();
+        if (type == typeof(object[]))
         {
-            case IDictionary<string, object> objects:
-                return RestoreDictionary(objects, seen);
-            case IDictionary dictionary:
-                return RestoreDictionary(dictionary, seen);
-            case IList list:
-                return RestoreList(list, seen);
-            default:
+            if (!seen.Add(value))
                 return value;
+
+            return RestoreArray((object[])value, seen);
         }
+
+        if (type == typeof(ExpandoObject))
+        {
+            if (!seen.Add(value))
+                return value;
+
+            return RestoreExpando((IDictionary<string, object>)value, seen);
+        }
+
+        return value;
     }
 
-    private static object RestoreDictionary(IDictionary<string, object> dictionary, HashSet<object> seen)
+    private static object RestoreArray(object[] array, HashSet<object> seen)
     {
-        if (!dictionary.IsReadOnly)
+        for (var i = 0; i < array.Length; i++)
         {
-            foreach (var key in dictionary.Keys.ToList())
-            {
-                var current = dictionary[key];
-                var restored = Walk(current, seen);
-                if (!ReferenceEquals(current, restored))
-                    dictionary[key] = restored!;
-            }
-
-            return dictionary;
+            var current = array[i];
+            var restored = Walk(current, seen);
+            if (!ReferenceEquals(current, restored))
+                array[i] = restored!;
         }
 
-        Dictionary<string, object>? copy = null;
+        return array;
+    }
+
+    private static object RestoreExpando(IDictionary<string, object> dictionary, HashSet<object> seen)
+    {
         foreach (var key in dictionary.Keys.ToList())
         {
             var current = dictionary[key];
             var restored = Walk(current, seen);
-            if (copy is null && ReferenceEquals(current, restored))
-                continue;
-            if (copy is null)
-                copy = new Dictionary<string, object>(dictionary, StringComparer.Ordinal);
-            copy[key] = restored!;
+            if (!ReferenceEquals(current, restored))
+                dictionary[key] = restored!;
         }
 
-        return copy ?? dictionary;
-    }
-
-    private static object RestoreDictionary(IDictionary dictionary, HashSet<object> seen)
-    {
-        if (!dictionary.IsReadOnly)
-        {
-            foreach (var key in dictionary.Keys.Cast<object>().ToList())
-            {
-                var current = dictionary[key];
-                var restored = Walk(current, seen);
-                if (!ReferenceEquals(current, restored))
-                    dictionary[key] = restored;
-            }
-
-            return dictionary;
-        }
-
-        Hashtable? copy = null;
-        foreach (DictionaryEntry entry in dictionary)
-        {
-            var restored = Walk(entry.Value, seen);
-            if (copy is null && ReferenceEquals(entry.Value, restored))
-                continue;
-            if (copy is null)
-            {
-                copy = new Hashtable();
-                foreach (DictionaryEntry existing in dictionary)
-                    copy[existing.Key] = existing.Value;
-            }
-
-            copy[entry.Key] = restored;
-        }
-
-        return copy ?? dictionary;
-    }
-
-    private static object RestoreList(IList list, HashSet<object> seen)
-    {
-        if (!list.IsReadOnly)
-        {
-            for (var i = 0; i < list.Count; i++)
-            {
-                var current = list[i];
-                var restored = Walk(current, seen);
-                if (!ReferenceEquals(current, restored))
-                    list[i] = restored;
-            }
-
-            return list;
-        }
-
-        List<object?>? copy = null;
-        for (var i = 0; i < list.Count; i++)
-        {
-            var current = list[i];
-            var restored = Walk(current, seen);
-            if (copy is null && ReferenceEquals(current, restored))
-                continue;
-            if (copy is null)
-            {
-                copy = new List<object?>(list.Count);
-                for (var j = 0; j < list.Count; j++)
-                    copy.Add(list[j]);
-            }
-
-            copy[i] = restored;
-        }
-
-        return copy ?? list;
+        return dictionary;
     }
 }
