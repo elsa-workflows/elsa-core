@@ -30,7 +30,7 @@ internal class DataSetScriptTypeDefinitionProvider(IOptions<JintOptions> jintOpt
             [
                 Prop("Count", "number"),
                 Prop("[index: number]", "DataTable"),
-                Prop("[name: string]", "DataTable | null")
+                Prop("[name: string]", "any")
             ],
             methods:
             [
@@ -78,7 +78,7 @@ internal class DataSetScriptTypeDefinitionProvider(IOptions<JintOptions> jintOpt
             [
                 Prop("Count", "number"),
                 Prop("[index: number]", "DataColumn"),
-                Prop("[name: string]", "DataColumn | null")
+                Prop("[name: string]", "any")
             ],
             methods: [Method("[Symbol.iterator]", "Iterator<DataColumn>")]);
 
