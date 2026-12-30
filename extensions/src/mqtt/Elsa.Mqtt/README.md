@@ -43,6 +43,7 @@ It introduces custom activities that make it easy to integrate MQTT messaging di
 - Supports MQTT topic wildcards (`+` single-level, `#` multi-level)
 - Configurable connection settings (e.g. broker host, port, credentials, TLS options) for flexible integration with different MQTT brokers
 - Supports multiple MQTT brokers and configurations within the same application
+- With tenancy enabled, map topic filters to the tenant that owns them. See [tenant handling in the messaging adapters](../../../../core/docs/migrations/messaging-tenant-handling.md).
 
 ---
 

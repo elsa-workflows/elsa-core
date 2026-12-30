@@ -395,7 +395,7 @@ public class MyCorrelationStrategy : ICorrelationStrategy
 
 ## 9. Multi-Tenancy
 
-The module integrates with Elsa's multi-tenancy infrastructure. Each stored trigger carries the `TenantId` of the workflow that registered it.
+The module integrates with Elsa's multi-tenancy infrastructure. Each stored trigger carries the `TenantId` of the workflow that registered it. The [messaging tenant handling note](../../../../core/docs/migrations/messaging-tenant-handling.md) describes the tenant header that `ProduceMessage` writes and the matching rules for triggers and bookmarks.
 
 ### Trigger-Level Tenant Filtering
 
