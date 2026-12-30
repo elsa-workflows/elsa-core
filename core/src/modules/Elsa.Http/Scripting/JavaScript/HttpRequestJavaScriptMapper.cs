@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Elsa.Expressions.JavaScript.Contracts;
 using Elsa.Expressions.JavaScript.Options;
 using Microsoft.AspNetCore.Http;
@@ -36,7 +37,7 @@ internal sealed class HttpRequestJavaScriptMapper(IOptions<JintOptions> jintOpti
                 return true;
             case HttpResponse:
             case IFeatureCollection:
-            case IServiceProvider:
+            case IServiceProvider and not IComponent:
             case IConfiguration:
                 mapped = null;
                 return true;
