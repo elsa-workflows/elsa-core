@@ -8,6 +8,7 @@
     
     <ItemGroup>
         <SupportedPlatform Include="browser" />
+        <InternalsVisibleTo Include="Elsa.Studio.Core.Tests" />
     </ItemGroup>
 
     <ItemGroup>
