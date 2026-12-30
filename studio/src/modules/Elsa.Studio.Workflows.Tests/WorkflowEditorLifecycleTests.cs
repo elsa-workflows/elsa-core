@@ -371,6 +371,7 @@ public sealed class WorkflowEditorLifecycleTests : BunitContext, IAsyncLifetime
         var applied = CreateDefinition("applied");
         await cut.InvokeAsync(() => cut.Instance.ApplyWorkflowDefinitionAsync(applied));
 
+        Assert.Equal("applied-root", designer.Canvas["id"]!.GetValue<string>());
         Assert.Equal("applied-root", wrapper.Activity!["id"]!.GetValue<string>());
     }
 
@@ -613,7 +614,12 @@ public sealed class WorkflowEditorLifecycleTests : BunitContext, IAsyncLifetime
     private sealed class RecordingDiagramDesignerService(RecordingDiagramDesigner designer) : IDiagramDesignerService
     {
         public bool HasDiagramDesigner(JsonObject activity) => true;
-        public IDiagramDesigner GetDiagramDesigner(JsonObject activity) => designer;
+
+        public IDiagramDesigner GetDiagramDesigner(JsonObject activity)
+        {
+            designer.Canvas = activity;
+            return designer;
+        }
     }
 
     private static TaskCompletionSource<T> NewCompletionSource<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
