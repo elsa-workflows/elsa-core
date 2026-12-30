@@ -186,7 +186,45 @@ public partial class WorkflowEditor : WorkflowEditorComponentBase, INotification
     public async Task ApplyWorkflowDefinitionAsync(WorkflowDefinition workflowDefinition)
     {
         await SetWorkflowDefinitionAsync(workflowDefinition, true, isServerDefinition: false);
+
+        if (!IsBpmnDocumentBackedEdit && workflowDefinition.Root != null && _diagramDesigner is not null)
+        {
+            await _diagramDesigner.LoadActivityAsync(workflowDefinition.Root);
+
+            var selectedId = SelectedActivityId;
+            JsonObject? found = null;
+            if (!string.IsNullOrEmpty(selectedId))
+                found = await FindActivityByIdAsync(workflowDefinition.Root, selectedId);
+
+            if (found != null)
+                await RefreshSelectedActivityAsync(selectedId!);
+            else
+                await SelectActivityAsync(workflowDefinition.Root);
+        }
+
         await HandleChangesAsync(false, true);
+    }
+
+    /// <summary>
+    /// Copies the current diagram into <see cref="WorkflowDefinition.Root"/> so Code View serializes unsaved canvas
+    /// edits. BPMN-backed graphs stay in the document, not the flowchart designer.
+    /// </summary>
+    /// <returns><see langword="false"/> when the designer rejected the graph; Code View should not open.</returns>
+    internal async Task<bool> TryCaptureDiagramIntoDefinitionAsync()
+    {
+        if (_disposed || _workflowDefinition is null || IsBpmnDocumentBackedEdit || _diagramDesigner is null)
+            return true;
+
+        try
+        {
+            _workflowDefinition.Root = await _diagramDesigner.GetActivityAsync();
+            return true;
+        }
+        catch (DiagramDesignerValidationException ex)
+        {
+            UserMessageService.ShowSnackbarTextMessage(ex.Message, Severity.Error);
+            return false;
+        }
     }
 
     /// Gets or sets a flag indicating whether the workflow definition is dirty.

@@ -27,19 +27,19 @@ public partial class SelectLabelDialog
     [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
     [Inject] private IBackendApiClientProvider ApiClientProvider { get; set; } = null!;
 
-    private async Task<ILabelsApi> GetApiAsync()
+    private async Task<ILabelsQueryApi> GetQueryApiAsync()
     {
-        return await ApiClientProvider.GetApiAsync<ILabelsApi>();
+        return await ApiClientProvider.GetApiAsync<ILabelsQueryApi>();
     }
 
     private async Task<TableData<LabelModel>> ServerReload(TableState state, CancellationToken cancellationToken)
     {
-        var apiClient = await GetApiAsync();
-        var labels = await apiClient.ListAsync(cancellationToken);
+        var apiClient = await GetQueryApiAsync();
+        var labels = await apiClient.ListAsync(state.Page, state.PageSize, cancellationToken);
 
         return new TableData<LabelModel>
         {
-            TotalItems = (int)labels.Count,
+            TotalItems = (int)labels.TotalCount,
             Items = labels.Items
         };
     }

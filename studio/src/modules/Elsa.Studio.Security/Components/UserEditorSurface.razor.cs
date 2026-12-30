@@ -29,6 +29,7 @@ public partial class UserEditorSurface : IAsyncDisposable
     private bool _canViewRoles;
     private bool _rolesChanged;
     private bool _hasLoadedParameters;
+    private bool _loadedWhileCanOpen;
     private bool _disposed;
     private string? _loadError;
     private string? _saveError;
@@ -65,11 +66,19 @@ public partial class UserEditorSurface : IAsyncDisposable
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_hasLoadedParameters && string.Equals(_loadedId, Id, StringComparison.Ordinal))
+        var idChanged = !string.Equals(_loadedId, Id, StringComparison.Ordinal);
+        // Environment startup can invalidate the permission snapshot after the first access
+        // result. The boundary then passes CanCreate=false while it re-checks. A create
+        // surface that loaded in that window skipped roles and must retry once CanOpen
+        // becomes true. Do not fetch while the caller still cannot open the editor, and
+        // do not reload after a successful open load — that would wipe in-progress edits.
+        var accessOpened = CanOpen && !_loadedWhileCanOpen;
+        if (_hasLoadedParameters && !idChanged && !accessOpened)
             return;
 
         _hasLoadedParameters = true;
         _loadedId = Id;
+        _loadedWhileCanOpen = CanOpen;
         await LoadAsync();
     }
 

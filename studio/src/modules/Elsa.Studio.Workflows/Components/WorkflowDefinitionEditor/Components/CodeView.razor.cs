@@ -1,11 +1,12 @@
+using System.Text.Json;
 using BlazorMonaco.Editor;
 using Elsa.Api.Client.Resources.WorkflowDefinitions.Models;
+using Elsa.Studio.Components;
 using Elsa.Studio.Contracts;
 using Elsa.Studio.Extensions;
 using Elsa.Studio.Localization;
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
-using System.Text.Json;
 using ThrottleDebounce;
 
 namespace Elsa.Studio.Workflows.Components.WorkflowDefinitionEditor.Components;
@@ -51,10 +52,14 @@ public partial class CodeView : IDisposable
     /// </summary>
     [Parameter] public EventCallback<bool> AutoApplyChanged { get; set; }
 
+    private bool EditorIsReady => _monacoEditor is StudioCodeEditor { IsReady: true };
+
     /// <inheritdoc/>
     protected override void OnInitialized()
     {
-        _throttledValueChanged = Debouncer.Debounce(UpdateEditorFromCodeViewAsync, TimeSpan.FromMilliseconds(500));
+        _throttledValueChanged = Debouncer.Debounce(
+            () => InvokeAsync(() => UpdateEditorFromCodeViewAsync(notifyIfUnchanged: false)),
+            TimeSpan.FromMilliseconds(500));
         _lastMonacoEditorContent = WorkflowDefinitionSerialized;
     }
 
@@ -64,16 +69,13 @@ public partial class CodeView : IDisposable
     /// <param name="json">The JSON string representing the new content to display in the code editor.</param>
     public async Task UpdateCodeViewFromEditorAsync(string json)
     {
-        _isInternalContentChange = true;
-        if (_monacoEditor is null)
+        if (!EditorIsReady || _monacoEditor is null)
             return;
 
-        var model = await _monacoEditor.GetModel();
         if (json == _lastMonacoEditorContent)
             return;
 
-        _lastMonacoEditorContent = json;
-        await model.SetValue(json);
+        await SetMonacoValueAsync(json);
     }
 
     private StandaloneEditorConstructionOptions ConfigureMonacoEditor(StandaloneCodeEditor editor)
@@ -105,9 +107,21 @@ public partial class CodeView : IDisposable
         };
     }
 
+    private Task OnEditorReady(bool _)
+    {
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
     private async Task OnMonacoContentChangedAsync(ModelContentChangedEvent e)
     {
-        if (_isInternalContentChange || !AutoApply || IsReadOnly)
+        if (_isInternalContentChange || !AutoApply || IsReadOnly || !EditorIsReady)
+            return;
+
+        // Content-changed can arrive after a programmatic SetValue over JS interop, and Monaco
+        // also fires it on pane resize. Skip identical content so those do not auto-apply.
+        var value = await _monacoEditor!.GetValue();
+        if (string.Equals(value, _lastMonacoEditorContent, StringComparison.Ordinal))
             return;
 
         if (_throttledValueChanged is not null)
@@ -116,17 +130,24 @@ public partial class CodeView : IDisposable
 
     private async Task OnApplyClicked()
     {
+        if (!EditorIsReady)
+            return;
+
         var success = await UpdateEditorFromCodeViewAsync();
         if (success)
             UserMessageService.ShowSnackbarTextMessage(Localizer["Changes applied"], Severity.Success);
     }
 
-    private async Task<bool> UpdateEditorFromCodeViewAsync()
+    private async Task<bool> UpdateEditorFromCodeViewAsync(bool notifyIfUnchanged = true)
     {
+        if (!EditorIsReady)
+            return false;
+
         var value = await _monacoEditor!.GetValue();
         if (string.Equals(value, _lastMonacoEditorContent))
         {
-            UserMessageService.ShowSnackbarTextMessage(Localizer["No changes to apply"], Severity.Info);
+            if (notifyIfUnchanged)
+                UserMessageService.ShowSnackbarTextMessage(Localizer["No changes to apply"], Severity.Info);
             return false;
         }
 
@@ -173,12 +194,29 @@ public partial class CodeView : IDisposable
         }
     }
 
+    private async Task SetMonacoValueAsync(string json)
+    {
+        // GetValue during SetValue can still return the previous document, so identical-content
+        // skipping is not enough to ignore the event that fires while this write is in flight.
+        _isInternalContentChange = true;
+        try
+        {
+            var model = await _monacoEditor!.GetModel();
+            _lastMonacoEditorContent = json;
+            await model.SetValue(json);
+        }
+        finally
+        {
+            _isInternalContentChange = false;
+        }
+    }
+
     private async Task ReloadMonacoClick()
     {
-        _isInternalContentChange = true;
-        var model = await _monacoEditor!.GetModel();
-        await model.SetValue(WorkflowDefinitionSerialized);
-        _lastMonacoEditorContent = WorkflowDefinitionSerialized;
+        if (!EditorIsReady)
+            return;
+
+        await SetMonacoValueAsync(WorkflowDefinitionSerialized);
     }
 
     private async Task OnAutoApplyChanged(bool value)
@@ -187,7 +225,7 @@ public partial class CodeView : IDisposable
         if (AutoApplyChanged.HasDelegate)
             await AutoApplyChanged.InvokeAsync(AutoApply);
 
-        if (AutoApply)
+        if (AutoApply && EditorIsReady)
             await UpdateEditorFromCodeViewAsync();
     }
 
