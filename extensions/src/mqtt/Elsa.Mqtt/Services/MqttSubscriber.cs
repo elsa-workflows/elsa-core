@@ -32,7 +32,9 @@ public class MqttSubscriber : IDisposable
     private HashSet<string> _subscribedTopics = new(StringComparer.OrdinalIgnoreCase);
     private int _reconnectAttempts;
     private int _recoveryLoopRunning;
+    private long _lastUnmappedWarningTicks;
     private bool _disposed;
+    private const long UnmappedWarningIntervalMs = 30_000;
 
     public MqttSubscriber(
         string connectionName,
@@ -122,12 +124,19 @@ public class MqttSubscriber : IDisposable
     /// </summary>
     public async Task UnbindTriggersAsync(IEnumerable<string> triggerIds)
     {
+        RemoveTriggerBindings(triggerIds);
+        await UpdateTopicSubscriptionsAsync();
+    }
+
+    /// <summary>
+    /// Removes trigger bindings without talking to the broker.
+    /// </summary>
+    internal void RemoveTriggerBindings(IEnumerable<string> triggerIds)
+    {
         foreach (var id in triggerIds)
         {
             _triggerBindings.TryRemove(id, out _);
         }
-
-        await UpdateTopicSubscriptionsAsync();
     }
 
     /// <summary>
@@ -145,12 +154,39 @@ public class MqttSubscriber : IDisposable
     /// </summary>
     public async Task UnbindBookmarksAsync(IEnumerable<string> bookmarkIds)
     {
+        RemoveBookmarkBindings(bookmarkIds);
+        await UpdateTopicSubscriptionsAsync();
+    }
+
+    /// <summary>
+    /// Removes bookmark bindings without talking to the broker.
+    /// </summary>
+    internal void RemoveBookmarkBindings(IEnumerable<string> bookmarkIds)
+    {
         foreach (var id in bookmarkIds)
         {
             _bookmarkBindings.TryRemove(id, out _);
         }
+    }
 
-        await UpdateTopicSubscriptionsAsync();
+    /// <summary>
+    /// Aligns broker subscriptions with the current bindings.
+    /// </summary>
+    internal Task RefreshSubscriptionsAsync() => UpdateTopicSubscriptionsAsync();
+
+    /// <summary>
+    /// Returns true when an unmapped-topic warning should be logged. The interval is kept here
+    /// because the subscriber outlives the per-message handler scope.
+    /// </summary>
+    internal bool TryBeginUnmappedWarning()
+    {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastUnmappedWarningTicks);
+        if (last != 0 && now - last < UnmappedWarningIntervalMs)
+            return false;
+
+        Interlocked.Exchange(ref _lastUnmappedWarningTicks, now);
+        return true;
     }
 
     private async Task<bool> UpdateTopicSubscriptionsAsync(bool resubscribeAll = false)

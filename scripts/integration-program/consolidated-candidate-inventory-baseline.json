@@ -4,7 +4,7 @@
     "source_commit": "cd02e6549caf3eaea31e00b2bdc9912376a3f216",
     "version": "3.10.0",
     "package_count": 233,
-    "exclusion_count": 158,
+    "exclusion_count": 159,
     "issue": 8725,
     "note": "Main-branch evaluation only. release/3.10.0 must regenerate this file from that branch; the two inventories are not the same."
   },
@@ -557,6 +557,11 @@
     {
       "id": "Elsa.ServiceBus.AzureServiceBus.ComponentTests",
       "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.AzureServiceBus.ComponentTests/Elsa.ServiceBus.AzureServiceBus.ComponentTests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
+      "id": "Elsa.ServiceBus.Kafka.UnitTests",
+      "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.Kafka.UnitTests/Elsa.ServiceBus.Kafka.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {

@@ -1,4 +1,5 @@
 using Azure.Messaging.ServiceBus;
+using Elsa.Common.Multitenancy;
 using Elsa.ServiceBus.AzureServiceBus.Activities;
 using Elsa.ServiceBus.AzureServiceBus.Models;
 using Elsa.Workflows.Runtime;
@@ -27,6 +28,9 @@ public class Worker : IAsyncDisposable
         _serviceScopeFactory = serviceScopeFactory;
         _logger = logger;
 
+        using (var scope = serviceScopeFactory.CreateScope())
+            Tenant = scope.ServiceProvider.GetService<ITenantAccessor>()?.Tenant;
+
         var options = new ServiceBusProcessorOptions();
         var processor = string.IsNullOrEmpty(subscription) ? client.CreateProcessor(queueOrTopic, options) : client.CreateProcessor(queueOrTopic, subscription, options);
 
@@ -44,6 +48,16 @@ public class Worker : IAsyncDisposable
     /// The name of the subscription that this worker is processing. Only valid if the worker is processing a topic.
     /// </summary>
     public string? Subscription { get; }
+
+    /// <summary>
+    /// The tenant that started this worker. Null or the default tenant is the default tenant.
+    /// </summary>
+    public Tenant? Tenant { get; }
+
+    /// <summary>
+    /// The tenant ID of <see cref="Tenant"/>. Empty or null is the default tenant.
+    /// </summary>
+    public string? TenantId => Tenant?.Id;
 
     /// <summary>
     /// Starts the worker.
@@ -67,7 +81,7 @@ public class Worker : IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    private async Task InvokeWorkflowsAsync(ServiceBusReceivedMessage message, CancellationToken cancellationToken)
+    internal async Task InvokeWorkflowsAsync(ServiceBusReceivedMessage message, CancellationToken cancellationToken)
     {
         var input = new Dictionary<string, object>
         {
@@ -82,9 +96,24 @@ public class Worker : IAsyncDisposable
         var stimulus = new MessageReceivedStimulus(QueueOrTopic, Subscription);
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var stimulusSender = scope.ServiceProvider.GetRequiredService<IStimulusSender>();
-        var result = await stimulusSender.SendAsync<MessageReceived>(stimulus, metadata, cancellationToken);
+        var tenantAccessor = scope.ServiceProvider.GetService<ITenantAccessor>();
 
+        using var tenantCtx = RestoreIfNeeded(tenantAccessor, Tenant);
+
+        var result = await stimulusSender.SendAsync<MessageReceived>(stimulus, metadata, cancellationToken);
         _logger.LogDebug("{Count} workflow triggered by the service bus message", result.WorkflowInstanceResponses.Count);
+    }
+
+    private static IDisposable? RestoreIfNeeded(ITenantAccessor? accessor, Tenant? bound)
+    {
+        if (accessor == null)
+            return null;
+
+        var boundId = bound?.Id ?? string.Empty;
+        if (string.Equals(accessor.TenantId, boundId, StringComparison.Ordinal))
+            return null;
+
+        return accessor.PushContext(bound ?? Tenant.Default);
     }
 
     private static ReceivedServiceBusMessageModel CreateMessageModel(ServiceBusReceivedMessage message)
