@@ -134,7 +134,7 @@ public class JintJavaScriptEvaluator(IConfiguration configuration, INotification
         if (handledTypes.Length == 0)
             return null;
 
-        var converter = new ScriptValueGuardConverter(mappers, _jintOptions.AllowLiveHttpRequestAccess);
+        var converter = new ScriptValueGuardConverter(mappers, _jintOptions.AllowLiveHttpRequestAccess, _jintOptions.AllowLiveDataSetAccess);
         options.AddObjectConverter(converter, handledTypes);
         return converter;
     }
