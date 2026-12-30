@@ -60,4 +60,4 @@ The default is `false`.
 
 ### Shared definitions
 
-A shared definition has a separate trigger for each tenant, and each one follows the rules above for its own tenant.
+A trigger of a shared (`*`) definition is not split into one trigger per tenant. It delivers each message to the tenant named in the message's tenant header.
