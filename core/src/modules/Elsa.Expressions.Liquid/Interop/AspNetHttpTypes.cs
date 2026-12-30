@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.Extensions.Configuration;
 
 namespace Elsa.Expressions.Liquid.Interop;
@@ -26,12 +27,22 @@ internal static class AspNetHttpTypes
 
     public static Type[] GetKnownTypes() => Known;
 
+    public static bool IsAdoNetValue(object value) =>
+        value is DataSet or DataTable or DataView or DataViewManager or DataColumn;
+
     public static bool IsMatch(object value)
     {
         foreach (var type in Known)
         {
+            if (type == typeof(IServiceProvider) && IsAdoNetValue(value))
+            {
+                continue;
+            }
+
             if (type.IsInstanceOfType(value))
+            {
                 return true;
+            }
         }
 
         return false;
