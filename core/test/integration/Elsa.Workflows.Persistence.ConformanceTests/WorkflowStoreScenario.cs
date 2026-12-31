@@ -85,8 +85,8 @@ public sealed class WorkflowStoreScenario(
             new MemoryTriggerStore(new MemoryStore<StoredTrigger>(), tenantAccessor),
             new MemoryBookmarkStore(new MemoryStore<StoredBookmark>(), tenantAccessor),
             new MemoryBookmarkQueueDeadLetterStore(new MemoryStore<BookmarkQueueDeadLetterItem>()),
-            new MemoryActivityExecutionStore(new MemoryStore<ActivityExecutionRecord>()),
-            new MemoryWorkflowExecutionLogStore(new MemoryStore<WorkflowExecutionLogRecord>()),
+            new MemoryActivityExecutionStore(new MemoryStore<ActivityExecutionRecord>(), tenantAccessor),
+            new MemoryWorkflowExecutionLogStore(new MemoryStore<WorkflowExecutionLogRecord>(), tenantAccessor),
             new MemoryWorkflowInstanceStore(new MemoryStore<WorkflowInstance>(), tenantAccessor),
             operation => Assert.ThrowsAsync<InvalidOperationException>(operation),
             () => ValueTask.CompletedTask));
