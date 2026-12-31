@@ -78,7 +78,7 @@ public class V3_10 : Migration
         }
     }
 
-    internal static void ThrowIfDuplicateTenantRoleNames(IDbConnection connection, IDbTransaction? transaction, bool quoted = false)
+    internal static void ThrowIfDuplicateTenantRoleNames(IDbConnection connection, IDbTransaction? transaction, bool quoted = false, string? indexName = null)
     {
         var duplicates = ReadRoles(connection, transaction, quoted)
             .GroupBy(role => (TenantKey: NormalizeTenantKey(role.TenantId), NameKey: role.Name.ToLowerInvariant()))
@@ -94,7 +94,7 @@ public class V3_10 : Migration
 
         var message = new StringBuilder()
             .Append("Cannot create unique index ")
-            .Append(TenantIdNameUniqueIndex)
+            .Append(indexName ?? TenantIdNameUniqueIndex)
             .Append(" on Roles (TenantId, Name): the table already has same-tenant duplicate role names (compared case-insensitively). ")
             .Append("No rows were changed. Rename or delete the extra rows, update the users and applications that reference them, and run the migration again.");
 

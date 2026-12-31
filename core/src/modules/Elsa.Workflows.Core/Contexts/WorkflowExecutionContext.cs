@@ -574,11 +574,11 @@ public partial class WorkflowExecutionContext : IExecutionContext
     /// Returns true if the <see cref="Properties"/> dictionary contains the specified key.
     public bool HasProperty(string name) => Properties.ContainsKey(name);
 
-    internal bool CanTransitionTo(WorkflowSubStatus targetSubStatus) => ValidateStatusTransition();
+    internal bool CanTransitionTo(WorkflowSubStatus targetSubStatus) => ValidateStatusTransition(targetSubStatus);
 
     internal void TransitionTo(WorkflowSubStatus subStatus)
     {
-        if (!ValidateStatusTransition())
+        if (!ValidateStatusTransition(subStatus))
             throw new($"Cannot transition from {SubStatus} to {subStatus}");
 
         SubStatus = subStatus;
@@ -586,6 +586,8 @@ public partial class WorkflowExecutionContext : IExecutionContext
 
         if (Status == WorkflowStatus.Finished)
             FinishedAt = UpdatedAt;
+        else
+            FinishedAt = null;
 
         if (Status == WorkflowStatus.Finished || SubStatus == WorkflowSubStatus.Suspended)
         {
@@ -726,11 +728,15 @@ public partial class WorkflowExecutionContext : IExecutionContext
             _ => throw new ArgumentOutOfRangeException(nameof(subStatus), subStatus, null)
         };
 
-    // TODO: Check if we should not use the target subStatus here instead.
-    private bool ValidateStatusTransition()
+    private bool ValidateStatusTransition(WorkflowSubStatus targetSubStatus)
     {
         var currentMainStatus = GetMainStatus(SubStatus);
-        return currentMainStatus != WorkflowStatus.Finished;
+
+        if (currentMainStatus != WorkflowStatus.Finished)
+            return true;
+
+        // A faulted instance can be returned to Executing so that retried work runs again (see ScheduleActivityHandler).
+        return SubStatus == WorkflowSubStatus.Faulted && targetSubStatus == WorkflowSubStatus.Executing;
     }
 
     public Task CommitAsync()

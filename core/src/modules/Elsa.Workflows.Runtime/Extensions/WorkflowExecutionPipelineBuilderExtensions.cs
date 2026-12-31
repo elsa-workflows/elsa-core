@@ -18,6 +18,7 @@ public static class WorkflowExecutionPipelineBuilderExtensions
         pipelineBuilder
             .Reset()
             .UseExecutionCycleTracking()
+            .UseTenantExecutionLimits()
             .UseWorkflowDispatchOutbox()
             .UseWorkflowHeartbeat()
             .UseEngineExceptionHandling()
@@ -38,6 +39,14 @@ public static class WorkflowExecutionPipelineBuilderExtensions
     /// deadline breach.
     /// </summary>
     public static IWorkflowExecutionPipelineBuilder UseExecutionCycleTracking(this IWorkflowExecutionPipelineBuilder pipelineBuilder) => pipelineBuilder.UseMiddleware<ExecutionCycleTrackingMiddleware>();
+
+    /// <summary>
+    /// Installs middleware that enforces the per-tenant max execution time limit configured in
+    /// <see cref="Elsa.Workflows.Runtime.Options.TenantExecutionLimitOptions"/>. Part of the default pipeline;
+    /// hosts with a custom pipeline should include it for the limit to apply. Tenants without a configured
+    /// limit are unaffected.
+    /// </summary>
+    public static IWorkflowExecutionPipelineBuilder UseTenantExecutionLimits(this IWorkflowExecutionPipelineBuilder pipelineBuilder) => pipelineBuilder.UseMiddleware<TenantExecutionLimitMiddleware>();
 
     /// <summary>
     /// Installs middleware that scopes the current workflow execution context for transactional workflow dispatch outbox writes.

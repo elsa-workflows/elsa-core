@@ -149,7 +149,10 @@ public partial class Code : IDisposable
             var expression = Expression.CreateLiteral(newValue);
             await EditorContext.UpdateExpressionAsync(expression);
 
-            var model = await _monacoEditor!.GetModel();
+            if (_monacoEditor is not StudioCodeEditor { IsReady: true })
+                return;
+
+            var model = await _monacoEditor.GetModel();
             await model.SetValue(newValue);
         }
     }

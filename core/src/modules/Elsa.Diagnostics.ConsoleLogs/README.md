@@ -35,6 +35,8 @@ Map the live hub:
 app.UseConsoleLogs();
 ```
 
+Classic `AddElsa` hosts start capture through `ConsoleLogCaptureHostedService`. CShells hosts start it through `ConsoleLogCaptureShellInitializer`. `AddConsoleLogsHost()` remains available when enabling capture without `UseConsoleLogs()`; calling it together with `UseConsoleLogs()` registers the hosted service only once.
+
 ## Capturing Colors
 
 The capture passes raw stdout/stderr bytes through to consumers. ANSI escape sequences (colors, cursor

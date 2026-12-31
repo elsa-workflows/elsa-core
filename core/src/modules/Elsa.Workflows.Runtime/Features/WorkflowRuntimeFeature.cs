@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Elsa.Common.Multitenancy;
 using System.Diagnostics.CodeAnalysis;
@@ -173,14 +174,30 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     /// A delegate to configure the <see cref="WorkflowDispatcherOptions"/>.
     /// </summary>
     public Action<WorkflowDispatcherOptions> WorkflowDispatcherOptions { get; set; } = _ => { };
-    
+
+    /// <summary>
+    /// A delegate to configure the <see cref="TenantExecutionLimitOptions"/>: opt-in per-tenant limit on execution
+    /// time. Unset means unlimited.
+    /// </summary>
+    public Action<TenantExecutionLimitOptions> TenantExecutionLimitOptions { get; set; } = _ => { };
+
     /// <summary>
     /// A delegate to configure the <see cref="BookmarkQueuePurgeOptions"/>.
     /// </summary>
     public Action<BookmarkQueuePurgeOptions> BookmarkQueuePurgeOptions { get; set; } = _ => { };
 
     /// <summary>
-    /// Enables the workflow inbox cleanup job. 
+    /// A delegate to configure the <see cref="BookmarkQueueWorkerOptions"/>.
+    /// </summary>
+    public Action<BookmarkQueueWorkerOptions> BookmarkQueueWorkerOptions { get; set; } = _ => { };
+
+    /// <summary>
+    /// A delegate to configure the <see cref="ExecutionLogRecordingOptions"/>.
+    /// </summary>
+    public Action<ExecutionLogRecordingOptions> ExecutionLogRecordingOptions { get; set; } = _ => { };
+
+    /// <summary>
+    /// Enables the workflow inbox cleanup job.
     /// </summary>
     public WorkflowRuntimeFeature EnableWorkflowInboxCleanupJob()
     {
@@ -196,6 +213,29 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure<WorkflowInboxCleanupOptions>(options => { options.IsEnabled = false; });
         return this;
     }
+
+    /// <summary>
+    /// Disables the recording of activity execution records. Recording is enabled by default.
+    /// </summary>
+    public WorkflowRuntimeFeature DisableActivityExecutionRecording()
+    {
+        ExecutionLogRecordingOptions += options => options.IsActivityExecutionRecordingEnabled = false;
+        return this;
+    }
+
+    /// <summary>
+    /// Disables the recording of workflow execution log records. Recording is enabled by default.
+    /// </summary>
+    public WorkflowRuntimeFeature DisableWorkflowExecutionLogRecording()
+    {
+        ExecutionLogRecordingOptions += options => options.IsWorkflowExecutionLogRecordingEnabled = false;
+        return this;
+    }
+
+    /// <summary>
+    /// Disables the recording of both activity execution records and workflow execution log records.
+    /// </summary>
+    public WorkflowRuntimeFeature DisableExecutionLogs() => DisableActivityExecutionRecording().DisableWorkflowExecutionLogRecording();
 
     /// <summary>
     /// Register the specified workflow type.
@@ -284,7 +324,14 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure(DistributedLockingOptions);
         Services.Configure(WorkflowInboxCleanupOptions);
         Services.Configure(WorkflowDispatcherOptions);
+        Services.AddOptions<TenantExecutionLimitOptions>().Configure(TenantExecutionLimitOptions).ValidateOnStart();
         Services.Configure(BookmarkQueuePurgeOptions);
+        Services.Configure(BookmarkQueueWorkerOptions);
+        // Execution log recording: the configuration section provides the base values, the feature delegate and the
+        // Disable* methods made in code are applied after it, so explicit code always wins over appsettings. The delegate
+        // is read when the options resolve, so Disable* calls made after AddElsa returns still apply.
+        Services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(ExecutionLogRecordingOptionsBinder.TryGetConfiguration(sp)));
+        Services.Configure<ExecutionLogRecordingOptions>(options => ExecutionLogRecordingOptions(options));
         Services.Configure<SerializationTypeOptions>(RegisterWorkflowTypeAliases);
         Services.Configure<RuntimeOptions>(options => { options.Workflows = Workflows; });
         Services.Configure<WorkflowDispatcherOptions>(options =>
@@ -359,6 +406,8 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IWorkflowMatcher, WorkflowMatcher>()
             .AddScoped<IWorkflowInvoker, WorkflowInvoker>()
             .AddScoped<IStimulusSender, StimulusSender>()
+            .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
+            .AddSingleton<IValidateOptions<TenantExecutionLimitOptions>, Elsa.Extensions.ValidateTenantExecutionLimitOptions>()
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()
             .AddScoped<IBookmarkBoundWorkflowService, BookmarkBoundWorkflowService>()
             .AddScoped<ITaskReporter, TaskReporter>()
@@ -453,6 +502,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddNotificationHandler<IndexTriggers>()
             .AddNotificationHandler<CancelBackgroundActivities>()
             .AddNotificationHandler<DeleteBookmarks>()
+            .AddNotificationHandler<DeleteBookmarkQueueItems>()
             .AddNotificationHandler<DeleteTriggers>()
             .AddNotificationHandler<DeleteActivityExecutionLogRecords>()
             .AddNotificationHandler<DeleteWorkflowExecutionLogRecords>()

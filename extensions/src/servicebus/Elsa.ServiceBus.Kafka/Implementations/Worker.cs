@@ -26,7 +26,7 @@ public class Worker<TKey, TValue>(WorkerContext workerContext, IConsumer<TKey, T
 
         _running = true;
         _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _ = Task.Run(() => RunAsync(_cancellationTokenSource.Token), cancellationToken);
+        _ = Task.Run(() => RunAsync(_cancellationTokenSource.Token));
     }
 
     public void Stop()

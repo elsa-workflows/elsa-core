@@ -169,6 +169,8 @@ Bookmark queue processing is handled by:
 - [BookmarkQueueWorker](../../src/modules/Elsa.Workflows.Runtime/Services/BookmarkQueueWorker.cs)
 - [BookmarkQueueSignaler](../../src/modules/Elsa.Workflows.Runtime/Services/BookmarkQueueSignaler.cs)
 
+The worker runs the processor at most once per `BookmarkQueueWorkerOptions.ProcessThrottle` (default 500 ms). Signals that arrive in between are combined into the next run. A lower value resumes queued stimuli sooner, at the cost of more processor runs, each of which reads a page of the queue; zero runs the processor on every signal. Set it with `elsa.UseWorkflowRuntime(runtime => runtime.BookmarkQueueWorkerOptions = options => options.ProcessThrottle = TimeSpan.FromMilliseconds(50))` or `services.Configure<BookmarkQueueWorkerOptions>(...)`; `DistributedBookmarkQueueWorker` reads the same option.
+
 Queue pages use the requested order with ascending item ID to break ties. Enqueuing a stimulus, saving a bookmark explicitly, or committing workflow state with newly added bookmarks signals the queue. Custom commit handlers can publish `WorkflowBookmarksPersisted` after saving the state and new bookmarks, or signal the queue at that point.
 
 Expired bookmark queue items are moved to the dead-letter store before they are removed from the active queue. Processing failures increment `DeliveryAttempts`; when `BookmarkQueuePurgeOptions.MaxDeliveryAttempts` is reached, the queue item is dead-lettered with the last exception type and message. `BookmarkQueuePurgeOptions.Ttl` controls active queue expiry, and `BookmarkQueuePurgeOptions.DeadLetterTtl` controls how long dead-letter records are retained before the purger deletes them.
@@ -194,6 +196,47 @@ Workflow and activity execution logs flow through sinks and stores:
 - [DefaultActivityExecutionMapper](../../src/modules/Elsa.Workflows.Runtime/Services/DefaultActivityExecutionMapper.cs)
 
 API endpoints under `WorkflowInstances/Journal`, `ActivityExecutions`, and `ActivityExecutionSummaries` expose this data.
+
+### Disabling Execution Log Recording
+
+Both log streams can be turned off to keep memory flat for long-running workflows on in-memory stores. Recording is enabled by default, and code configuration always wins over `appsettings.json`.
+
+```csharp
+// Disable both streams.
+workflowRuntimeFeature.DisableExecutionLogs();
+
+// Or disable each stream independently.
+workflowRuntimeFeature.DisableActivityExecutionRecording();
+workflowRuntimeFeature.DisableWorkflowExecutionLogRecording();
+```
+
+Or through configuration (`Elsa:WorkflowRuntime:ExecutionLogRecording`):
+
+```json
+{
+  "Elsa": {
+    "WorkflowRuntime": {
+      "ExecutionLogRecording": {
+        "IsActivityExecutionRecordingEnabled": false,
+        "IsWorkflowExecutionLogRecordingEnabled": false
+      }
+    }
+  }
+}
+```
+
+When a value is set in code (the `Disable*` methods or the `ExecutionLogRecordingOptions` delegate), it overrides the configuration-file setting.
+
+**What stops working when recording is disabled.** Everything that reads the records back silently returns nothing or less:
+
+- The journal endpoints and the Studio journal (workflow log recording).
+- The `ActivityExecutions` endpoints, the call stack endpoint, and `ActivityExecutionStatsService` — the blocked/faulted/count indicators in the Studio designer (activity recording).
+- `ActivityExecutionContextRetryAttemptReader` in Elsa.Resilience, which reads retry attempts from the stored record's `Properties` (activity recording).
+- `WorkflowInstanceFinder` in Alterations, when activity filters are used (activity recording).
+- Workflow instance export, and the retention collectors, which have nothing to clean up.
+- The `ActivityExecutionLogUpdated` and `WorkflowExecutionLogUpdated` notifications are not sent, so the log-derived live updates stop. The broadcaster is not silent: successful commits still publish `WorkflowInstanceSaved`, which `BroadcastWorkflowProgress` forwards as workflow-instance updates, so the Studio keeps receiving those.
+
+**Exception:** `WorkflowInterrupted` entries written by the drain orchestrator during a shutdown drain bypass the workflow log toggle and are still stored; they are persisted directly by `DrainOrchestrator` as a shutdown audit trail.
 
 ## Cancellation And The Cancelling Sub-Status
 
@@ -229,6 +272,25 @@ Runtime has several background paths:
 - `BackgroundActivityInvoker` for executing background activity work.
 
 These paths matter for tests: a workflow may return before background activity or bookmark work has completed.
+
+## Per-Tenant Execution Limits
+
+Hosts that serve several tenants from one process can opt into a per-tenant execution time limit with `TenantExecutionLimitOptions` (issue #9219). The limit is unset by default, and unset means unlimited, so existing hosts are unaffected:
+
+```csharp
+services.Configure<TenantExecutionLimitOptions>(options =>
+{
+    options.Default.MaxExecutionTime = TimeSpan.FromMinutes(30);
+    options.Tenants["tenant-a"] = new TenantExecutionLimits
+    {
+        MaxExecutionTime = TimeSpan.FromMinutes(10)
+    };
+});
+```
+
+- `MaxExecutionTime` caps one execution cycle (positive, at most 24 days). Exceeding it cancels the workflow, ending the instance as cancelled. Time suspended at a bookmark does not count, because each execution cycle is measured separately. An inline child shares the outer execution's budget.
+
+Per-tenant entries override only the limits they set; the rest fall back to `Default`. Limits are read through `IOptionsMonitor`, so configuration changes apply to new executions without a restart, while work already executing keeps the limit it started with. An invalid limit (zero or negative, or over 24 days) fails options validation at startup (`ValidateOnStart`, and on every shell activation in shell deployments).
 
 ## Graceful Shutdown And Recovery
 

@@ -188,9 +188,12 @@ public class CachingWorkflowDefinitionService(
 
     private async Task<(T? Value, IChangeToken? ChangeToken)> FindFromCacheAsync<T>(string cacheKey, Func<Task<T?>> getObjectFunc, Func<T, string> getChangeTokenKeyFunc, string? knownDefinitionId = null) where T : class
     {
+        if (AmbientTransactionCaching.BypassesCache)
+            return (await getObjectFunc(), null);
+
         var cache = cacheManager.Cache;
         IChangeToken? boundToken = null;
-        var value = await cache.FindOrCreateAsync(cacheKey, async entry =>
+        var value = await cache.FindOrCreateAsync(cacheKey, AmbientTransactionCaching.ScopeFactory<T?>(cache, async entry =>
         {
             entry.SetAbsoluteExpiration(cache.CachingOptions.Value.CacheDuration);
 
@@ -239,7 +242,7 @@ public class CachingWorkflowDefinitionService(
             entry.AddExpirationToken(changeToken);
             boundToken = changeToken;
             return confirmed;
-        });
+        }));
 
         return (value, boundToken);
     }
@@ -267,9 +270,12 @@ public class CachingWorkflowDefinitionService(
         if (!materializerRegistry.IsMaterializerAvailable(definition.MaterializerName))
             return null;
 
+        if (AmbientTransactionCaching.BypassesCache)
+            return await MaterializeWorkflowAsync(definition, cancellationToken);
+
         var cacheKey = cacheManager.CreateWorkflowVersionCacheKey(definition.Id);
         var cache = cacheManager.Cache;
-        return await cache.GetOrCreateAsync(cacheKey, async entry =>
+        return await cache.GetOrCreateAsync(cacheKey, AmbientTransactionCaching.ScopeFactory<WorkflowGraph>(cache, async entry =>
         {
             entry.SetAbsoluteExpiration(cache.CachingOptions.Value.CacheDuration);
 
@@ -279,7 +285,7 @@ public class CachingWorkflowDefinitionService(
             var graph = await MaterializeWorkflowAsync(definition, cancellationToken);
             entry.AddExpirationToken(changeToken);
             return graph;
-        });
+        }));
     }
 
 }

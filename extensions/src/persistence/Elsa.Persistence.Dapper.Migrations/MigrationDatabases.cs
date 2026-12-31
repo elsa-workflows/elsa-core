@@ -54,4 +54,15 @@ internal static class MigrationDatabases
         "SqlServer",
         "MySql"
     ];
+
+    /// <summary>
+    /// PostgreSQL providers (DatabaseType or aliases), whose text comparison is case-sensitive by default, so a
+    /// unique index on a stored value only rejects exact duplicates.
+    /// </summary>
+    public static readonly string[] PostgreSql =
+    [
+        "Postgres",
+        "PostgreSQL",
+        "PostgreSQL92"
+    ];
 }

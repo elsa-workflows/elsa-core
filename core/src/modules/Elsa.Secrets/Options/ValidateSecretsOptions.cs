@@ -17,6 +17,6 @@ public sealed class ValidateSecretsOptions(IHostEnvironment? environment = null)
         var key = options.EncryptionKey;
         return key is { Length: 16 or 24 or 32 } && !key.AsSpan().SequenceEqual(SampleKey)
             ? ValidateOptionsResult.Success
-            : ValidateOptionsResult.Fail("Configure a non-sample encryption key for the Elsa encrypted secrets store.");
+            : ValidateOptionsResult.Fail($"Configure a non-sample encryption key for the Elsa encrypted secrets store. {SecretsOptions.EncryptionKeyGuidance}");
     }
 }

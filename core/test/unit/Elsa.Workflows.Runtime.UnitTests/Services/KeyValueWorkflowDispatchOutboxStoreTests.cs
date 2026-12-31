@@ -280,6 +280,112 @@ public class KeyValueWorkflowDispatchOutboxStoreTests
     }
 
     [Fact]
+    public async Task FindManyAsync_KeepsFreshRecoveryKey_WhenItemIsNotWrittenYet()
+    {
+        var keyValueStore = new MemoryKeyValueStore(new MemoryStore<SerializedKeyValuePair>());
+        var payloadSerializer = new TestPayloadSerializer();
+        var store = new KeyValueWorkflowDispatchOutboxStore(keyValueStore, payloadSerializer);
+        var item = CreateItem("in-flight", new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero));
+        payloadSerializer.Items[item.Id] = item;
+        await SaveAsync(keyValueStore, CreateTimestampedRecoveryRecord(item, DateTimeOffset.UtcNow));
+        await SaveAsync(keyValueStore, CreateLegacyScanCompletedRecord());
+
+        var firstPass = (await store.FindManyAsync(10)).ToList();
+
+        // The item is missing and the recovery key is fresh: a concurrent save may be about to write it,
+        // so the scan must leave the key for a later pass.
+        Assert.Empty(firstPass);
+        Assert.NotNull(await FindAsync(keyValueStore, $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}"));
+
+        // A crash after the item write but before the index writes leaves the item behind the recovery key.
+        await SaveAsync(keyValueStore, CreateItemRecord(item));
+
+        var secondPass = (await store.FindManyAsync(10)).ToList();
+
+        Assert.Equal([item.Id], secondPass.Select(x => x.Id));
+        Assert.Null(await FindAsync(keyValueStore, $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}"));
+        Assert.NotNull(await FindAsync(keyValueStore, $"Elsa:WorkflowDispatchOutbox:Index:{item.CreatedAt.UtcTicks:D20}:{item.Id}"));
+    }
+
+    [Fact]
+    public async Task FindManyAsync_DropsStaleRecoveryKey_WhenItemIsMissing()
+    {
+        var keyValueStore = new MemoryKeyValueStore(new MemoryStore<SerializedKeyValuePair>());
+        var payloadSerializer = new TestPayloadSerializer();
+        var store = new KeyValueWorkflowDispatchOutboxStore(keyValueStore, payloadSerializer);
+        var item = CreateItem("abandoned", new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero));
+        payloadSerializer.Items[item.Id] = item;
+        await SaveAsync(keyValueStore, CreateTimestampedRecoveryRecord(item, DateTimeOffset.UtcNow - TimeSpan.FromHours(1)));
+        await SaveAsync(keyValueStore, CreateLegacyScanCompletedRecord());
+
+        var result = (await store.FindManyAsync(10)).ToList();
+
+        // A stale key belongs to a save that aborted before writing its item: drop it so it cannot
+        // sit at the front of the ordered, Take-limited recovery scan.
+        Assert.Empty(result);
+        Assert.Null(await FindAsync(keyValueStore, $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}"));
+    }
+
+    [Fact]
+    public async Task FindManyAsync_DropsLegacyRecoveryKeyWithoutTimestamp_WhenItemIsMissing()
+    {
+        var keyValueStore = new MemoryKeyValueStore(new MemoryStore<SerializedKeyValuePair>());
+        var payloadSerializer = new TestPayloadSerializer();
+        var store = new KeyValueWorkflowDispatchOutboxStore(keyValueStore, payloadSerializer);
+        var item = CreateItem("legacy", new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero));
+        payloadSerializer.Items[item.Id] = item;
+        await SaveAsync(keyValueStore, CreateRecoveryRecord(item));
+        await SaveAsync(keyValueStore, CreateLegacyScanCompletedRecord());
+
+        var result = (await store.FindManyAsync(10)).ToList();
+
+        // A value written by an earlier version holds the id only: it has no timestamp and is treated
+        // as stale so existing keys are still cleaned up.
+        Assert.Empty(result);
+        Assert.Null(await FindAsync(keyValueStore, $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}"));
+    }
+
+    [Fact]
+    public async Task FindManyAsync_RecoversLegacyRecoveryKey_WhenIdEndsWithPipeAndDigits()
+    {
+        var keyValueStore = new MemoryKeyValueStore(new MemoryStore<SerializedKeyValuePair>());
+        var payloadSerializer = new TestPayloadSerializer();
+        var store = new KeyValueWorkflowDispatchOutboxStore(keyValueStore, payloadSerializer);
+        // A custom id generator can produce ids that end in a numeric suffix after a pipe.
+        var item = CreateItem("x|5", new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero));
+        payloadSerializer.Items[item.Id] = item;
+        await SaveAsync(keyValueStore, CreateRecoveryRecord(item));
+        await SaveAsync(keyValueStore, CreateItemRecord(item));
+        await SaveAsync(keyValueStore, CreateLegacyScanCompletedRecord());
+
+        var result = (await store.FindManyAsync(10)).ToList();
+
+        // The legacy value equals the key-derived id: it has no timestamp, and the whole id stays intact.
+        Assert.Equal([item.Id], result.Select(x => x.Id));
+        Assert.Null(await FindAsync(keyValueStore, $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}"));
+    }
+
+    [Fact]
+    public async Task FindManyAsync_RecoversTimestampedRecoveryKey_WhenIdContainsPipe()
+    {
+        var keyValueStore = new MemoryKeyValueStore(new MemoryStore<SerializedKeyValuePair>());
+        var payloadSerializer = new TestPayloadSerializer();
+        var store = new KeyValueWorkflowDispatchOutboxStore(keyValueStore, payloadSerializer);
+        var item = CreateItem("x|5", new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero));
+        payloadSerializer.Items[item.Id] = item;
+        await SaveAsync(keyValueStore, CreateTimestampedRecoveryRecord(item, DateTimeOffset.UtcNow - TimeSpan.FromHours(1)));
+        await SaveAsync(keyValueStore, CreateItemRecord(item));
+        await SaveAsync(keyValueStore, CreateLegacyScanCompletedRecord());
+
+        var result = (await store.FindManyAsync(10)).ToList();
+
+        // The id contains a pipe, so only the part after the complete id is the timestamp: the item is
+        // found and the recovery key is consumed instead of being dropped as stale.
+        Assert.Equal([item.Id], result.Select(x => x.Id));
+        Assert.Null(await FindAsync(keyValueStore, $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}"));
+    }
+
+    [Fact]
     public async Task FindManyAsync_DoesNotRemoveIndexOfItemBeingSaved()
     {
         var keyValues = new SteppedKeyValueStore();
@@ -322,7 +428,7 @@ public class KeyValueWorkflowDispatchOutboxStoreTests
         await _store.SaveAsync(item);
 
         await _keyValueStore.Received(1).SaveAsync(
-            Arg.Is<SerializedKeyValuePair>(x => x.Key == "Elsa:WorkflowDispatchOutbox:Recovery:outbox-1" && x.SerializedValue == "outbox-1" && x.TenantId == "tenant-1"),
+            Arg.Is<SerializedKeyValuePair>(x => x.Key == "Elsa:WorkflowDispatchOutbox:Recovery:outbox-1" && IsTimestampedRecoveryValue(x.SerializedValue, "outbox-1") && x.TenantId == "tenant-1"),
             Arg.Any<CancellationToken>());
         await _keyValueStore.Received(1).SaveAsync(
             Arg.Is<SerializedKeyValuePair>(x => x.Key == "Elsa:WorkflowDispatchOutbox:Items:outbox-1" && x.SerializedValue == "outbox-1" && x.TenantId == "tenant-1"),
@@ -495,6 +601,20 @@ public class KeyValueWorkflowDispatchOutboxStoreTests
         Key = $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}",
         SerializedValue = item.Id
     };
+
+    private static SerializedKeyValuePair CreateTimestampedRecoveryRecord(WorkflowDispatchOutboxItem item, DateTimeOffset writtenAt) => new()
+    {
+        Key = $"Elsa:WorkflowDispatchOutbox:Recovery:{item.Id}",
+        SerializedValue = $"{item.Id}|{writtenAt.UtcTicks}"
+    };
+
+    private static bool IsTimestampedRecoveryValue(string value, string id)
+    {
+        var separatorIndex = value.LastIndexOf('|');
+        return separatorIndex == id.Length
+            && value.StartsWith(id, StringComparison.Ordinal)
+            && long.TryParse(value.AsSpan(separatorIndex + 1), out _);
+    }
 
     private const string DefaultLegacyScanCompletedKey = "Elsa:WorkflowDispatchOutbox:State:LegacyScanCompleted:";
 

@@ -2,7 +2,7 @@
 
 Elsa uses unit, integration, component, and performance tests. The best test choice depends on what boundary you are changing.
 
-The detailed internal testing strategy is [doc/qa/test-guidelines.md](../qa/test-guidelines.md). This page is a wiki-sized map.
+The detailed internal testing strategy is [core/docs/qa/test-guidelines.md](../qa/test-guidelines.md). This page is a wiki-sized map.
 
 ## Test Folders
 

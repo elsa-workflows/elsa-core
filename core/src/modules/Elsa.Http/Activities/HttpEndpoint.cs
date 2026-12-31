@@ -25,11 +25,6 @@ public class HttpEndpoint : Trigger<HttpRequest>
     internal const string HttpContextInputKey = "HttpContext";
     internal const string PathInputKey = "Path";
 
-    private static readonly HashSet<string> CredentialHeaders = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Authorization", "Proxy-Authorization", "Cookie", "Cookie2", "Set-Cookie", "Set-Cookie2",
-        "X-Forwarded-Client-Cert", "X-ARR-ClientCert", "X-Goog-IAP-JWT-Assertion", "X-MS-CLIENT-PRINCIPAL"
-    };
 
     /// <inheritdoc />
     public HttpEndpoint([CallerFilePath] string? source = null, [CallerLineNumber] int? line = null) : base(source, line)
@@ -171,7 +166,9 @@ public class HttpEndpoint : Trigger<HttpRequest>
     public Output<IDictionary<string, object>> QueryStringData { get; set; } = null!;
 
     /// <summary>
-    /// The request headers suitable for workflow state and history. Use the live request to access credentials.
+    /// Request headers with credential headers omitted. JavaScript and Liquid expressions read a read-only
+    /// request view by default. Use <see cref="ParsedContent"/> and <see cref="Files"/> for body and uploads,
+    /// and <see cref="WriteHttpResponse"/> to write a response.
     /// </summary>
     [Output(Description = "Request headers with credential headers omitted.")]
     public Output<IDictionary<string, object>> Headers { get; set; } = null!;
@@ -313,13 +310,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
         await context.CompleteActivityAsync();
     }
 
-    private static bool IsCredentialHeader(string name) =>
-        CredentialHeaders.Contains(name) ||
-        name.Contains("api-key", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("apikey", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("token", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("signature", StringComparison.OrdinalIgnoreCase);
+    private static bool IsCredentialHeader(string name) => HttpCredentialHeaders.IsCredentialHeader(name);
 
     private bool ValidateDeclaredRequestSize(ActivityExecutionContext context, HttpContext httpContext)
     {

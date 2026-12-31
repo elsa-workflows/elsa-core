@@ -18,6 +18,6 @@ internal class StartMqttSubscriptionsTask(IMqttSubscriberManager subscriberManag
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        await subscriberManager.StopAllAsync(cancellationToken);
+        await subscriberManager.StopCurrentTenantBindingsAsync(cancellationToken);
     }
 }

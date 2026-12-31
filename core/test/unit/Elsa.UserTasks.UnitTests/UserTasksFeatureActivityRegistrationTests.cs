@@ -66,4 +66,21 @@ public sealed class UserTasksFeatureActivityRegistrationTests
         var alias = Assert.Contains(typeof(UserTaskMaterialization), aliases.TypeAliasDictionary);
         Assert.Equal(nameof(UserTaskMaterialization), alias);
     }
+
+    [Fact(DisplayName = "The UserTask descriptor exposes ActionDefinitions with the user-task-actions UI hint")]
+    public async Task UserTaskDescriptor_ExposesActionDefinitionsWithTheActionsUIHint()
+    {
+        var services = new ServiceCollection();
+        services.AddElsa(elsa => elsa.UseUserTasks());
+        await using var serviceProvider = services.BuildServiceProvider();
+
+        await serviceProvider.GetRequiredService<IActivityRegistryPopulator>().PopulateRegistryAsync();
+
+        var descriptor = serviceProvider.GetRequiredService<IActivityRegistry>().Find(UserTaskTypeName);
+        var input = Assert.Single(descriptor!.Inputs, x => x.Name == nameof(UserTask.ActionDefinitions));
+        // The literal is the wire contract with the Studio, so it is deliberately not a shared constant.
+        Assert.Equal("user-task-actions", input.UIHint);
+        Assert.Equal("Literal", input.DefaultSyntax);
+        Assert.True(input.IsWrapped);
+    }
 }
