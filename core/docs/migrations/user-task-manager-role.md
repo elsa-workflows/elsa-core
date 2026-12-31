@@ -14,7 +14,9 @@
 ## What to do
 
 1. Grant `user-tasks:supervise` to every actor that should supervise user tasks.
-2. Set `ManagerRoles` to empty to stop treating role names as manager standing:
+2. Set `ManagerRoles` to empty to stop treating role names as manager standing.
+
+Module hosts:
 
 ```csharp
 elsa.UseUserTasks(feature =>
@@ -23,4 +25,25 @@ elsa.UseUserTasks(feature =>
 });
 ```
 
-A host that still needs a role-name mapping, for example an external identity provider that emits a group name, can put that name in `ManagerRoles` until those principals hold the permission.
+Shell hosts set `Elsa.UserTasks.ShellFeatures.UserTasksFeature.ManagerRoles` to empty. In `appsettings.json`:
+
+```json
+{
+  "CShells": {
+    "Shells": [
+      {
+        "Name": "Default",
+        "Features": {
+          "UserTasks": {
+            "ManagerRoles": []
+          }
+        }
+      }
+    ]
+  }
+}
+```
+
+Leaving the shell property unset (`null`) leaves `UserTasksOptions.ManagerRoles` as configured, which defaults to `["user-tasks:manager"]`.
+
+A host that still needs a role-name mapping, for example an external identity provider that emits the name as a **role** claim (`ClaimsPrincipal.IsInRole`), can put that name in `ManagerRoles` until those principals hold the permission. A group claim is not enough: `IsInRole` only matches role claims.

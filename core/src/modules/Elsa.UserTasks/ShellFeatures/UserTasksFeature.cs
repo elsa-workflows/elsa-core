@@ -5,6 +5,7 @@ using Elsa.Extensions;
 using Elsa.ShellFeatures;
 using Elsa.UserTasks.Extensions;
 using Elsa.UserTasks.Models;
+using Elsa.UserTasks.Options;
 using Elsa.Workflows.Management.Extensions;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,10 +27,11 @@ public sealed class UserTasksFeature : IFastEndpointsShellFeature
     /// </summary>
     /// <remarks>
     /// Role-name manager mapping is deprecated. Grant the <c>user-tasks:supervise</c> permission instead.
-    /// The default is <c>user-tasks:manager</c> so existing setups keep working. Set this to empty to opt out
-    /// now; the default will become empty in a future release.
+    /// <see langword="null"/> leaves <see cref="UserTasksOptions.ManagerRoles"/> as configured, which
+    /// defaults to <c>user-tasks:manager</c> so existing setups keep working. Set this to empty to opt out now;
+    /// the default will become empty in a future release.
     /// </remarks>
-    public ICollection<string> ManagerRoles { get; set; } = ["user-tasks:manager"];
+    public ICollection<string>? ManagerRoles { get; set; }
 
     public void ConfigureServices(IServiceCollection services)
     {
@@ -37,7 +39,10 @@ public sealed class UserTasksFeature : IFastEndpointsShellFeature
         {
             options.DefaultTenantId = DefaultTenantId;
             options.DefaultProvider = DefaultProvider;
-            options.ManagerRoles = ManagerRoles;
+            if (ManagerRoles is not null)
+            {
+                options.ManagerRoles = ManagerRoles;
+            }
         });
 
         services.AddActivitiesFrom<UserTasksFeature>();

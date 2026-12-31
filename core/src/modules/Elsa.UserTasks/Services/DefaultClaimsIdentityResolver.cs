@@ -4,16 +4,30 @@ using Elsa.UserTasks.Contracts;
 using Elsa.UserTasks.Models;
 using Elsa.UserTasks.Options;
 using Elsa.UserTasks.Permissions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Elsa.UserTasks.Services;
 
-public sealed class DefaultClaimsIdentityResolver(IOptions<UserTasksOptions> options, ILogger<DefaultClaimsIdentityResolver>? logger = null) : IUserTaskIdentityResolver
+public sealed class DefaultClaimsIdentityResolver : IUserTaskIdentityResolver
 {
     private static int _roleNameDeprecationLogged;
 
-    private readonly UserTasksOptions _options = options.Value;
+    private readonly UserTasksOptions _options;
+    private readonly ILogger<DefaultClaimsIdentityResolver>? _logger;
+
+    public DefaultClaimsIdentityResolver(IOptions<UserTasksOptions> options)
+        : this(options, null)
+    {
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public DefaultClaimsIdentityResolver(IOptions<UserTasksOptions> options, ILogger<DefaultClaimsIdentityResolver>? logger)
+    {
+        _options = options.Value;
+        _logger = logger;
+    }
 
     public ValueTask<UserTaskActor?> ResolveAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default)
     {
@@ -75,12 +89,12 @@ public sealed class DefaultClaimsIdentityResolver(IOptions<UserTasksOptions> opt
 
     private void WarnRoleNameMappingOnce(string role)
     {
-        if (logger is null || Interlocked.Exchange(ref _roleNameDeprecationLogged, 1) != 0)
+        if (_logger is null || Interlocked.Exchange(ref _roleNameDeprecationLogged, 1) != 0)
         {
             return;
         }
 
-        logger.LogWarning(
+        _logger.LogWarning(
             "The {Role} role still grants user-task manager standing. Grant the user-tasks:supervise permission instead, or set UserTasksOptions.ManagerRoles to empty to opt out.",
             role);
     }
