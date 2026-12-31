@@ -157,8 +157,11 @@ services
             {
                 tenants.UseConfigurationBasedTenantsProvider(options => configuration.GetSection("Multitenancy").Bind(options));
                 tenants.ConfigureMultitenancy(options => options.TenantResolverPipelineBuilder = new TenantResolverPipelineBuilder()
-                    .Append<CurrentUserTenantResolver>());
+                    .Append<CurrentUserTenantResolver>()
+                    .Append<RoutePrefixTenantResolver>());
             });
+            // Registers tenant-prefix HTTP endpoint routes so /{prefix}/workflows/... is served.
+            elsa.UseTenantHttpRouting();
         }
 
         if(useStructuredLogs)
