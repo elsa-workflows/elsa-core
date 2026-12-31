@@ -160,6 +160,12 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
     public Func<IServiceProvider, IBookmarkQueueWorker> BookmarkQueueWorker { get; set; } = sp => sp.GetRequiredService<BookmarkQueueWorker>();
 
     /// <summary>
+    /// A delegate to configure the <see cref="TenantExecutionLimitOptions"/>: opt-in per-tenant limit on execution
+    /// time. Unset means unlimited.
+    /// </summary>
+    public Action<TenantExecutionLimitOptions> TenantExecutionLimitOptions { get; set; } = _ => { };
+
+    /// <summary>
     /// Callback that tunes the graceful-shutdown machinery (drain deadline, per-source pause timeout, stimulus-queue back-pressure,
     /// pause-persistence policy). Applied when <see cref="ConfigureServices"/> binds <see cref="GracefulShutdownOptions"/>.
     /// </summary>
@@ -215,6 +221,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
     {
         // Options.
         services.Configure<SerializationTypeOptions>(RegisterWorkflowTypeAliases);
+        services.AddOptions<TenantExecutionLimitOptions>().Configure(TenantExecutionLimitOptions).ValidateOnStart();
         services.Configure<RuntimeOptions>(options => { options.Workflows = Workflows; });
         services.Configure<WorkflowDispatcherOptions>(options =>
         {
@@ -257,6 +264,9 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddSingleton<IAllTenantsActivatedEvent, Handlers.RecoverInterruptedWorkflowsOnAllTenantsActivated>()
             .AddSingleton<IIngressSource, IngressSources.InternalBookmarkQueueIngressSource>()
             .AddTransient<CShells.Lifecycle.IShellInitializer, Lifecycle.InitializePauseStateShellInitializer>()
+            // ValidateOnStart only fires on generic-host startup; force options resolution on every shell
+            // activation so invalid tenant limits fail before the shell accepts work.
+            .AddTransient<CShells.Lifecycle.IShellInitializer, Lifecycle.ValidateTenantExecutionLimitOptionsShellInitializer>()
             
             // Core.
             .AddScoped<ITriggerIndexer, TriggerIndexer>()
@@ -288,6 +298,8 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddScoped<IWorkflowRegistry, DefaultWorkflowRegistry>()
             .AddScoped<IWorkflowMatcher, WorkflowMatcher>()
             .AddScoped<IWorkflowInvoker, WorkflowInvoker>()
+            .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
+            .AddSingleton<Microsoft.Extensions.Options.IValidateOptions<Options.TenantExecutionLimitOptions>, Elsa.Extensions.ValidateTenantExecutionLimitOptions>()
             .AddScoped<IStimulusSender, StimulusSender>()
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()
             .AddScoped<IBookmarkBoundWorkflowService, BookmarkBoundWorkflowService>()

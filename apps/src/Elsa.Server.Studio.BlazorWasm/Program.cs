@@ -1,4 +1,6 @@
 using Elsa.Agents;
+using Elsa.Expressions.JavaScript.Options;
+using Elsa.Expressions.Liquid.Options;
 using Elsa.Extensions;
 using Elsa.Persistence.EFCore.Modules.Management;
 using Elsa.Persistence.EFCore.Modules.Runtime;
@@ -34,6 +36,20 @@ services
         .AddActivitiesFrom<Program>()
         .AddWorkflowsFrom<Program>()
     );
+
+// Bind only this key so older Elsa packages ignore it and no other JavaScript or Liquid option is pulled in.
+services.Configure<JintOptions>(new ConfigurationBuilder()
+    .AddInMemoryCollection(new Dictionary<string, string?>
+    {
+        ["AllowLiveHttpRequestAccess"] = configuration["JavaScript:AllowLiveHttpRequestAccess"]
+    })
+    .Build());
+services.Configure<FluidOptions>(new ConfigurationBuilder()
+    .AddInMemoryCollection(new Dictionary<string, string?>
+    {
+        ["AllowLiveHttpRequestAccess"] = configuration["Liquid:AllowLiveHttpRequestAccess"]
+    })
+    .Build());
 
 services.AddRazorPages();
 services.AddCors(cors => cors.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));

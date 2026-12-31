@@ -1,12 +1,16 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Mqtt.Activities;
 using Elsa.Mqtt.Handlers;
 using Elsa.Mqtt.Models;
 using Elsa.Mqtt.Notifications;
+using Elsa.Mqtt.Options;
 using Elsa.Mqtt.Services;
 using Elsa.Mqtt.Stimuli;
 using Elsa.Workflows.Runtime;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using MQTTnet;
 using NSubstitute;
 
@@ -24,7 +28,12 @@ public class TriggerMqttWorkflowsTests
 
     public TriggerMqttWorkflowsTests()
     {
-        _handler = new TriggerMqttWorkflows(_triggerInvoker, _bookmarkQueue);
+        _handler = new TriggerMqttWorkflows(
+            _triggerInvoker,
+            _bookmarkQueue,
+            new DefaultTenantAccessor(),
+            Microsoft.Extensions.Options.Options.Create(new MqttOptions()),
+            NullLogger<TriggerMqttWorkflows>.Instance);
 
         var mqttClient = Substitute.For<IMqttClient>();
         var scopeFactory = Substitute.For<IServiceScopeFactory>();

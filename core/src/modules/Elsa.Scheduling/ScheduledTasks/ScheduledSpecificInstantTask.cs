@@ -1,6 +1,5 @@
 using Elsa.Common;
-using Elsa.Mediator.Contracts;
-using Elsa.Scheduling.Commands;
+using Elsa.Common.Multitenancy;
 using Elsa.Scheduling.Options;
 using Elsa.Scheduling.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,6 +20,7 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ScheduledSpecificInstantTask> _logger;
     private readonly PastDueScheduleStaggerer _pastDueScheduleStaggerer;
+    private readonly Tenant? _tenant;
     private readonly DateTimeOffset _startAt;
     private readonly CancellationTokenSource _cancellationTokenSource;
     private readonly CancellationToken _cancellationToken;
@@ -46,7 +46,6 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
     /// <summary>
     /// Initializes a new instance of <see cref="ScheduledSpecificInstantTask"/>.
     /// </summary>
-    [ActivatorUtilitiesConstructor]
     public ScheduledSpecificInstantTask(
         ITask task,
         DateTimeOffset startAt,
@@ -54,12 +53,30 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
         IServiceScopeFactory scopeFactory,
         ILogger<ScheduledSpecificInstantTask> logger,
         PastDueScheduleStaggerer pastDueScheduleStaggerer)
+        : this(task, startAt, systemClock, scopeFactory, logger, pastDueScheduleStaggerer, tenant: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of <see cref="ScheduledSpecificInstantTask"/> that restores
+    /// the given tenant around the command sent when the timer fires.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public ScheduledSpecificInstantTask(
+        ITask task,
+        DateTimeOffset startAt,
+        ISystemClock systemClock,
+        IServiceScopeFactory scopeFactory,
+        ILogger<ScheduledSpecificInstantTask> logger,
+        PastDueScheduleStaggerer pastDueScheduleStaggerer,
+        Tenant? tenant)
     {
         _task = task;
         _systemClock = systemClock;
         _scopeFactory = scopeFactory;
         _logger = logger;
         _pastDueScheduleStaggerer = pastDueScheduleStaggerer;
+        _tenant = tenant;
         _startAt = startAt;
         _cancellationTokenSource = new();
         // Captured once so the timer callback never reads Token from a disposed source.
@@ -93,10 +110,15 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
             _logger.LogDebug("Calculated delay is {Delay} which is not positive. Using catch-up delay of {CatchUpDelay}", delay, adjustedDelay);
         }
 
-        _timer = new(TimerInterval.Clamp(adjustedDelay).TotalMilliseconds)
+        // Suppress flow so the timer does not capture the scheduling burst's ExecutionContext
+        // (WorkflowExecutionScope, logging scopes). Otherwise each Delay resume chains a disposed scope.
+        using (ExecutionContext.SuppressFlow())
         {
-            Enabled = true
-        };
+            _timer = new(TimerInterval.Clamp(adjustedDelay).TotalMilliseconds)
+            {
+                Enabled = true
+            };
+        }
 
         _timer.Elapsed += async (_, _) =>
         {
@@ -133,7 +155,6 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
         }
 
         using var scope = _scopeFactory.CreateScope();
-        var commandSender = scope.ServiceProvider.GetRequiredService<ICommandSender>();
 
         // Check disposed again before running the task
         if (_disposed) return;
@@ -147,7 +168,7 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
                 acquired = await _executionSemaphore.WaitAsync(0, cancellationToken);
                 if (!acquired) return;
                 _executing = true;
-                await commandSender.SendAsync(new RunScheduledTask(_task), cancellationToken);
+                await ScheduledTaskTenant.SendAsync(scope.ServiceProvider, _task, _tenant, cancellationToken);
 
                 if (_cancellationRequested)
                 {

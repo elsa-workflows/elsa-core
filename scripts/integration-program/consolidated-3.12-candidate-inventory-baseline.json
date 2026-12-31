@@ -1,6 +1,6 @@
 {
   "evidence": {
-    "exclusion_count": 144,
+    "exclusion_count": 146,
     "package_count": 256,
     "scope": "Evaluated 3.12.0 inventory for review. Package bytes require the sealed candidate and consumer checks.",
     "source_commit": "7340c785f683b96a7e64b401e7ee66fc6d691ff4",
@@ -568,6 +568,11 @@
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
+      "id": "Elsa.ServiceBus.Kafka.UnitTests",
+      "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.Kafka.UnitTests/Elsa.ServiceBus.Kafka.UnitTests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
       "id": "Elsa.ServiceBus.MassTransit.UnitTests",
       "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.MassTransit.UnitTests/Elsa.ServiceBus.MassTransit.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
@@ -580,6 +585,11 @@
     {
       "id": "Elsa.Slack.Tests",
       "project": "extensions/test/modules/slack/Elsa.Slack.Tests/Elsa.Slack.Tests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
+      "id": "Elsa.Sql.UnitTests",
+      "project": "extensions/test/modules/sql/Elsa.Sql.UnitTests/Elsa.Sql.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {

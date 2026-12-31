@@ -38,7 +38,8 @@ internal class CreateIndices(IServiceProvider serviceProvider) : IHostedService
         await Task.WhenAll(
             CreateApplicationIndices(scope, cancellationToken),
             CreateUserIndices(scope, cancellationToken),
-            CreateRoleIndices(scope, cancellationToken));
+            CreateRoleIndices(scope, cancellationToken),
+            CreateRevokedSessionIndices(scope, cancellationToken));
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
@@ -68,6 +69,22 @@ internal class CreateIndices(IServiceProvider serviceProvider) : IHostedService
                         new(indexBuilder.Ascending(x => x.TenantId))
                     },
                     cancellationToken));
+    }
+
+    private static Task CreateRevokedSessionIndices(IServiceScope serviceScope, CancellationToken cancellationToken)
+    {
+        var revokedSessionCollection = serviceScope.ServiceProvider.GetService<IMongoCollection<RevokedSession>>();
+        if (revokedSessionCollection == null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return IndexHelpers.CreateAsync(
+            revokedSessionCollection,
+            async (collection, indexBuilder) =>
+                await collection.Indexes.CreateOneAsync(
+                    new CreateIndexModel<RevokedSession>(indexBuilder.Ascending(x => x.ExpiresAt)),
+                    cancellationToken: cancellationToken));
     }
 
     private static Task CreateUserIndices(IServiceScope serviceScope, CancellationToken cancellationToken)

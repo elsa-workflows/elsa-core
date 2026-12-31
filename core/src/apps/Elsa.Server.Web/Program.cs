@@ -117,6 +117,8 @@ services
             .UseJavaScript(options =>
             {
                 options.AllowClrAccess = configuration.GetValue("JavaScript:AllowClrAccess", false);
+                options.AllowLiveHttpRequestAccess = configuration.GetValue("JavaScript:AllowLiveHttpRequestAccess", false);
+                options.AllowLiveDataSetAccess = configuration.GetValue("JavaScript:AllowLiveDataSetAccess", false);
                 options.ConfigureEngine(engine =>
                 {
                     engine.Execute("function greet(name) { return `Hello ${name}!`; }");
@@ -138,7 +140,11 @@ services
                     });
                 };
             })
-            .UseLiquid(liquid => liquid.FluidOptions = options => options.Encoder = HtmlEncoder.Default)
+            .UseLiquid(liquid => liquid.FluidOptions = options =>
+            {
+                options.Encoder = HtmlEncoder.Default;
+                options.AllowLiveHttpRequestAccess = configuration.GetValue("Liquid:AllowLiveHttpRequestAccess", false);
+            })
             .UseHttp(http =>
             {
                 http.ConfigureHttpOptions = options => configuration.GetSection("Http").Bind(options);
@@ -151,8 +157,11 @@ services
             {
                 tenants.UseConfigurationBasedTenantsProvider(options => configuration.GetSection("Multitenancy").Bind(options));
                 tenants.ConfigureMultitenancy(options => options.TenantResolverPipelineBuilder = new TenantResolverPipelineBuilder()
-                    .Append<CurrentUserTenantResolver>());
+                    .Append<CurrentUserTenantResolver>()
+                    .Append<RoutePrefixTenantResolver>());
             });
+            // Registers tenant-prefix HTTP endpoint routes so /{prefix}/workflows/... is served.
+            elsa.UseTenantHttpRouting();
         }
 
         if(useStructuredLogs)
@@ -262,9 +271,25 @@ app.UseRouting();
 
 app.UseWorkflowsApiRateLimiting(routePrefix, apiEndpointOptions.RateLimitingPolicyName);
 
-// Elsa HTTP Endpoint activities.
+// Elsa HTTP Endpoint activities. Tenant prefixes are matched here because UseTenants()
+// strips them after UseRateLimiter(), so /{prefix}/workflows/... would otherwise bypass the policy.
 var httpActivityOptions = app.Services.GetRequiredService<IOptions<HttpActivityOptions>>().Value;
-app.UseWorkflowsRateLimiting(httpActivityOptions.BasePath, httpActivityOptions.RateLimitingPolicyName);
+var workflowRateLimitingPolicy = httpActivityOptions.RateLimitingPolicyName;
+app.UseWorkflowsRateLimiting(httpActivityOptions.BasePath, workflowRateLimitingPolicy);
+if (useMultitenancy)
+{
+    var workflowBasePath = httpActivityOptions.BasePath?.ToString()?.Trim('/');
+    if (!string.IsNullOrWhiteSpace(workflowBasePath))
+    {
+        foreach (var prefix in configuration.GetSection("Multitenancy:Tenants")
+                     .GetChildren()
+                     .Select(tenant => tenant["Configuration:Http:Prefix"]?.Trim('/'))
+                     .Where(prefix => !string.IsNullOrWhiteSpace(prefix)))
+        {
+            app.UseWorkflowsRateLimiting($"/{prefix}/{workflowBasePath}", workflowRateLimitingPolicy);
+        }
+    }
+}
 if (useIngressRateLimiting ||
     !string.IsNullOrWhiteSpace(apiEndpointOptions.RateLimitingPolicyName) ||
     !string.IsNullOrWhiteSpace(httpActivityOptions.RateLimitingPolicyName))

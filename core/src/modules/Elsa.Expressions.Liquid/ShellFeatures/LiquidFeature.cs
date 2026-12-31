@@ -29,6 +29,19 @@ namespace Elsa.Expressions.Liquid.ShellFeatures;
 public class LiquidFeature : IShellFeature
 {
     /// <summary>
+    /// When <c>true</c>, Liquid expressions receive the live ASP.NET Core HTTP request.
+    /// The default is <c>false</c>, which supplies a read-only request view instead.
+    /// </summary>
+    [ManifestSetting(
+        DisplayName = "Allow Live HTTP Request Access",
+        Description = "Allow Liquid expressions to use the live HTTP request instead of a read-only view.",
+        Category = "Security",
+        DefaultValue = "false",
+        Advanced = true,
+        RestartRequired = true)]
+    public bool AllowLiveHttpRequestAccess { get; set; }
+
+    /// <summary>
     /// Configures the Fluid options.
     /// </summary>
     public Action<FluidOptions> FluidOptions { get; set; } = options =>
@@ -42,6 +55,10 @@ public class LiquidFeature : IShellFeature
 
     public void ConfigureServices(IServiceCollection services)
     {
+        services.Configure<FluidOptions>(options =>
+        {
+            options.AllowLiveHttpRequestAccess = AllowLiveHttpRequestAccess;
+        });
         services.Configure(FluidOptions);
 
         services

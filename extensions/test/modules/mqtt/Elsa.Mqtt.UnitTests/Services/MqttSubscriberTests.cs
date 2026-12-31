@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Mqtt.Models;
 using Elsa.Mqtt.Options;
 using Elsa.Mqtt.Services;
@@ -107,6 +108,44 @@ public class MqttSubscriberTests
         await _subscriber.UnbindTriggersAsync(["t1"]);
 
         Assert.False(_subscriber.TriggerBindings.ContainsKey("t1"));
+    }
+
+    [Fact]
+    public async Task UnbindTriggersAsync_WhenUnsubscribeFails_Propagates()
+    {
+        await _subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
+        _mqttClient.UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>())
+            .Returns<MqttClientUnsubscribeResult>(_ => throw new InvalidOperationException("broker down"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _subscriber.UnbindTriggersAsync(["t1"]));
+        Assert.False(_subscriber.TriggerBindings.ContainsKey("t1"));
+    }
+
+    [Fact]
+    public async Task Reconnect_ResubscribesRemainingTopicsAfterFailedUnsubscribe()
+    {
+        await _subscriber.BindTriggerAsync(MakeTriggerBinding("t1", ["sensors/temp"]));
+        await _subscriber.BindTriggerAsync(MakeTriggerBinding("t2", ["sensors/humidity"]));
+        _mqttClient.UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>())
+            .Returns<MqttClientUnsubscribeResult>(_ => throw new InvalidOperationException("broker down"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _subscriber.UnbindTriggersAsync(["t1"]));
+
+        _mqttClient.ClearReceivedCalls();
+        _mqttClient.UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>())
+            .Returns((MqttClientUnsubscribeResult)null!);
+        _mqttClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>())
+            .Returns((MqttClientSubscribeResult)null!);
+
+        var method = typeof(MqttSubscriber).GetMethod("UpdateTopicSubscriptionsAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        await (Task)method.Invoke(_subscriber, [true])!;
+
+        await _mqttClient.Received().SubscribeAsync(
+            Arg.Is<MqttClientSubscribeOptions>(options =>
+                options.TopicFilters.Any(filter => filter.Topic == "sensors/humidity")
+                && options.TopicFilters.All(filter => filter.Topic != "sensors/temp")),
+            Arg.Any<CancellationToken>());
+        await _mqttClient.DidNotReceive().UnsubscribeAsync(Arg.Any<MqttClientUnsubscribeOptions>(), Arg.Any<CancellationToken>());
     }
 
     // ---------- BindBookmarkAsync ----------
@@ -340,6 +379,51 @@ public class MqttSubscriberTests
         Assert.Equal(6, connection.SubscribeCalls.Count);
         Assert.Equal(["forbidden/topic", "sensors/temp"], connection.SubscribeCalls[0].Order());
         Assert.All(connection.SubscribeCalls.Skip(1), topics => Assert.Equal(["forbidden/topic"], topics));
+    }
+
+    [Fact]
+    public async Task Reconnect_KeepsTenantBindingsAndResubscribesTheirTopics()
+    {
+        using var connection = new ReconnectableConnection(reconnectThroughFactory: true);
+        var tenantA = new Tenant { Id = "tenant-a", Name = "tenant-a" };
+        var tenantB = new Tenant { Id = "tenant-b", Name = "tenant-b" };
+        await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t-a", ["tenant-a/orders"]) with { Tenant = tenantA });
+        await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t-b", ["tenant-b/orders"]) with { Tenant = tenantB });
+        connection.SubscribeCalls.Clear();
+
+        await connection.DropAsync();
+
+        Assert.True(connection.IsConnected);
+        var topics = Assert.Single(connection.SubscribeCalls);
+        Assert.Equal(["tenant-a/orders", "tenant-b/orders"], topics.Order());
+        Assert.Same(tenantA, connection.Subscriber.TriggerBindings["t-a"].Tenant);
+        Assert.Equal("tenant-a", connection.Subscriber.TriggerBindings["t-a"].TenantId);
+        Assert.Same(tenantB, connection.Subscriber.TriggerBindings["t-b"].Tenant);
+        Assert.Equal("tenant-b", connection.Subscriber.TriggerBindings["t-b"].TenantId);
+    }
+
+    [Fact]
+    public async Task Reconnect_AfterTenantBindingsRemoved_ResubscribesRemainingTopics()
+    {
+        using var connection = new ReconnectableConnection(reconnectThroughFactory: true);
+        await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t-a", ["tenant-a/orders"]) with
+        {
+            Tenant = new Tenant { Id = "tenant-a", Name = "tenant-a" }
+        });
+        await connection.Subscriber.BindTriggerAsync(MakeTriggerBinding("t-b", ["tenant-b/orders"]) with
+        {
+            Tenant = new Tenant { Id = "tenant-b", Name = "tenant-b" }
+        });
+        connection.Subscriber.RemoveTriggerBindings(["t-a"]);
+        connection.SubscribeCalls.Clear();
+
+        await connection.DropAsync();
+
+        Assert.True(connection.IsConnected);
+        var topics = Assert.Single(connection.SubscribeCalls);
+        Assert.Equal(["tenant-b/orders"], topics);
+        Assert.False(connection.Subscriber.TriggerBindings.ContainsKey("t-a"));
+        Assert.Equal("tenant-b", connection.Subscriber.TriggerBindings["t-b"].TenantId);
     }
 
     // ---------- Helpers ----------

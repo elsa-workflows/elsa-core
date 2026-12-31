@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using Microsoft.Extensions.Logging;
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Elsa.Scheduling.Services;
 
@@ -11,6 +13,7 @@ namespace Elsa.Scheduling.Services;
 public class LocalScheduler : IScheduler
 {
     private readonly IServiceProvider _serviceProvider;
+    private readonly ITenantAccessor _tenantAccessor;
     private readonly ILogger<LocalScheduler> _logger;
     private readonly ConcurrentDictionary<string, IScheduledTask> _scheduledTasks = new();
     private readonly ConcurrentDictionary<IScheduledTask, ICollection<string>> _scheduledTaskKeys = new();
@@ -23,11 +26,22 @@ public class LocalScheduler : IScheduler
     private readonly object _lock = new();
 
     /// <summary>
+    /// Initializes a new instance of the <see cref="LocalScheduler"/> class that resolves
+    /// <see cref="ITenantAccessor"/> from <paramref name="serviceProvider"/>.
+    /// </summary>
+    [Obsolete("Use the constructor that accepts ITenantAccessor instead. Removed in the next major version.")]
+    public LocalScheduler(IServiceProvider serviceProvider, ILogger<LocalScheduler> logger)
+        : this(serviceProvider, serviceProvider.GetRequiredService<ITenantAccessor>(), logger)
+    {
+    }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="LocalScheduler"/> class.
     /// </summary>
-    public LocalScheduler(IServiceProvider serviceProvider, ILogger<LocalScheduler> logger)
+    public LocalScheduler(IServiceProvider serviceProvider, ITenantAccessor tenantAccessor, ILogger<LocalScheduler> logger)
     {
         _serviceProvider = serviceProvider;
+        _tenantAccessor = tenantAccessor;
         _logger = logger;
     }
 
@@ -40,7 +54,7 @@ public class LocalScheduler : IScheduler
     /// <inheritdoc />
     public ValueTask ScheduleAsync(string name, ITask task, ISchedule schedule, IEnumerable<string>? keys = null, CancellationToken cancellationToken = default)
     {
-        var scheduleContext = new ScheduleContext(_serviceProvider, task);
+        var scheduleContext = new ScheduleContext(_serviceProvider, task) { Tenant = _tenantAccessor.Tenant };
         var scheduledTask = schedule.Schedule(scheduleContext);
 
         lock (_lock)
