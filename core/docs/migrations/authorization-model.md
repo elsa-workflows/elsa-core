@@ -47,9 +47,19 @@ switch off; the switch is per language, so C# and Python can be decided separate
 
 ## Revocation
 
-The default access-token lifetime drops from 1 hour to **15 minutes**. This is the revocation bound: permission claims are issued at sign-in, and refreshing re-reads the user's roles, so removing a role takes effect at most one access-token lifetime later. Refresh already rotates both tokens, so no client change is required. User resolution on refresh is a separate break: see [refresh-token user resolution](refresh-token-user-resolution.md).
+The default access-token lifetime drops from 1 hour to **15 minutes**. Permission claims are issued at sign-in, and refreshing re-reads the user's roles, so a role change takes effect at most one access-token lifetime later. Refresh already rotates both tokens, so no client change is required. User resolution on refresh is a separate break: see [refresh-token user resolution](refresh-token-user-resolution.md).
 
-Elsa role and permission changes take effect on the next token refresh or expiry. Changes to grants from an external identity provider take effect only after a fresh sign-in. Stamp-based revalidation (`Identity:PermissionStamp:IsEnabled` and a ~30 second `CacheLifetime`) is planned for 3.10; it is not available in 3.9.
+Elsa role and permission changes take effect on the next token refresh or expiry. Changes to grants from an external identity provider take effect only after a fresh sign-in.
+
+To re-check an access token's grants before it expires, bind `Identity:PermissionStamp`:
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `IsEnabled` | `false` | When `true`, each access-token request compares the token's stamp to the user's current grants. |
+| `CacheLifetime` | 30 seconds | How long each node reuses a computed stamp. |
+| `RequireStamp` | `false` | When `true` (and `IsEnabled` is `true`), an access token that does not carry a stamp is rejected. |
+
+Access tokens already carry a permission stamp, so turning `IsEnabled` on applies to tokens already in use; it does not wait for the next refresh or for one access-token lifetime. While enabled, a node does at most one user read plus a roles read per user per `CacheLifetime`. The cache is per node. Leave the section unset, or `IsEnabled` false, to keep the previous behaviour.
 
 ## Signing out revokes the session
 

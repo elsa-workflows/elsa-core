@@ -14,6 +14,7 @@ using Elsa.Identity.Options;
 using Elsa.Identity.Providers;
 using Elsa.Identity.Services;
 using JetBrains.Annotations;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -185,7 +186,8 @@ public class IdentityFeature : FeatureBase
         Services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
         Services.AddLocalPasswordAttemptLimiter();
         Services.AddMemoryCache();
-        Services.Configure<PermissionStampOptions>(_ => { });
+        Services.AddOptions<PermissionStampOptions>()
+            .Configure<IConfiguration>((stampOptions, configuration) => configuration.GetSection("Identity:PermissionStamp").Bind(stampOptions));
         Services.AddHostedService<StoredPermissionValidator>();
         Services.AddHostedService<IdentityBootstrapDiagnostic>();
 

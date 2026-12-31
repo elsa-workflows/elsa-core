@@ -146,7 +146,11 @@ public class IdentityTokenOptionsTokenUseTests
         return await ValidateTokenUseAsync(jwtBearerOptions, actualTokenUse);
     }
 
-    public static async Task<AuthenticateResult> ValidateTokenUseAsync(JwtBearerOptions jwtBearerOptions, string? actualTokenUse, IEnumerable<Claim>? additionalClaims = null)
+    public static async Task<AuthenticateResult> ValidateTokenUseAsync(
+        JwtBearerOptions jwtBearerOptions,
+        string? actualTokenUse,
+        IEnumerable<Claim>? additionalClaims = null,
+        IServiceProvider? requestServices = null)
     {
         var identityOptions = new IdentityTokenOptions
         {
@@ -154,7 +158,7 @@ public class IdentityTokenOptionsTokenUseTests
         };
         var principal = ValidateToken(CreateToken(identityOptions, actualTokenUse, additionalClaims), jwtBearerOptions.TokenValidationParameters, out var securityToken);
         var context = new TokenValidatedContext(
-            new DefaultHttpContext { RequestServices = RequestServices },
+            new DefaultHttpContext { RequestServices = requestServices ?? RequestServices },
             new AuthenticationScheme(JwtBearerDefaults.AuthenticationScheme, null, typeof(JwtBearerHandler)),
             jwtBearerOptions)
         {

@@ -8,7 +8,8 @@ using MsOptions = Microsoft.Extensions.Options.Options;
 using Elsa.Identity.Services;
 using Elsa.Testing.Shared.Multitenancy;
 using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Options;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.JsonWebTokens;
 using NSubstitute;
 
 namespace Elsa.Identity.UnitTests.Services;
@@ -16,25 +17,62 @@ namespace Elsa.Identity.UnitTests.Services;
 public class PermissionStampValidatorTests
 {
     private const string SharedUserName = "admin";
+    private const string TenantA = "tenant-a";
+    private const string TenantB = "tenant-b";
 
     private readonly IMemoryCache _cache = new MemoryCache(new MemoryCacheOptions());
     private readonly IUserProvider _userProvider = Substitute.For<IUserProvider>();
     private readonly IPermissionStampCalculator _calculator = Substitute.For<IPermissionStampCalculator>();
+    private readonly IServiceProvider _services;
 
-    private PermissionStampValidator CreateValidator(ITenantAccessor tenantAccessor) =>
-        new(_userProvider, _calculator, _cache, tenantAccessor, MsOptions.Create(new PermissionStampOptions { IsEnabled = true }));
-
-    private static ClaimsPrincipal Principal(string stamp) =>
-        new(new ClaimsIdentity(
-            [
-                new Claim(ClaimTypes.Name, SharedUserName),
-                new Claim(PermissionStampCalculator.ClaimType, stamp)
-            ],
-            "test"));
-
-    private void UseTenantUser(string tenantId, string stamp)
+    public PermissionStampValidatorTests()
     {
-        var user = new User { Id = $"{tenantId}-user", Name = SharedUserName, TenantId = tenantId };
+        var services = new ServiceCollection();
+        services.AddSingleton(_userProvider);
+        services.AddSingleton(_calculator);
+        _services = services.BuildServiceProvider();
+    }
+
+    private PermissionStampValidator CreateValidator(PermissionStampOptions? stampOptions = null) =>
+        new(
+            _cache,
+            new TestTenantAccessor(),
+            _services.GetRequiredService<IServiceScopeFactory>(),
+            MsOptions.Create(stampOptions ?? new PermissionStampOptions { IsEnabled = true }));
+
+    private static ClaimsPrincipal Principal(string stamp, string? userId = "user-1", string? userName = SharedUserName)
+    {
+        var claims = new List<Claim>
+        {
+            new(PermissionStampCalculator.ClaimType, stamp)
+        };
+
+        if (userName is not null)
+        {
+            claims.Add(new Claim(ClaimTypes.Name, userName));
+        }
+
+        if (userId is not null)
+        {
+            claims.Add(new Claim(JwtRegisteredClaimNames.Sub, userId));
+        }
+
+        return new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
+    }
+
+    private void UseUser(string userId, string stamp, string? name = SharedUserName, string? tenantId = null)
+    {
+        var user = new User { Id = userId, Name = name ?? SharedUserName, TenantId = tenantId };
+
+        _userProvider
+            .FindAsync(Arg.Is<UserFilter>(x => x.Id == userId), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<User?>(user));
+        _calculator.ComputeAsync(user, Arg.Any<CancellationToken>()).Returns(ValueTask.FromResult(stamp));
+    }
+
+    private void UseNamedUser(string tenantId, string stamp, string userId)
+    {
+        var user = new User { Id = userId, Name = SharedUserName, TenantId = tenantId };
 
         _userProvider
             .FindAsync(Arg.Is<UserFilter>(x => x.Name == SharedUserName && x.TenantId == tenantId), Arg.Any<CancellationToken>())
@@ -43,63 +81,149 @@ public class PermissionStampValidatorTests
     }
 
     [Fact]
-    public async Task OneTenantsCachedStampDoesNotSatisfyAnotherTenantsRevokedToken()
-    {
-        // User names are unique per tenant, not globally, so a cache keyed on the name alone would let
-        // tenant A's lookup satisfy a revoked token belonging to tenant B's same-named user.
-        UseTenantUser("tenant-a", "stamp-a");
-        UseTenantUser("tenant-b", "stamp-b-current");
-
-        var tenantA = CreateValidator(new TestTenantAccessor("tenant-a"));
-        var tenantB = CreateValidator(new TestTenantAccessor("tenant-b"));
-
-        // Prime the cache from tenant A.
-        Assert.True(await tenantA.IsCurrentAsync(Principal("stamp-a")));
-
-        // Tenant B presents a stamp that is no longer current for its own user.
-        Assert.False(await tenantB.IsCurrentAsync(Principal("stamp-b-revoked")));
-    }
-
-    [Fact]
     public async Task ACurrentStampIsAccepted()
     {
-        UseTenantUser("tenant-a", "stamp-a");
+        // Arrange
+        UseUser("user-1", "stamp-a");
+        var validator = CreateValidator();
 
-        var validator = CreateValidator(new TestTenantAccessor("tenant-a"));
+        // Act
+        var accepted = await validator.IsCurrentAsync(Principal("stamp-a"), TenantA);
 
-        Assert.True(await validator.IsCurrentAsync(Principal("stamp-a")));
+        // Assert
+        Assert.True(accepted);
     }
 
     [Fact]
     public async Task AStaleStampIsRejected()
     {
-        UseTenantUser("tenant-a", "stamp-current");
+        // Arrange
+        UseUser("user-1", "stamp-current");
+        var validator = CreateValidator();
 
-        var validator = CreateValidator(new TestTenantAccessor("tenant-a"));
+        // Act
+        var accepted = await validator.IsCurrentAsync(Principal("stamp-stale"), TenantA);
 
-        Assert.False(await validator.IsCurrentAsync(Principal("stamp-stale")));
+        // Assert
+        Assert.False(accepted);
     }
 
     [Fact]
     public async Task ATokenWithoutAStampIsAccepted()
     {
-        // Enabling the feature must not sign out everyone holding a token issued before it was on.
-        UseTenantUser("tenant-a", "stamp-a");
+        // Arrange
+        UseUser("user-1", "stamp-a");
+        var validator = CreateValidator();
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(ClaimTypes.Name, SharedUserName),
+                new Claim(JwtRegisteredClaimNames.Sub, "user-1")
+            ],
+            "test"));
 
-        var validator = CreateValidator(new TestTenantAccessor("tenant-a"));
-        var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, SharedUserName)], "test"));
+        // Act
+        var accepted = await validator.IsCurrentAsync(principal, TenantA);
 
-        Assert.True(await validator.IsCurrentAsync(principal));
+        // Assert
+        Assert.True(accepted);
+        await _userProvider.DidNotReceive().FindAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ATokenWithoutAStampIsRejectedWhenRequireStampIsSet()
+    {
+        // Arrange
+        UseUser("user-1", "stamp-a");
+        var validator = CreateValidator(new PermissionStampOptions { IsEnabled = true, RequireStamp = true });
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(ClaimTypes.Name, SharedUserName),
+                new Claim(JwtRegisteredClaimNames.Sub, "user-1")
+            ],
+            "test"));
+
+        // Act
+        var accepted = await validator.IsCurrentAsync(principal, TenantA);
+
+        // Assert
+        Assert.False(accepted);
+        await _userProvider.DidNotReceive().FindAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task AnUnknownUserIsRejected()
+    {
+        // Arrange
+        var validator = CreateValidator();
+
+        // Act
+        var accepted = await validator.IsCurrentAsync(Principal("stamp-a"), TenantA);
+
+        // Assert
+        Assert.False(accepted);
+    }
+
+    [Fact]
+    public async Task ATokenWithoutASubjectIsLookedUpByName()
+    {
+        // Arrange
+        UseNamedUser(TenantA, "stamp-a", "tenant-a-user");
+        var validator = CreateValidator();
+
+        // Act
+        var accepted = await validator.IsCurrentAsync(Principal("stamp-a", userId: null), TenantA);
+
+        // Assert
+        Assert.True(accepted);
+    }
+
+    [Fact]
+    public async Task OneTenantsCachedStampDoesNotSatisfyAnotherTenantsRevokedToken()
+    {
+        // Arrange
+        // Same name in two tenants, looked up by name (no sub). A cache keyed without the tenant
+        // would let tenant A's lookup satisfy a stale token belonging to tenant B.
+        UseNamedUser(TenantA, "stamp-a", "tenant-a-user");
+        UseNamedUser(TenantB, "stamp-b-current", "tenant-b-user");
+        var validator = CreateValidator();
+        var namedPrincipal = (string stamp) => Principal(stamp, userId: null);
+
+        // Act
+        var tenantAAccepted = await validator.IsCurrentAsync(namedPrincipal("stamp-a"), TenantA);
+        var tenantBAccepted = await validator.IsCurrentAsync(namedPrincipal("stamp-b-revoked"), TenantB);
+
+        // Assert
+        Assert.True(tenantAAccepted);
+        Assert.False(tenantBAccepted);
     }
 
     [Fact]
     public async Task ValidationIsSkippedWhenDisabled()
     {
-        var validator = new PermissionStampValidator(
-            _userProvider, _calculator, _cache, new TestTenantAccessor("tenant-a"),
-            MsOptions.Create(new PermissionStampOptions { IsEnabled = false }));
+        // Arrange
+        var validator = CreateValidator(new PermissionStampOptions { IsEnabled = false });
 
-        Assert.True(await validator.IsCurrentAsync(Principal("anything")));
+        // Act
+        var accepted = await validator.IsCurrentAsync(Principal("anything"), TenantA);
+
+        // Assert
+        Assert.True(accepted);
         await _userProvider.DidNotReceive().FindAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task AUserStoreExceptionIsNotSwallowed()
+    {
+        // Arrange
+        _userProvider
+            .FindAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>())
+            .Returns<Task<User?>>(_ => throw new InvalidOperationException("store unavailable"));
+        var validator = CreateValidator();
+
+        // Act
+        var act = () => validator.IsCurrentAsync(Principal("stamp-a"), TenantA).AsTask();
+
+        // Assert
+        await Assert.ThrowsAsync<InvalidOperationException>(act);
     }
 }
