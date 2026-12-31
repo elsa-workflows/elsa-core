@@ -46,7 +46,29 @@ public partial class Flowchart
         foreach (var connection in activeOutboundConnections)
         {
             var targetActivity = connection.Target.Activity;
-            var mergeMode = await targetActivity.GetMergeModeAsync(ctx.ChildContext);
+            MergeMode? mergeMode;
+
+            if (targetActivity is FlowJoin)
+            {
+                // Evaluate the join's Mode once and use that value for the whole decision.
+                var joinMode = await GetMergeModeAsync(flowContext, targetActivity);
+
+                // A FlowJoin in WaitAllActive mode waits for every branch that is still active upstream and ignores branches that
+                // never activated (e.g. the untaken side of an exclusive decision). None of the merge modes below does both.
+                if (joinMode == FlowJoinMode.WaitAllActive)
+                {
+                    if (IsWaitAllActiveJoinReady(flowContext, flowGraph, tokens, targetActivity))
+                        await ScheduleWaitAllActiveJoinAsync(ctx, targetActivity);
+
+                    continue;
+                }
+
+                mergeMode = joinMode.ToMergeMode();
+            }
+            else
+            {
+                mergeMode = targetActivity.GetMergeMode();
+            }
 
             switch (mergeMode)
             {
@@ -198,6 +220,23 @@ public partial class Flowchart
             }
         }
 
+        // A WaitAllActive join can also become ready after a completion that does not target it, e.g. when a decision upstream
+        // takes a path around the join. Revisit the joins that already hold a token and were not decided above.
+        var waitingJoins = tokens
+            .Where(t => t is { Consumed: false, Blocked: false })
+            .Select(t => t.ToActivityId)
+            .Distinct()
+            .Select(id => Activities.FirstOrDefault(x => x.Id == id))
+            .OfType<FlowJoin>()
+            .Where(join => activeOutboundConnections.All(c => c.Target.Activity != join))
+            .ToList();
+
+        foreach (var join in waitingJoins)
+        {
+            if (IsWaitAllActiveJoinReady(flowContext, flowGraph, tokens, join) && await GetMergeModeAsync(flowContext, join) == FlowJoinMode.WaitAllActive)
+                await ScheduleWaitAllActiveJoinAsync(ctx, join);
+        }
+
         // Complete flowchart if no pending work.
         if (!flowContext.HasPendingWork())
         {
@@ -207,6 +246,100 @@ public partial class Flowchart
 
         // Purge consumed tokens for the completed activity.
         tokens.RemoveWhere(t => t.ToActivityId == completedActivity.Id && t.Consumed);
+    }
+
+    private static bool IsWaitAllActiveJoinReady(ActivityExecutionContext flowContext, FlowGraph flowGraph, List<Token> tokens, IActivity join)
+    {
+        return !IsScheduled(flowContext, join) && !HasActiveUpstreamWork(flowContext, flowGraph, tokens, join);
+    }
+
+    private async ValueTask ScheduleWaitAllActiveJoinAsync(ActivityCompletedContext ctx, IActivity join)
+    {
+        var options = new ScheduleWorkOptions
+        {
+            CompletionCallback = OnChildCompletedTokenBasedLogicAsync,
+            SchedulingActivityExecutionId = ctx.ChildContext.Id
+        };
+        await ctx.TargetContext.ScheduleActivityAsync(join, options);
+    }
+
+    /// <summary>
+    /// Rule: the join waits for reached-but-unfinished work on a forward path to it, and for scheduled or running work that
+    /// reaches it over a loop-back without first passing through an activity the join itself feeds.
+    /// </summary>
+    private static bool HasActiveUpstreamWork(ActivityExecutionContext flowContext, FlowGraph flowGraph, List<Token> tokens, IActivity join)
+    {
+        // Activities the join reaches over forward connections run after the join, in this activation or a later loop iteration.
+        var downstream = new HashSet<IActivity> { join };
+        var pending = new Queue<IActivity>();
+        pending.Enqueue(join);
+
+        while (pending.Count > 0)
+        {
+            foreach (var outbound in flowGraph.GetOutboundConnections(pending.Dequeue()).Where(c => IsForwardConnection(flowGraph, c)))
+            {
+                if (downstream.Add(outbound.Target.Activity))
+                    pending.Enqueue(outbound.Target.Activity);
+            }
+        }
+
+        // Walk inbound connections backwards from the join, stopping at the join's own downstream activities.
+        var upstream = new HashSet<IActivity>();
+        var toVisit = new Queue<IActivity>();
+        toVisit.Enqueue(join);
+
+        while (toVisit.Count > 0)
+        {
+            foreach (var inbound in flowGraph.GetInboundConnections(toVisit.Dequeue()))
+            {
+                var source = inbound.Source.Activity;
+
+                if (downstream.Contains(source))
+                {
+                    // A downstream activity reached over a loop-back is part of a loop that returns to the join's inbound path
+                    // (e.g. Join -> Rework -> Fork -> Other -> Join). Count it, but don't walk past it: what lies behind it runs
+                    // after the join (e.g. b1 -> j2 -> decision -> fork -> a1 -> j1, where the decision is downstream of j1).
+                    // Reached over a forward connection (e.g. j2 after j1 in a loop), it cannot run before the join.
+                    if (!IsForwardConnection(flowGraph, inbound))
+                        upstream.Add(source);
+
+                    continue;
+                }
+
+                if (upstream.Add(source))
+                    toVisit.Enqueue(source);
+            }
+        }
+
+        // Tokens waiting at the join itself are not upstream work.
+        upstream.Remove(join);
+
+        // Work on a forward path to the join always counts. Work that reaches the join only over a loop-back counts while it is
+        // scheduled or running (e.g. Rework suspended in a loop); an activity there that holds a token but is still waiting for
+        // its own inbound branches (e.g. a merging loop decision) does not.
+        var forwardAncestors = flowGraph.GetAncestorActivities(join);
+        var targetedIds = tokens.Where(t => t is { Consumed: false, Blocked: false }).Select(t => t.ToActivityId).ToHashSet();
+
+        return upstream.Any(activity =>
+            targetedIds.Contains(activity.Id) &&
+            (forwardAncestors.Contains(activity) || IsScheduledOrRunning(flowContext, activity)));
+    }
+
+    private static bool IsScheduledOrRunning(ActivityExecutionContext flowContext, IActivity activity)
+    {
+        return IsScheduled(flowContext, activity) || flowContext.Children.Any(x => x.Activity == activity && x.Status == ActivityStatus.Running);
+    }
+
+    /// <summary>
+    /// A connection is forward when it is part of the forward traversal from the start. Unlike IsBackwardConnection, this does
+    /// not compute whether a backward connection is a valid loop.
+    /// </summary>
+    private static bool IsForwardConnection(FlowGraph flowGraph, Connection connection) =>
+        flowGraph.GetForwardInboundConnections(connection.Target.Activity).Contains(connection);
+
+    private static bool IsScheduled(ActivityExecutionContext flowContext, IActivity activity)
+    {
+        return flowContext.WorkflowExecutionContext.Scheduler.List().Any(workItem => workItem.Owner == flowContext && workItem.Activity == activity);
     }
 
     private async ValueTask OnTokenFlowActivityCanceledAsync(CancelSignal signal, SignalContext context)

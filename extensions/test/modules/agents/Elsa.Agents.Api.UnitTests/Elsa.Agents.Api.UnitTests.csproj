@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <ItemGroup>
+        <ProjectReference Include="../../../../src/agents/Elsa.Agents.Api/Elsa.Agents.Api.csproj" />
+    </ItemGroup>
+</Project>

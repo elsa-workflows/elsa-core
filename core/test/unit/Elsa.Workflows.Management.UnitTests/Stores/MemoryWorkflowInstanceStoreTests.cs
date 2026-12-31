@@ -201,6 +201,66 @@ public class MemoryWorkflowInstanceStoreTests
         }
     }
 
+    [Fact(DisplayName = "Mutating operations share the backing store lock across scopes")]
+    public async Task MutatingOperationsShareTheBackingStoreLockAcrossScopes()
+    {
+        var memory = new MemoryStore<WorkflowInstance>();
+        var firstScope = new MemoryWorkflowInstanceStore(memory);
+        var secondScope = new MemoryWorkflowInstanceStore(memory);
+        await firstScope.SaveAsync(new WorkflowInstance
+        {
+            Id = "cross-scope-1",
+            DefinitionId = "def-1",
+            DefinitionVersionId = "ver-1",
+            Version = 1,
+            Status = WorkflowStatus.Running,
+            SubStatus = WorkflowSubStatus.Executing,
+            IsExecuting = true,
+        });
+
+        using var release = new ManualResetEventSlim();
+        using var lockHeld = new ManualResetEventSlim();
+        var holder = Task.Run(() =>
+        {
+            lock (memory.Sync)
+            {
+                lockHeld.Set();
+                release.Wait();
+            }
+        });
+
+        try
+        {
+            Assert.True(lockHeld.Wait(TimeSpan.FromSeconds(5)));
+
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var markTask = Task.Run(() =>
+            {
+                started.SetResult();
+                return secondScope.TryMarkInterruptedAsync("cross-scope-1").AsTask();
+            });
+
+            Assert.True(started.Task.Wait(TimeSpan.FromSeconds(5)));
+
+            // The second scope must use the same lock as the first scope's backing store.
+            // Without that, TryMarkInterruptedAsync completes while the lock is held.
+            Assert.False(markTask.Wait(TimeSpan.FromSeconds(2)));
+
+            release.Set();
+            Assert.True(await markTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            release.Set();
+            await holder;
+        }
+
+        var stored = await firstScope.FindAsync(new() { Id = "cross-scope-1" });
+        Assert.NotNull(stored);
+        Assert.Equal(WorkflowSubStatus.Interrupted, stored.SubStatus);
+        Assert.False(stored.IsExecuting);
+    }
+
     [Fact(DisplayName = "UpdateUpdatedTimestampAsync updates the stored instance")]
     public async Task UpdateUpdatedTimestamp_UpdatesStoredInstance()
     {

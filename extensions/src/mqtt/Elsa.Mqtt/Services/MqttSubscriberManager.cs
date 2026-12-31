@@ -1,9 +1,12 @@
 using System.Collections.Concurrent;
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
 using Elsa.Mqtt.Contracts;
 using Elsa.Mqtt.Models;
 using Elsa.Mqtt.Options;
 using Elsa.Mqtt.Stimuli;
+using Elsa.Mqtt.Utilities;
+using Elsa.Tenants.Options;
 using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Runtime.Entities;
@@ -17,7 +20,7 @@ namespace Elsa.Mqtt.Services;
 /// Singleton service that manages one <see cref="MqttSubscriber"/> per named MQTT connection
 /// and keeps trigger/bookmark bindings in sync with registered workflows.
 /// </summary>
-internal class MqttSubscriberManager : IMqttSubscriberManager
+internal class MqttSubscriberManager : IMqttSubscriberManager, IAsyncDisposable, IDisposable
 {
     private static readonly string ActivityTypeName = ActivityTypeNameHelper.GenerateTypeName<Activities.MqttMessageReceived>();
     
@@ -26,21 +29,31 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<MqttSubscriberManager> _logger;
     private readonly IMqttClientFactory _mqttClientFactory;
+    private readonly ITenantAccessor? _tenantAccessor;
+    private readonly ITenantFinder? _tenantFinder;
+    private readonly bool _tenancyEnabled;
     private readonly ConcurrentDictionary<string, MqttSubscriber> _subscribers = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _subscriberCreationLock = new(1, 1);
+    private int _disposed;
 
     public MqttSubscriberManager(
         IOptions<MqttOptions> options,
         IServiceScopeFactory scopeFactory,
         ILoggerFactory loggerFactory,
         ILogger<MqttSubscriberManager> logger,
-        IMqttClientFactory mqttClientFactory)
+        IMqttClientFactory mqttClientFactory,
+        ITenantAccessor? tenantAccessor = null,
+        ITenantFinder? tenantFinder = null,
+        IOptions<TenantsOptions>? tenantsOptions = null)
     {
         _options = options.Value;
         _scopeFactory = scopeFactory;
         _loggerFactory = loggerFactory;
         _logger = logger;
         _mqttClientFactory = mqttClientFactory;
+        _tenantAccessor = tenantAccessor;
+        _tenantFinder = tenantFinder;
+        _tenancyEnabled = tenantsOptions?.Value.IsEnabled == true;
     }
 
     /// <inheritdoc/>
@@ -92,7 +105,10 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
                 continue;
             }
 
-            await subscriber.BindTriggerAsync(new MqttTriggerBinding(workflow, trigger.Id, trigger.ActivityId, stimulus));
+            await subscriber.BindTriggerAsync(new MqttTriggerBinding(workflow, trigger.Id, trigger.ActivityId, stimulus)
+            {
+                Tenant = await ResolveBindingTenantAsync(trigger.TenantId, cancellationToken)
+            });
         }
     }
 
@@ -133,7 +149,10 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
                 WorkflowInstanceId: bookmark.WorkflowInstanceId,
                 CorrelationId: bookmark.CorrelationId,
                 BookmarkId: bookmark.Id,
-                Stimulus: stimulus));
+                Stimulus: stimulus)
+            {
+                Tenant = await ResolveBindingTenantAsync(bookmark.TenantId, cancellationToken)
+            });
         }
     }
 
@@ -173,6 +192,84 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
         }
     }
 
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        DisposeAsync().AsTask().GetAwaiter().GetResult();
+        GC.SuppressFinalize(this);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        await StopAllAsync();
+        _subscriberCreationLock.Dispose();
+    }
+
+    /// <inheritdoc/>
+    public async Task StopCurrentTenantBindingsAsync(CancellationToken cancellationToken = default)
+    {
+        var tenantId = CurrentTenantId();
+
+        // Drop every binding for this tenant first so a later broker call cannot leave
+        // leftovers that would be restored on reconnect. Then refresh subscriptions.
+        foreach (var subscriber in _subscribers.Values)
+        {
+            var triggerIds = subscriber.TriggerBindings
+                .Where(pair => MqttTenantDelivery.BindingBelongsToStoppingTenant(pair.Value.TenantId, tenantId))
+                .Select(pair => pair.Key)
+                .ToList();
+            var bookmarkIds = subscriber.BookmarkBindings
+                .Where(pair => MqttTenantDelivery.BindingBelongsToStoppingTenant(pair.Value.TenantId, tenantId))
+                .Select(pair => pair.Key)
+                .ToList();
+
+            subscriber.RemoveTriggerBindings(triggerIds);
+            subscriber.RemoveBookmarkBindings(bookmarkIds);
+        }
+
+        foreach (var subscriber in _subscribers.Values)
+        {
+            try
+            {
+                await subscriber.RefreshSubscriptionsAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Failed to update MQTT subscriptions on connection '{Connection}' after removing tenant bindings.",
+                    subscriber.ConnectionName);
+            }
+        }
+    }
+
+    private string? CurrentTenantId() => _tenantAccessor?.TenantId;
+
+    private async Task<Tenant?> ResolveBindingTenantAsync(string? storedTenantId, CancellationToken cancellationToken)
+    {
+        var ownerId = MqttTenantDelivery.OwnerTenantId(storedTenantId, _tenantAccessor?.TenantId, _tenancyEnabled);
+
+        if (string.Equals(MqttTenantDelivery.Normalize(_tenantAccessor?.TenantId), ownerId, StringComparison.Ordinal))
+            return _tenantAccessor?.Tenant ?? Tenant.Default;
+
+        if (string.IsNullOrEmpty(ownerId))
+            return Tenant.Default;
+
+        if (_tenantFinder != null)
+        {
+            var found = await _tenantFinder.FindByIdAsync(ownerId, cancellationToken);
+            if (found != null)
+                return found;
+        }
+
+        return new Tenant { Id = ownerId, Name = ownerId };
+    }
+
     private async Task<MqttSubscriber?> GetOrCreateSubscriberAsync(string connectionName, CancellationToken cancellationToken)
     {
         if (_subscribers.TryGetValue(connectionName, out var existing))
@@ -198,7 +295,8 @@ internal class MqttSubscriberManager : IMqttSubscriberManager
                 scopeFactory: _scopeFactory,
                 logger: subscriberLogger,
                 maxReconnectAttempts: _options.MaxReconnectAttempts,
-                reconnectBaseDelay: _options.ReconnectBaseDelay);
+                reconnectBaseDelay: _options.ReconnectBaseDelay,
+                reconnectAsync: ct => _mqttClientFactory.CreateClientAsync(connectionName, ct));
 
             _subscribers[connectionName] = subscriber;
 

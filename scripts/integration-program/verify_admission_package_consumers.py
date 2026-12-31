@@ -13,7 +13,6 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Any
 
-FRAMEWORKS = ("net8.0", "net9.0", "net10.0")
 FEATURES = ("classic", "shell")
 SCENARIOS = ("admission", "managed-secret-grant")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -150,10 +149,12 @@ def _migrations(rows: Any, contexts: list[str]) -> None:
 
 
 def validate_cell(data: Any, *, expected_head: str, version: str, tfm: str, feature: str,
-                  process_id: int, database_hashes: dict[str, str]) -> dict:
-    """Strict report validation with externally observed child/database identities."""
+                  process_id: int, database_hashes: dict[str, str], frameworks: tuple[str, ...]) -> dict:
+    """Strict report validation with externally observed child/database identities.
+
+    frameworks is the packed source's product TargetFrameworks (see source_frameworks.py)."""
     _require(_match(expected_head, HEAD) and _match(version, VERSION)
-             and tfm in FRAMEWORKS and feature in FEATURES and type(process_id) is int and process_id > 0, "expected identity")
+             and tfm in frameworks and feature in FEATURES and type(process_id) is int and process_id > 0, "expected identity")
     _keys(database_hashes, SCENARIOS, "expected databases")
     _require(all(_match(value, SHA256) for value in database_hashes.values())
              and len(set(database_hashes.values())) == 2, "expected database identities")
@@ -187,9 +188,9 @@ def validate_cell(data: Any, *, expected_head: str, version: str, tfm: str, feat
     return data
 
 
-def validate_matrix(reports: Any) -> list[dict]:
-    """Check complete six-cell/twelve-scenario coverage; external binding is per-cell."""
-    _require(type(reports) is list and len(reports) == 6, "matrix inventory")
+def validate_matrix(reports: Any, frameworks: tuple[str, ...]) -> list[dict]:
+    """Check complete framework x feature cell coverage, two scenarios each; external binding is per-cell."""
+    _require(type(reports) is list and len(reports) == len(frameworks) * len(FEATURES), "matrix inventory")
     cells: set[tuple[str, str]] = set()
     databases: set[str] = set()
     identity = None
@@ -205,7 +206,8 @@ def validate_matrix(reports: Any) -> list[dict]:
                      and scenario["scenario"] not in hashes, "matrix scenario identity")
             hashes[scenario["scenario"]] = scenario["databaseIdentitySha256"]
         validate_cell(report, expected_head=report["sourceRevision"], version=report["candidateVersion"],
-                      tfm=report["tfm"], feature=report["feature"], process_id=report["process"]["pid"], database_hashes=hashes)
+                      tfm=report["tfm"], feature=report["feature"], process_id=report["process"]["pid"], database_hashes=hashes,
+                      frameworks=frameworks)
         cell = (report["tfm"], report["feature"])
         _require(cell not in cells, "duplicate matrix cell")
         cells.add(cell)
@@ -215,6 +217,6 @@ def validate_matrix(reports: Any) -> list[dict]:
         for digest in hashes.values():
             _require(digest not in databases, "reused matrix database")
             databases.add(digest)
-    _require(cells == {(tfm, feature) for tfm in FRAMEWORKS for feature in FEATURES}
-             and len(databases) == 12, "matrix coverage")
+    _require(cells == {(tfm, feature) for tfm in frameworks for feature in FEATURES}
+             and len(databases) == 2 * len(cells), "matrix coverage")
     return reports

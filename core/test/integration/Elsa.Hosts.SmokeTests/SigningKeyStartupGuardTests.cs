@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Elsa.Identity.Options;
 using Elsa.ModularServer.Web;
 using Elsa.Secrets.Options;
 using Elsa.Server.Web;
@@ -50,16 +51,65 @@ public class SigningKeyStartupGuardTests
     [Fact]
     public void ModularServerStartsInProductionWhenIdentityFeaturesAreDisabled()
     {
-        // Disabling identity bypasses its signing-key check. The Secrets feature still needs its encryption key.
+        // Disabling identity bypasses its signing-key check. External authentication depends on Identity, so
+        // disabling Identity requires disabling those features as well; Secrets still needs its encryption key.
         AssertBootStartsAtStartup<ModularServerHost>(settings: new Dictionary<string, string>
         {
             [ModularFeatures + "Identity"] = "false",
             [ModularFeatures + "DefaultAuthentication"] = "false",
             [ModularFeatures + "SqliteIdentityPersistence"] = "false",
+            [ModularFeatures + "ExternalAuthentication"] = "false",
+            [ModularFeatures + "OpenIdConnectExternalAuthentication"] = "false",
+            [ModularFeatures + "ElsaSecretsExternalAuthentication"] = "false",
+            [ModularFeatures + "SqliteExternalAuthenticationPersistence"] = "false",
         }, configuration: new Dictionary<string, string?>
         {
             [ModularSecretsEncryptionKey] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
         });
+    }
+
+    [Fact]
+    public void ModularServerValidatesIdentityConfigurationWhenEnabledByDependency()
+    {
+        using var factory = new PlaceholderSigningKeyHostFixture<ModularServerHost>(
+            settings: new Dictionary<string, string>
+            {
+                [ModularFeatures + "Identity"] = "false",
+                [ModularFeatures + "DefaultAuthentication"] = "false",
+                [ModularFeatures + "SqliteIdentityPersistence"] = "false",
+                [ModularFeatures + "ExternalAuthentication"] = "false",
+                [ModularFeatures + "ElsaSecretsExternalAuthentication"] = "false",
+                [ModularFeatures + "SqliteExternalAuthenticationPersistence"] = "false",
+                [ModularFeatures + "OpenIdConnectExternalAuthentication"] = "true",
+            },
+            configuration: new Dictionary<string, string?>
+            {
+                [ModularSecretsEncryptionKey] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+            });
+
+        var exception = Assert.ThrowsAny<Exception>(() => factory.Services);
+        var validation = Assert.IsType<OptionsValidationException>(exception.GetBaseException());
+        Assert.Equal(typeof(IdentityTokenOptions), validation.OptionsType);
+    }
+
+    [Fact]
+    public void ModularServerValidatesIdentityConfigurationOnCustomShellEnablingExternalAuth()
+    {
+        using var factory = new PlaceholderSigningKeyHostFixture<ModularServerHost>(
+            settings: new Dictionary<string, string>
+            {
+                ["CShells:Shells:ExternalOnly:Configuration:WebRouting:Path"] = "externalonly",
+                ["CShells:Shells:ExternalOnly:Features:OpenIdConnectExternalAuthentication"] = "true",
+            },
+            configuration: new Dictionary<string, string?>
+            {
+                [ModularFeatures + "Identity:SigningKey"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
+                [ModularSecretsEncryptionKey] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+            });
+
+        var exception = Assert.ThrowsAny<Exception>(() => factory.Services);
+        var validation = Assert.IsType<OptionsValidationException>(exception.GetBaseException());
+        Assert.Equal(typeof(IdentityTokenOptions), validation.OptionsType);
     }
 
     [Fact]

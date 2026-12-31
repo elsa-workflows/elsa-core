@@ -1,11 +1,13 @@
 ﻿using Elsa.Expressions.Models;
 using Elsa.Extensions;
 using Elsa.Expressions.Liquid.Contracts;
+using Elsa.Expressions.Liquid.Interop;
 using Elsa.Expressions.Liquid.Notifications;
 using Elsa.Expressions.Liquid.Options;
 using Elsa.Mediator.Contracts;
 using Fluid;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace Elsa.Expressions.Liquid.Services;
@@ -72,7 +74,10 @@ public class LiquidTemplateManager : ILiquidTemplateManager
 
     private async Task<TemplateContext> CreateTemplateContextAsync(ExpressionExecutionContext expressionExecutionContext, CancellationToken cancellationToken)
     {
-        var context = new TemplateContext(expressionExecutionContext, new TemplateOptions());
+        var templateOptions = new TemplateOptions();
+        var mappers = expressionExecutionContext.ServiceProvider.GetServices<ILiquidValueMapper>().ToArray();
+        templateOptions.ValueConverters.Add(value => LiquidValueGuard.Convert(value, mappers, _options.AllowLiveHttpRequestAccess));
+        var context = new TemplateContext(expressionExecutionContext, templateOptions);
         await _notificationSender.SendAsync(new RenderingLiquidTemplate(context, expressionExecutionContext), cancellationToken);
         context.SetValue("ExpressionExecutionContext", expressionExecutionContext);
         return context;

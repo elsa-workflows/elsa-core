@@ -121,6 +121,21 @@ public class WorkflowInstanceRestoreTests : IAsyncLifetime
         Assert.Null((await _instances.FindAsync(new() { Id = "archived" }))!.Name);
     }
 
+    [Fact]
+    public async Task RestorePinsTheInstanceStateToTheImportingTenant()
+    {
+        // The archive metadata tenant is validated against the ambient tenant, but the state's embedded
+        // tenant is not: restoring must pin it to the importing tenant instead of trusting the archive.
+        using var upload = CreateUpload(Archive("archived", state => state.TenantId = "foreign-tenant"));
+        using var result = await _host.SendAsync(HttpMethod.Post, Route, Restore, content: upload);
+
+        Assert.True(result.IsSuccessStatusCode, await result.Content.ReadAsStringAsync());
+        var instance = await _instances.FindAsync(new() { Id = "archived" });
+        Assert.NotNull(instance);
+        Assert.NotEqual("foreign-tenant", instance!.TenantId);
+        Assert.NotEqual("foreign-tenant", instance.WorkflowState.TenantId);
+    }
+
     private static string Archive(string instanceId, Action<WorkflowState>? configure = null, string? tenantId = null, bool hasBookmark = false)
     {
         var state = new WorkflowState

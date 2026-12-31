@@ -63,7 +63,7 @@ public static class ActivityExecutionContextExtensions
         {
             // Store in TransientProperties so FlowChart is not persisted in WorkflowState
             var flowchart = (Activities.Flowchart)context.Activity;
-            var startActivity = flowchart.GetStartActivity(context.WorkflowExecutionContext.TriggerActivityId);
+            var startActivity = flowchart.GetStartActivity(context);
             return context.TransientProperties.GetOrAdd(GraphTransientProperty, () => new FlowGraph(flowchart.Connections, startActivity));
         }
 

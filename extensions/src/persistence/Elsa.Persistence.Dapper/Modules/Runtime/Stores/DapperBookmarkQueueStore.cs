@@ -77,8 +77,19 @@ internal class DapperBookmarkQueueStore(Store<BookmarkQueueItemRecord> store, IP
     /// <inheritdoc />
     public async Task<long> DeleteAsync(BookmarkQueueFilter filter, CancellationToken cancellationToken = default)
     {
-        return await store.DeleteAsync(q => ApplyFilter(q, filter), cancellationToken);
+        // Each ID becomes a bound parameter and SQL Server rejects commands with more than 2,098
+        // of them, so delete very large instance sets in tenant-scoped batches.
+        var workflowInstanceIds = filter.WorkflowInstanceIds;
+        if (workflowInstanceIds is not { Count: > MaxIdsPerDelete })
+            return await store.DeleteAsync(q => ApplyFilter(q, filter), cancellationToken);
+
+        long deleted = 0;
+        foreach (var batch in workflowInstanceIds.Chunk(MaxIdsPerDelete))
+            deleted += await store.DeleteAsync(q => ApplyFilter(q, filter, batch), cancellationToken);
+        return deleted;
     }
+
+    private const int MaxIdsPerDelete = 1000;
 
     private static OrderField[] GetOrderFields<TOrderBy>(BookmarkQueueItemOrder<TOrderBy> order)
     {
@@ -88,12 +99,13 @@ internal class DapperBookmarkQueueStore(Store<BookmarkQueueItemRecord> store, IP
             : [primary, new(nameof(BookmarkQueueItemRecord.Id), OrderDirection.Ascending)];
     }
 
-    private void ApplyFilter(ParameterizedQuery query, BookmarkQueueFilter filter)
+    private static void ApplyFilter(ParameterizedQuery query, BookmarkQueueFilter filter, IEnumerable<string>? workflowInstanceIds = null)
     {
         query
             .Is(nameof(BookmarkQueueItemRecord.Id), filter.Id)
             .In(nameof(BookmarkQueueItemRecord.Id), filter.Ids)
             .Is(nameof(BookmarkQueueItemRecord.WorkflowInstanceId), filter.WorkflowInstanceId)
+            .In(nameof(BookmarkQueueItemRecord.WorkflowInstanceId), workflowInstanceIds ?? filter.WorkflowInstanceIds)
             .Is(nameof(BookmarkQueueItemRecord.BookmarkId), filter.BookmarkId)
             .Is(nameof(BookmarkQueueItemRecord.StimulusHash), filter.BookmarkHash)
             .Is(nameof(BookmarkQueueItemRecord.ActivityInstanceId), filter.ActivityInstanceId)

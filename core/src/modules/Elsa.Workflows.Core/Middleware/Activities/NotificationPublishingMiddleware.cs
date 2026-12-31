@@ -12,7 +12,6 @@ namespace Elsa.Workflows.Middleware.Activities;
 /// <item><see cref="ActivityExecuting"/> when an activity starts executing</item>
 /// <item><see cref="ActivityExecuted"/> when an activity has executed</item>
 /// <item><see cref="ActivityFaulted"/> when an activity throws or is marked faulted via <c>Fault()</c></item>
-/// <item><see cref="Notifications.ActivityCompleted"/> when an activity transitions from Running to Completed status</item>
 /// </list>
 /// </summary>
 public class NotificationPublishingMiddleware : IActivityExecutionMiddleware
@@ -42,9 +41,6 @@ public class NotificationPublishingMiddleware : IActivityExecutionMiddleware
     /// <inheritdoc />
     public async ValueTask InvokeAsync(ActivityExecutionContext context)
     {
-        // Store the status before execution
-        var statusBeforeExecution = context.Status;
-        
         // Send notification that activity is executing
         await _notificationSender.SendAsync(new ActivityExecuting(context));
 
@@ -67,10 +63,6 @@ public class NotificationPublishingMiddleware : IActivityExecutionMiddleware
         // raises the same dedicated notification as the throw path.
         if (context.Status == ActivityStatus.Faulted && context.Exception is { } fault)
             await TrySendAsync(context, new ActivityFaulted(context, fault));
-
-        // Send notification that activity has completed if status transitioned from Running to Completed
-        if (statusBeforeExecution == ActivityStatus.Running && context.Status == ActivityStatus.Completed)
-            await _notificationSender.SendAsync(new Notifications.ActivityCompleted(context));
     }
 
     /// <summary>

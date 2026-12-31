@@ -260,6 +260,8 @@ public sealed class AdmissionExecutionService
             // registry/materialization/restore chain; arbitrary custom objects are unsupported.
             AdmissionValueFingerprint.Compute(input ?? new Dictionary<string, object>());
             context = await WorkflowExecutionContext.CreateAsync(_services, graph, state, input: input, cancellationToken: cancellationToken);
+            // Admission hosts are single-tenant: ValidateScope ties the subscription to the ambient tenant.
+            context.TenantId = _tenant.TenantId;
             if (bookmark == null)
             {
                 ValidateInitialState(state, record, configuration);

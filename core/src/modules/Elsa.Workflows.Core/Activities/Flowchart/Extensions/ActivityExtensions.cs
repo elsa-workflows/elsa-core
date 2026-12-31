@@ -45,11 +45,16 @@ public static class ActivityExtensions
             var joinActivityExecutionContext = await context.WorkflowExecutionContext.CreateActivityExecutionContextAsync(activity);
             var joinMode = await joinActivityExecutionContext.EvaluateInputPropertyAsync<FlowJoin, FlowJoinMode>(x => x.Mode);
 
-            return joinMode switch
-            {
-                FlowJoinMode.WaitAny => MergeMode.Race,
-                _ => MergeMode.Merge // WaitAll maps to Merge (wait for all activated branches)
-            };
+            return joinMode.ToMergeMode();
         }
+    }
+
+    internal static MergeMode ToMergeMode(this FlowJoinMode joinMode)
+    {
+        return joinMode switch
+        {
+            FlowJoinMode.WaitAny => MergeMode.Race,
+            _ => MergeMode.Merge // WaitAll maps to Merge (wait for all activated branches)
+        };
     }
 }

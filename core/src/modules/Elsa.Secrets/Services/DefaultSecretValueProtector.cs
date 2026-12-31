@@ -106,10 +106,10 @@ public class DefaultSecretValueProtector(IOptions<SecretsOptions> options) : ISe
     {
         var key = options.Value.EncryptionKey;
         if (key == null || key.Length == 0)
-            throw new InvalidOperationException("Elsa Secrets encryption key is not configured. Configure SecretsOptions.EncryptionKey before using the encrypted secrets store.");
+            throw new InvalidOperationException($"Elsa Secrets encryption key is not configured. {SecretsOptions.EncryptionKeyGuidance}");
 
         if (key.Length is not (16 or 24 or 32))
-            throw new InvalidOperationException("Elsa Secrets encryption key must be exactly 16, 24, or 32 bytes.");
+            throw new InvalidOperationException($"Elsa Secrets encryption key must be exactly 16, 24, or 32 bytes, but the configured key has {key.Length}. {SecretsOptions.EncryptionKeyGuidance}");
 
         return key;
     }

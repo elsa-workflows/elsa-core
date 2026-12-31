@@ -167,6 +167,6 @@ public class MigrationGuideTests
                 return candidate;
         }
 
-        throw new FileNotFoundException("Could not locate doc/migrations/authorization-model.md from the test output directory.");
+        throw new FileNotFoundException("Could not locate core/docs/migrations/authorization-model.md from the test output directory.");
     }
 }

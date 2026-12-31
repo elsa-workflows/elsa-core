@@ -160,7 +160,13 @@ export function indexDataFlow(
     byActivity.set(use.activityId, summary);
   };
 
-  const visit = (parent: Activity) => {
+  // Names resolve like the runtime does: the nearest container that declares the name wins, and siblings never see each other.
+  type Scope = Map<string, { id: string; name: string }>;
+  const enterScope = (scope: Scope, declared: { id: string; name: string }[]): Scope =>
+    declared.length ? new Map([...scope, ...declared.map((v) => [v.name, v] as const)]) : scope;
+
+  const visit = (parent: Activity, outerScope: Scope) => {
+    const scope = enterScope(outerScope, isFlowchart(parent) || isSequence(parent) ? (parent.variables ?? []) : []);
     for (const a of childActivities(parent)) {
       const descriptor = registry.get(a.type, a.version);
       const activityName = a.name ?? descriptor?.displayName ?? a.type;
@@ -189,7 +195,7 @@ export function indexDataFlow(
       // Expressions anywhere in the activity.
       const texts = expressionTexts(a);
       for (const { property, text } of texts) {
-        for (const v of allVariables) {
+        for (const v of scope.values()) {
           const p = variablePatterns(v.name);
           const usage = byKey.get(refKey("variable", v.id))!;
           if (p.write.test(text)) note(usage, "writers", { ...base, property, via: "expression" });
@@ -207,7 +213,7 @@ export function indexDataFlow(
         if (expr.type === "Variable") {
           const reference = bindingReference(expr.value);
           const id = typeof reference === "string" ? reference : reference?.id;
-          const usage = allVariables.find((v) => v.id === id) ?? (typeof reference === "string" ? allVariables.find((v) => v.name === reference) : undefined);
+          const usage = allVariables.find((v) => v.id === id) ?? (typeof reference === "string" ? scope.get(reference) : undefined);
           if (usage) note(byKey.get(refKey("variable", usage.id))!, "readers", { ...base, property: prop, via: "expression" });
         }
         if (expr.type === "Input") {
@@ -218,10 +224,10 @@ export function indexDataFlow(
         }
       }
 
-      visit(a);
+      visit(a, scope);
     }
   };
-  visit(root);
+  visit(root, enterScope(new Map(), variables));
 
   return { byKey, byActivity, list: [...byKey.values()] };
 }

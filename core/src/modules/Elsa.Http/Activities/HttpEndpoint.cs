@@ -25,11 +25,6 @@ public class HttpEndpoint : Trigger<HttpRequest>
     internal const string HttpContextInputKey = "HttpContext";
     internal const string PathInputKey = "Path";
 
-    private static readonly HashSet<string> CredentialHeaders = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Authorization", "Proxy-Authorization", "Cookie", "Cookie2", "Set-Cookie", "Set-Cookie2",
-        "X-Forwarded-Client-Cert", "X-ARR-ClientCert", "X-Goog-IAP-JWT-Assertion", "X-MS-CLIENT-PRINCIPAL"
-    };
 
     /// <inheritdoc />
     public HttpEndpoint([CallerFilePath] string? source = null, [CallerLineNumber] int? line = null) : base(source, line)
@@ -171,7 +166,9 @@ public class HttpEndpoint : Trigger<HttpRequest>
     public Output<IDictionary<string, object>> QueryStringData { get; set; } = null!;
 
     /// <summary>
-    /// The request headers suitable for workflow state and history. Use the live request to access credentials.
+    /// Request headers with credential headers omitted. JavaScript and Liquid expressions read a read-only
+    /// request view by default. Use <see cref="ParsedContent"/> and <see cref="Files"/> for body and uploads,
+    /// and <see cref="WriteHttpResponse"/> to write a response.
     /// </summary>
     [Output(Description = "Request headers with credential headers omitted.")]
     public Output<IDictionary<string, object>> Headers { get; set; } = null!;
@@ -296,9 +293,9 @@ public class HttpEndpoint : Trigger<HttpRequest>
                     var content = await ParseContentAsync(context, request);
                     ParsedContent.Set(context, content);
                 }
-                catch (JsonException e)
+                catch (JsonException)
                 {
-                    await HandleInvalidJsonPayloadAsync(context, httpContext, e);
+                    await HandleInvalidJsonPayloadAsync(context, httpContext);
                     return;
                 }
             }
@@ -313,13 +310,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
         await context.CompleteActivityAsync();
     }
 
-    private static bool IsCredentialHeader(string name) =>
-        CredentialHeaders.Contains(name) ||
-        name.Contains("api-key", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("apikey", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("token", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("signature", StringComparison.OrdinalIgnoreCase);
+    private static bool IsCredentialHeader(string name) => HttpCredentialHeaders.IsCredentialHeader(name);
 
     private bool ValidateDeclaredRequestSize(ActivityExecutionContext context, HttpContext httpContext)
     {
@@ -359,6 +350,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
                 Message = $"The maximum request size allowed is {RequestSizeLimit.Get(context)} bytes."
             });
             await response.Body.FlushAsync();
+            FinishRejectedRequest(context);
         }
     }
 
@@ -392,6 +384,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
                 Message = $"The maximum file size allowed is {FileSizeLimit.Get(context)} bytes."
             });
             await response.Body.FlushAsync();
+            FinishRejectedRequest(context);
         }
     }
 
@@ -424,6 +417,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
             Message = $"Only the following file extensions are allowed: {string.Join(", ", allowedFileExtensions)}"
         });
         await response.Body.FlushAsync();
+        FinishRejectedRequest(context);
     }
 
     private bool ValidateFileExtensionBlacklist(ActivityExecutionContext context, HttpContext httpContext, IFormFileCollection files)
@@ -455,6 +449,7 @@ public class HttpEndpoint : Trigger<HttpRequest>
             Message = $"The following file extensions are not allowed: {string.Join(", ", blockedFileExtensions)}"
         });
         await response.Body.FlushAsync();
+        FinishRejectedRequest(context);
     }
 
     private bool ValidateFileMimeTypes(ActivityExecutionContext context, HttpContext httpContext, IFormFileCollection files)
@@ -486,19 +481,40 @@ public class HttpEndpoint : Trigger<HttpRequest>
             Message = $"Only the following MIME types are allowed: {string.Join(", ", allowedMimeTypes)}"
         });
         await response.Body.FlushAsync();
+        FinishRejectedRequest(context);
     }
 
-    private async Task HandleInvalidJsonPayloadAsync(ActivityExecutionContext context, HttpContext httpContext, JsonException exception)
+    private async Task HandleInvalidJsonPayloadAsync(ActivityExecutionContext context, HttpContext httpContext)
     {
         var response = httpContext.Response;
         response.StatusCode = StatusCodes.Status400BadRequest;
         await response.WriteAsJsonAsync(new
         {
-            exception.Message,
-            exception.Path,
-            exception.LineNumber,
+            Message = "The request body is not valid JSON."
         });
         await response.Body.FlushAsync();
+        FinishRejectedRequest(context);
+    }
+
+    /// <summary>
+    /// The error response is already written.
+    /// A trigger that started the workflow finishes the run, using the same sequence as <see cref="Elsa.Workflows.Activities.Finish"/>.
+    /// A resumed endpoint keeps its bookmark, as an unauthorized resume does, so the instance stays suspended.
+    /// </summary>
+    private static void FinishRejectedRequest(ActivityExecutionContext context)
+    {
+        var workflowContext = context.WorkflowExecutionContext;
+
+        if (!context.IsTriggerOfWorkflow())
+        {
+            workflowContext.ResumedBookmarkContext = null;
+            return;
+        }
+
+        workflowContext.ClearCompletionCallbacks();
+        workflowContext.Scheduler.Clear();
+        workflowContext.Bookmarks.Clear();
+        workflowContext.TransitionTo(WorkflowSubStatus.Finished);
     }
 
     private async Task<object?> ParseContentAsync(ActivityExecutionContext context, HttpRequest httpRequest)

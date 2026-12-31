@@ -48,6 +48,13 @@ Defaults:
 
 EF Core persistence replaces these stores through [Elsa.Persistence.EFCore/Modules/Management](../../src/modules/Elsa.Persistence.EFCore/Modules/Management).
 
+The registry generation table follows the host's EF Core naming convention.
+The default table name is `WorkflowDefinitionRegistryGenerations`. With a
+snake-case convention it is `workflow_definition_registry_generations`. If
+your database already has the PascalCase table and your host uses a custom
+naming convention, add a table rename to your host's Management migrations
+before running with the new mapping.
+
 ## Definition Lifecycle
 
 ```mermaid

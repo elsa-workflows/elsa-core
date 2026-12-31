@@ -19,6 +19,7 @@ public class DefaultTenantService(
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private volatile ConcurrentDictionary<string, Tenant>? _tenantsDictionary;
     private volatile ConcurrentDictionary<Tenant, TenantScope>? _tenantScopesDictionary;
+    private volatile IReadOnlyDictionary<string, Tenant>? _initializingTenants;
     private volatile bool _initialized;
 
     [Obsolete("Use the constructor that accepts TenantActivationOptions instead. Removed in the next major version.")]
@@ -39,7 +40,15 @@ public class DefaultTenantService(
     public async Task<Tenant?> FindAsync(string id, CancellationToken cancellationToken = default)
     {
         var dictionary = await GetTenantsDictionaryAsync(cancellationToken);
-        return dictionary.TryGetValue(id.EmptyIfNull(), out var tenant) ? tenant : null;
+        var key = id.EmptyIfNull();
+
+        // Read before the dictionary is searched: it is cleared only once every tenant is in the dictionary, so a tenant is never missed in between.
+        var initializingTenants = _initializingTenants;
+
+        if (dictionary.TryGetValue(key, out var tenant))
+            return tenant;
+
+        return initializingTenants?.GetValueOrDefault(key);
     }
 
     public async Task<Tenant?> FindAsync(TenantFilter filter, CancellationToken cancellationToken = default)
@@ -50,8 +59,7 @@ public class DefaultTenantService(
 
     public async Task<Tenant> GetAsync(string id, CancellationToken cancellationToken = default)
     {
-        var dictionary = await GetTenantsDictionaryAsync(cancellationToken);
-        return dictionary[id.EmptyIfNull()];
+        return await FindAsync(id, cancellationToken) ?? throw new KeyNotFoundException($"The tenant '{id}' was not found.");
     }
 
     public async Task<Tenant> GetAsync(TenantFilter filter, CancellationToken cancellationToken = default)
@@ -175,9 +183,15 @@ public class DefaultTenantService(
                 tenants = [Tenant.Default];
 
             var tenantsDictionary = new ConcurrentDictionary<string, Tenant>();
+            var initializingTenants = new Dictionary<string, Tenant>();
+
+            foreach (var tenant in tenants)
+                initializingTenants[tenant.Id.EmptyIfNull()] = tenant;
 
             // Published before activation so a startup task that looks up a tenant from inside activation does not wait
-            // for the lock its own activation holds. A tenant becomes visible once its own activation starts.
+            // for the lock its own activation holds. Lookups by ID resolve every tenant from here on; enumeration and filter
+            // lookups see a tenant once its own activation starts.
+            _initializingTenants = initializingTenants;
             _tenantScopesDictionary = new ConcurrentDictionary<Tenant, TenantScope>();
             _tenantsDictionary = tenantsDictionary;
 
@@ -187,6 +201,8 @@ public class DefaultTenantService(
             }
             catch
             {
+                _initializingTenants = null;
+
                 // Don't stay half-started: deactivate the tenants that did activate and let the next call retry from scratch.
                 foreach (var tenant in tenantsDictionary.Values.ToArray())
                     await UnregisterTenantAsync(tenant, false, CancellationToken.None);
@@ -197,6 +213,7 @@ public class DefaultTenantService(
             }
 
             _initialized = true;
+            _initializingTenants = null;
             return tenantsDictionary;
         }
         finally
@@ -284,6 +301,9 @@ public class DefaultTenantService(
         {
             // A failure does not cancel in-flight activations, and Parallel.ForEachAsync waits for them, so nothing is still running here.
             // Keep the tenants that failed or never started unregistered, so the next refresh retries them.
+            // Lookups by ID must stop resolving them before their scopes are disposed.
+            _initializingTenants = null;
+
             foreach (var pendingTenant in pendingTenants.Where(x => !activatedTenants.Contains(x.Tenant)))
             {
                 var tenantId = pendingTenant.Tenant.Id.EmptyIfNull();

@@ -76,7 +76,7 @@ python3 .agents/skills/elsa-release/scripts/release_notes.py \
   --from-ref 3.6.2 \
   --to-ref 3.7.0 \
   --version 3.7.0 \
-  --output doc/changelogs/3.7.0.md
+  --output core/docs/changelogs/3.7.0.md
 ```
 
 Then edit the scaffold into polished notes and release with:
@@ -87,7 +87,7 @@ python3 .agents/skills/elsa-release/scripts/release.py \
   --source-ref origin/release/3.7.0 \
   --tag 3.7.0 \
   --release-kind stable \
-  --notes-file doc/changelogs/3.7.0.md
+  --notes-file core/docs/changelogs/3.7.0.md
 ```
 
 If the GitHub release already exists and only the notes need improvement, update it with:
@@ -95,5 +95,5 @@ If the GitHub release already exists and only the notes need improvement, update
 ```bash
 gh release edit 3.7.0 \
   --repo elsa-workflows/elsa-core \
-  --notes-file doc/changelogs/3.7.0.md
+  --notes-file core/docs/changelogs/3.7.0.md
 ```

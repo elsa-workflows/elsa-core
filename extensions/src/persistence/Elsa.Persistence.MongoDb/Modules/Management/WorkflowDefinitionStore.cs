@@ -263,7 +263,10 @@ public class MongoWorkflowDefinitionStore(MongoDbStore<WorkflowDefinition> mongo
         }
 
         var targets = new WorkflowDefinitionFilter { DefinitionId = definition.DefinitionId };
-        var observed = (await mongoDbStore.FindManyAsync(SelectTargets, cancellationToken)).ToList();
+        // Compare and retire only the versions of the tenant that owns the proposed version. The tenant view also
+        // shows the "*" versions that share the definition ID; a tenant override must leave them published.
+        var ownerTenantId = definition.TenantId.NormalizeTenantId();
+        var observed = OwnedVersions(await mongoDbStore.FindManyAsync(SelectTargets, cancellationToken));
         if (observed.Count == 0)
             return false;
 
@@ -293,7 +296,7 @@ public class MongoWorkflowDefinitionStore(MongoDbStore<WorkflowDefinition> mongo
         var readyToCommit = false;
         try
         {
-            var current = await mongoDbStore.FindManyAsync(session, SelectTargets, cancellationToken);
+            var current = OwnedVersions(await mongoDbStore.FindManyAsync(session, SelectTargets, cancellationToken));
             if (current.Count == 0 || !matchesExpected(current))
                 return false;
 
@@ -351,6 +354,9 @@ public class MongoWorkflowDefinitionStore(MongoDbStore<WorkflowDefinition> mongo
         IQueryable<WorkflowDefinition> SelectTargets(IQueryable<WorkflowDefinition> query) =>
             Filter(query, targets).Where(version =>
                 version.IsLatest || (promoteDraft ? version.Id == definition.Id : version.IsPublished));
+
+        List<WorkflowDefinition> OwnedVersions(IEnumerable<WorkflowDefinition> versions) =>
+            versions.Where(version => TenantVisibility.CanReplace(version.TenantId, ownerTenantId)).ToList();
 
         FilterDefinition<WorkflowDefinition> ForWrite(string id) =>
             mongoDbStore.ApplyTenantScope(Builders<WorkflowDefinition>.Filter.Eq(version => version.Id, id));

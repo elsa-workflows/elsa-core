@@ -3,6 +3,7 @@ namespace Elsa.Dsl.ElsaScript.Ast;
 /// <summary>
 /// Represents a switch case.
 /// </summary>
+[Obsolete("Not used by Elsa. Removed in the next major version.")]
 public class SwitchCaseNode : AstNode
 {
     /// <summary>

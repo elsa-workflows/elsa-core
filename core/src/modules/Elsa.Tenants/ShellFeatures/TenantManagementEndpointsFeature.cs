@@ -1,5 +1,7 @@
+using CShells.FastEndpoints.Features;
 using CShells.Features;
 using Elsa.Platform.PackageManifest.Generator.Hints;
+using Elsa.ShellFeatures;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -13,12 +15,12 @@ namespace Elsa.Tenants.ShellFeatures;
 [ShellFeature(
     DisplayName = "Tenant Management Endpoints",
     Description = "Provides REST API endpoints for tenant management",
-    DependsOn = [typeof(TenantManagementFeature)])]
+    DependsOn = [typeof(ElsaFastEndpointsFeature), typeof(TenantManagementFeature)])]
 [UsedImplicitly]
-public class TenantManagementEndpointsFeature : IShellFeature
+public class TenantManagementEndpointsFeature : IFastEndpointsShellFeature
 {
     public void ConfigureServices(IServiceCollection services)
     {
-        // FastEndpoints are registered via assembly scanning
+        // Implementing IFastEndpointsShellFeature is what maps this assembly's endpoints.
     }
 }

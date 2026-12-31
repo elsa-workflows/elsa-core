@@ -48,6 +48,8 @@ Important files:
 
 Hosts enable middleware with [UseWorkflows](../../src/modules/Elsa.Http/Extensions/ApplicationBuilderExtensions.cs).
 
+JavaScript and Liquid expressions read a read-only view of the inbound request by default. See [Expressions And Scripting](expressions-and-scripting.md#http-request-view) and the [HTTP request view](../migrations/http-request-script-view.md) note.
+
 ## Outbound HTTP
 
 Outbound HTTP activities:
