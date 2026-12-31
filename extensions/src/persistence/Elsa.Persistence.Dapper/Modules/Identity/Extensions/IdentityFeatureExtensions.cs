@@ -10,7 +10,7 @@ namespace Elsa.Extensions;
 public static class IdentityFeatureExtensions
 {
     /// <summary>
-    /// Sets up the EF Core persistence provider for the User, Application and Role stores. 
+    /// Sets up the Dapper persistence provider for the User, Application, Role and revoked-session stores. 
     /// </summary>
     public static IdentityFeature UseDapper(this IdentityFeature feature, Action<DapperIdentityPersistenceFeature>? configure = null)
     {
