@@ -56,34 +56,6 @@ public class BookmarkQueueDeadLetterTests
     }
 
     [Fact]
-    public async Task PurgeAsync_TenantLimitDeferredItem_SurvivesPastTtl()
-    {
-        // Accepted work held back by the tenant concurrency limit: older than the 10-minute TTL,
-        // but it must not be dead-lettered while the tenant stays at its limit.
-        var deferred = NewQueueItem("deferred", _now.AddMinutes(-11));
-        deferred.Options = new ResumeBookmarkOptions
-        {
-            Properties = new Dictionary<string, object>
-            {
-                [WorkflowResumer.TenantLimitDeferredBookmarkProperty] = "bookmark"
-            }
-        };
-        var expired = NewQueueItem("expired", _now.AddMinutes(-11));
-        await _queueStore.AddAsync(deferred);
-        await _queueStore.AddAsync(expired);
-        var purger = CreatePurger(new BookmarkQueuePurgeOptions { Ttl = TimeSpan.FromMinutes(10), DeadLetterTtl = TimeSpan.FromDays(7) });
-
-        await purger.PurgeAsync();
-
-        var remaining = (await _queueStore.FindManyAsync(new BookmarkQueueFilter())).ToList();
-        Assert.Single(remaining);
-        Assert.Equal("deferred", remaining[0].Id);
-        var deadLetters = (await _deadLetterStore.FindManyAsync(new BookmarkQueueDeadLetterFilter())).ToList();
-        Assert.Single(deadLetters);
-        Assert.Equal("expired", deadLetters[0].OriginalQueueItemId);
-    }
-
-    [Fact]
     public async Task PurgeAsync_DeletesExpiredQueueItemsInBatch()
     {
         var expired1 = NewQueueItem("expired-1", _now.AddMinutes(-3));

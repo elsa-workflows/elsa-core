@@ -176,8 +176,8 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     public Action<WorkflowDispatcherOptions> WorkflowDispatcherOptions { get; set; } = _ => { };
 
     /// <summary>
-    /// A delegate to configure the <see cref="TenantExecutionLimitOptions"/>: opt-in per-tenant limits on concurrent
-    /// instances, queued dispatches and execution time. Unset limits are unlimited.
+    /// A delegate to configure the <see cref="TenantExecutionLimitOptions"/>: opt-in per-tenant limit on execution
+    /// time. Unset means unlimited.
     /// </summary>
     public Action<TenantExecutionLimitOptions> TenantExecutionLimitOptions { get; set; } = _ => { };
 
@@ -381,16 +381,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IWorkflowHostFactory, WorkflowHostFactory>()
             .AddScoped<IBackgroundActivityInvoker, BackgroundActivityInvoker>()
             .AddScoped(WorkflowRuntime)
-            // Queue-depth limiting only wraps the in-process background dispatcher, whose pickup releases the
-            // slot. A transport inner dispatcher (e.g. MassTransit) consumes elsewhere and never releases, so
-            // wrapping it would retain slots forever; those transports stay outside queue-depth enforcement.
-            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) =>
-            {
-                var inner = InnerWorkflowDispatcher(sp);
-                return inner is BackgroundWorkflowDispatcher
-                    ? ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, inner)
-                    : inner;
-            })
+            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) => InnerWorkflowDispatcher(sp))
             .AddScoped(WorkflowDispatcher)
             .AddScoped(StimulusDispatcher)
             .AddScoped(WorkflowCancellationDispatcher)
@@ -417,9 +408,6 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IStimulusSender, StimulusSender>()
             .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
             .AddSingleton<IValidateOptions<TenantExecutionLimitOptions>, Elsa.Extensions.ValidateTenantExecutionLimitOptions>()
-            .AddSingleton<ITenantExecutionTracker, InMemoryTenantExecutionTracker>()
-            .AddSingleton<TenantExecutionAdmission>()
-            .AddSingleton<IWorkflowExecutionAdmission>(sp => sp.GetRequiredService<TenantExecutionAdmission>())
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()
             .AddScoped<IBookmarkBoundWorkflowService, BookmarkBoundWorkflowService>()
             .AddScoped<ITaskReporter, TaskReporter>()

@@ -1,10 +1,6 @@
-using Elsa.Common.Multitenancy;
-using Elsa.Workflows.Exceptions;
-using Elsa.Workflows.Runtime.Commands;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.Runtime.Results;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Open.Linq.AsyncExtensions;
 
@@ -17,24 +13,8 @@ public class StimulusSender(
     IWorkflowResumer workflowResumer,
     IBookmarkQueue bookmarkQueue,
     ITriggerInvoker triggerInvoker,
-    ILogger<StimulusSender> logger,
-    ITenantAccessor? tenantAccessor = null,
-    ITenantExecutionTracker? tenantExecutionTracker = null,
-    IServiceScopeFactory? serviceScopeFactory = null,
-    TimeProvider? timeProvider = null) : IStimulusSender
+    ILogger<StimulusSender> logger) : IStimulusSender
 {
-    /// <summary>Preserves the original public constructor for compiled consumers.</summary>
-    public StimulusSender(
-        IStimulusHasher stimulusHasher,
-        ITriggerBoundWorkflowService triggerBoundWorkflowService,
-        IWorkflowResumer workflowResumer,
-        IBookmarkQueue bookmarkQueue,
-        ITriggerInvoker triggerInvoker,
-        ILogger<StimulusSender> logger)
-        : this(stimulusHasher, triggerBoundWorkflowService, workflowResumer, bookmarkQueue, triggerInvoker, logger, null, null, null, null)
-    {
-    }
-
     /// <inheritdoc />
     public Task<SendStimulusResult> SendAsync(string activityTypeName, object stimulus, StimulusMetadata? metadata = null, CancellationToken cancellationToken = default)
     {
@@ -91,41 +71,7 @@ public class StimulusSender(
                     ParentWorkflowInstanceId = parentId
                 };
 
-                StartWorkflowResponse response;
-                try
-                {
-                    response = await triggerInvoker.InvokeAsync(triggerRequest, cancellationToken);
-                }
-                catch (FaultException e) when (e.Code == RuntimeFaultCodes.TenantExecutionLimitExceeded && tenantAccessor != null && tenantExecutionTracker != null && serviceScopeFactory != null)
-                {
-                    // Defer only this trigger's start and keep going with the rest of the fan-out:
-                    // replaying the whole stimulus would start the earlier matches a second time, and
-                    // dropping this one would silently lose an accepted event. Admission rejected the
-                    // start before anything was persisted, so the deferred command creates it later
-                    // under a stable instance ID.
-                    var tenantId = tenantAccessor.TenantId.NormalizeTenantId();
-                    var instanceId = Guid.NewGuid().ToString("N");
-                    logger.LogDebug(e, "Tenant {TenantId} is at its concurrency limit; deferring start of workflow definition {WorkflowDefinitionId} as instance {WorkflowInstanceId}", tenantId, workflow.Identity.DefinitionId, instanceId);
-                    TenantLimitDeferredDispatch.Defer(
-                        new DispatchWorkflowDefinitionCommand(workflow.Identity.Id)
-                        {
-                            InstanceId = instanceId,
-                            SkipIfInstanceExists = true,
-                            CorrelationId = correlationId,
-                            Input = input,
-                            Properties = triggerRequest.Properties,
-                            ParentWorkflowInstanceId = parentId,
-                            TriggerActivityId = trigger.ActivityId
-                        },
-                        tenantId, serviceScopeFactory, tenantExecutionTracker, logger, timeProvider ?? TimeProvider.System);
-                    responses.Add(new RunWorkflowInstanceResponse
-                    {
-                        WorkflowInstanceId = instanceId,
-                        Status = WorkflowStatus.Running,
-                        SubStatus = WorkflowSubStatus.Pending
-                    });
-                    continue;
-                }
+                var response = await triggerInvoker.InvokeAsync(triggerRequest, cancellationToken);
 
                 if (response.CannotStart)
                 {
@@ -144,7 +90,7 @@ public class StimulusSender(
     {
         var input = metadata?.Input;
         var properties = metadata?.Properties;
-
+        
         var bookmarkFilter = new BookmarkFilter
         {
             Hash = stimulusHash,
@@ -182,9 +128,9 @@ public class StimulusSender(
                 Properties = properties
             }
         };
-
+            
         logger.LogDebug("Bookmark queue item enqueued with stimulus: {StimulusHash}", bookmarkQueueItem.StimulusHash);
-
+            
         await bookmarkQueue.EnqueueAsync(bookmarkQueueItem, cancellationToken);
 
         return responses;

@@ -6,19 +6,17 @@ namespace Elsa.Workflows.Runtime.Middleware.Workflows;
 
 /// <summary>
 /// Enforces the per-tenant max execution time limit from <see cref="Options.TenantExecutionLimitOptions"/>
-/// at the workflow execution boundary, and acquires concurrency admission for executions that reach the
-/// pipeline without going through the runner (which normally acquires it before persisting a new instance;
-/// see <see cref="TenantExecutionAdmission"/>).
+/// at the workflow execution boundary.
 /// </summary>
 /// <remarks>
-/// An inline child of an admitted instance shares the outer execution-time budget instead of acquiring a
-/// second slot. When the max execution time is exceeded during execution the workflow is cancelled via
-/// <see cref="WorkflowExecutionContext.Cancel"/>, ending the instance as cancelled.
+/// An inline child of an executing instance shares the outer execution-time budget instead of starting a
+/// second one. When the max execution time is exceeded during execution the workflow is cancelled via
+/// <see cref="WorkflowExecutionContext.Cancel"/>, ending the instance as cancelled. Tenants without a
+/// configured limit run exactly as before: no timer is started and nothing is cancelled.
 /// </remarks>
 public class TenantExecutionLimitMiddleware(
     WorkflowMiddlewareDelegate next,
-    ITenantExecutionLimitResolver limitResolver,
-    TenantExecutionAdmission admission) : WorkflowExecutionMiddleware(next)
+    ITenantExecutionLimitResolver limitResolver) : WorkflowExecutionMiddleware(next)
 {
     private static readonly AsyncLocal<TimeoutScope?> CurrentTimeoutScope = new();
     private static readonly AsyncLocal<HashSet<string>?> PipelineInstanceIds = new();
@@ -29,16 +27,11 @@ public class TenantExecutionLimitMiddleware(
         var tenantId = context.TenantId.NormalizeTenantId();
         var limits = limitResolver.Resolve(tenantId);
 
-        // The runner normally holds admission already; acquiring again here is a nested lease that holds
-        // no second slot. Direct pipeline executions acquire their slot here instead.
-        using var lease = (TenantExecutionAdmission.AdmissionLease)admission.Acquire(context);
-
-        // The runner acquiring admission for this same instance also looks nested. Only re-entering an
-        // entered pipeline, or an inline child of an entered instance, shares the outer time budget.
-        // An unrelated runner invocation from inside another pipeline has its own admission and must
-        // keep its own execution-time budget even though an enclosing pipeline exists.
+        // Only re-entering an entered pipeline, or an inline child of an entered instance, shares the outer
+        // time budget. An unrelated runner invocation from inside another pipeline must keep its own
+        // execution-time budget even though an enclosing pipeline exists.
         var entered = PipelineInstanceIds.Value;
-        var isNested = lease.IsNested && entered != null &&
+        var isNested = entered != null &&
                        (entered.Contains(context.Id) ||
                         (context.ParentWorkflowInstanceId != null && entered.Contains(context.ParentWorkflowInstanceId)));
         var previousEntered = entered;
@@ -57,7 +50,7 @@ public class TenantExecutionLimitMiddleware(
     {
         if (isNested)
         {
-            // Inline child of an execution already holding a slot. It shares the outer execution-time budget:
+            // Inline child of an execution already in the pipeline. It shares the outer execution-time budget:
             // when that budget expires, the outer Cancel() also cancels this child, and the resulting
             // OperationCanceledException must end here so the child runner can commit its cancelled state
             // instead of stranding the child in its start snapshot. Genuine caller cancellation propagates.
@@ -78,7 +71,7 @@ public class TenantExecutionLimitMiddleware(
                 // swallow it, so this cannot rely on an OperationCanceledException reaching here.
                 // Mark the context so the runner commits the cancelled child state instead of treating
                 // this as genuine caller cancellation (which must not commit). See WorkflowRunner.
-                context.Properties[WorkflowRunner.TenantTimeoutCancelledProperty] = true;
+                context.TenantTimeoutCancelled = true;
             }
             return;
         }

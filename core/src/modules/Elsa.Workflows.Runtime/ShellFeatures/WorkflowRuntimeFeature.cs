@@ -160,8 +160,8 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
     public Func<IServiceProvider, IBookmarkQueueWorker> BookmarkQueueWorker { get; set; } = sp => sp.GetRequiredService<BookmarkQueueWorker>();
 
     /// <summary>
-    /// A delegate to configure the <see cref="TenantExecutionLimitOptions"/>: opt-in per-tenant limits on concurrent
-    /// instances, queued dispatches and execution time. Unset limits are unlimited.
+    /// A delegate to configure the <see cref="TenantExecutionLimitOptions"/>: opt-in per-tenant limit on execution
+    /// time. Unset means unlimited.
     /// </summary>
     public Action<TenantExecutionLimitOptions> TenantExecutionLimitOptions { get; set; } = _ => { };
 
@@ -274,16 +274,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddScoped<IWorkflowHostFactory, WorkflowHostFactory>()
             .AddScoped<IBackgroundActivityInvoker, BackgroundActivityInvoker>()
             .AddScoped(WorkflowRuntime)
-            // Queue-depth limiting only wraps the in-process background dispatcher, whose pickup releases the
-            // slot. A transport inner dispatcher (e.g. MassTransit) consumes elsewhere and never releases, so
-            // wrapping it would retain slots forever; those transports stay outside queue-depth enforcement.
-            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) =>
-            {
-                var inner = InnerWorkflowDispatcher(sp);
-                return inner is BackgroundWorkflowDispatcher
-                    ? ActivatorUtilities.CreateInstance<TenantExecutionLimitingWorkflowDispatcher>(sp, inner)
-                    : inner;
-            })
+            .AddKeyedScoped<IWorkflowDispatcher>(WorkflowDispatcherServiceKeys.Inner, (sp, _) => InnerWorkflowDispatcher(sp))
             .AddScoped(WorkflowDispatcher)
             .AddScoped(StimulusDispatcher)
             .AddScoped(WorkflowCancellationDispatcher)
@@ -309,9 +300,6 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
             .AddScoped<IWorkflowInvoker, WorkflowInvoker>()
             .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
             .AddSingleton<Microsoft.Extensions.Options.IValidateOptions<Options.TenantExecutionLimitOptions>, Elsa.Extensions.ValidateTenantExecutionLimitOptions>()
-            .AddSingleton<ITenantExecutionTracker, InMemoryTenantExecutionTracker>()
-            .AddSingleton<TenantExecutionAdmission>()
-            .AddSingleton<IWorkflowExecutionAdmission>(sp => sp.GetRequiredService<TenantExecutionAdmission>())
             .AddScoped<IStimulusSender, StimulusSender>()
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()
             .AddScoped<IBookmarkBoundWorkflowService, BookmarkBoundWorkflowService>()

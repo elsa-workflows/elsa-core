@@ -117,7 +117,7 @@ public class StimulusProxyWorkflowInbox(
             ActivityInstanceId = activityInstanceId,
             Input = input
         };
-        (await workflowDispatcher.DispatchAsync(dispatchRequest, cancellationToken)).ThrowIfFailed();
+        await workflowDispatcher.DispatchAsync(dispatchRequest, cancellationToken);
         return new DeliverWorkflowInboxMessageResult(new List<WorkflowExecutionResult>());
     }
 
@@ -130,13 +130,13 @@ public class StimulusProxyWorkflowInbox(
         var bookmarkPayload = message.BookmarkPayload;
         var input = message.Input;
 
-        (await workflowDispatcher.DispatchAsync(new DispatchResumeWorkflowsRequest(activityTypeName, bookmarkPayload)
+        await workflowDispatcher.DispatchAsync(new DispatchResumeWorkflowsRequest(activityTypeName, bookmarkPayload)
         {
             CorrelationId = correlationId,
             WorkflowInstanceId = workflowInstanceId,
             ActivityInstanceId = activityInstanceId,
             Input = input
-        }, cancellationToken: cancellationToken)).ThrowIfFailed();
+        }, cancellationToken: cancellationToken);
     }
 
     private async Task<IEnumerable<WorkflowExecutionResult>> ResumeWorkflowsSynchronouslyAsync(WorkflowInboxMessage message, CancellationToken cancellationToken = default)

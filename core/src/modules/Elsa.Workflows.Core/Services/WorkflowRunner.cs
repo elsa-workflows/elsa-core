@@ -30,13 +30,6 @@ public class WorkflowRunner(
     : IWorkflowRunner
 {
     /// <summary>
-    /// Marker set by the tenant execution-time limit middleware on an inline child whose caller token
-    /// was cancelled by the parent execution's timeout, so the runner commits its cancelled state.
-    /// Removed before the state is extracted, so it is never persisted.
-    /// </summary>
-    public const string TenantTimeoutCancelledProperty = "__elsa.internal.tenant-timeout-cancelled";
-
-    /// <summary>
     /// Initializes a new instance of the <see cref="WorkflowRunner"/> class without a tenant accessor.
     /// </summary>
     /// <remarks>
@@ -288,13 +281,6 @@ public class WorkflowRunner(
         var workflow = workflowExecutionContext.Workflow;
         var cancellationToken = workflowExecutionContext.CancellationToken;
 
-        // Admission is decided before a new instance is persisted, so a rejected start leaves no row
-        // behind that could run later or block a retry with the same instance ID. The lease is held for
-        // the whole execution and released when this method returns or throws.
-        var admission = serviceProvider.GetService(typeof(IWorkflowExecutionAdmission)) as IWorkflowExecutionAdmission
-                        ?? workflowExecutionContext.GetService<IWorkflowExecutionAdmission>();
-        using var admissionLease = admission?.Acquire(workflowExecutionContext);
-
         if (requireNewInstance)
         {
             if (workflowExecutionContext.SubStatus != WorkflowSubStatus.Pending)
@@ -359,9 +345,9 @@ public class WorkflowRunner(
 
         // An inline child cancelled by its parent execution's tenant timeout has a cancelled caller
         // token (the parent's execution token), but its cancelled state must still be committed or the
-        // child row stays non-terminal in its start snapshot. Genuine caller cancellation has no marker
+        // child row stays non-terminal in its start snapshot. Genuine caller cancellation has no such flag
         // and keeps the no-commit rule.
-        var timeoutCancelled = workflowExecutionContext.Properties.Remove(TenantTimeoutCancelledProperty);
+        var timeoutCancelled = workflowExecutionContext.TenantTimeoutCancelled;
         var commitToken = timeoutCancelled ? CancellationToken.None : cancellationToken;
         var workflowState = workflowStateExtractor.Extract(workflowExecutionContext);
 

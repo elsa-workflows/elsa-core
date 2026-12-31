@@ -188,10 +188,9 @@ public class WorkflowDispatchOutboxProcessor(
             return;
         }
 
-        bool delivered;
         try
         {
-            delivered = await SendAsync(item, cancellationToken);
+            await SendAsync(item, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -203,13 +202,10 @@ public class WorkflowDispatchOutboxProcessor(
             return;
         }
 
-        // A tenant queue-depth rejection defers delivery: the item stays untouched for a later pass and does
-        // not consume a delivery attempt, so saturation cannot exhaust attempts and abandon accepted work.
-        if (delivered)
-            await CleanupDeliveredItemAsync(item, cancellationToken);
+        await CleanupDeliveredItemAsync(item, cancellationToken);
     }
 
-    private async Task<bool> SendAsync(WorkflowDispatchOutboxItem item, CancellationToken cancellationToken)
+    private async Task SendAsync(WorkflowDispatchOutboxItem item, CancellationToken cancellationToken)
     {
         // Fail closed: an unroutable channel must never silently fall back to the default channel. The item stays in the
         // outbox and counts a delivery attempt, so it is abandoned at the attempt limit.
@@ -257,18 +253,11 @@ public class WorkflowDispatchOutboxProcessor(
             throw new InvalidOperationException($"Delivery of workflow dispatch outbox item {item.Id} was rejected: dispatch channel '{item.Channel ?? "(default)"}' is unknown to the inner dispatcher.", response.Fault);
         }
 
-        if (response.Fault?.Code == RuntimeFaultCodes.TenantExecutionLimitExceeded)
-        {
-            logger.LogDebug("Deferring workflow dispatch outbox item {OutboxItemId}: tenant queue depth limit reached; delivery will be retried on a later pass without consuming an attempt", item.Id);
-            return false;
-        }
-
         if (!response.Succeeded)
         {
             throw new InvalidOperationException($"Delivery of workflow dispatch outbox item {item.Id} on channel '{item.Channel ?? "(default)"}' was rejected: {response.Fault!.Message}", response.Fault);
         }
         logger.LogDebug("Delivered workflow dispatch outbox item {OutboxItemId} for owner workflow {WorkflowInstanceId} on channel {Channel}", item.Id, item.OwnerWorkflowInstanceId, item.Channel ?? "(default)");
-        return true;
     }
 
     private Task<DispatchWorkflowResponse> DispatchDefinitionAsync(DispatchWorkflowDefinitionCommand command, string deliveryId, DispatchWorkflowOptions options, CancellationToken cancellationToken)

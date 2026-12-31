@@ -1,8 +1,7 @@
-using Elsa.Common;
 using Elsa.Common.Entities;
 using Elsa.Common.Models;
 using Elsa.Extensions;
-using Elsa.Workflows.Exceptions;
+using Elsa.Common;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
@@ -59,7 +58,7 @@ public class BookmarkQueueProcessor(
 
         var filter = item.CreateBookmarkFilter();
         var resumeOptions = item.Options;
-
+        
         logger.LogDebug("Processing bookmark queue item {BookmarkQueueItemId} for workflow instance {WorkflowInstanceId} for activity type {ActivityType}", item.Id, item.WorkflowInstanceId, item.ActivityTypeName);
 
         List<RunWorkflowInstanceResponse> responses;
@@ -71,17 +70,6 @@ public class BookmarkQueueProcessor(
         catch (OperationCanceledException)
         {
             throw;
-        }
-        catch (FaultException ex) when (ex.Code == RuntimeFaultCodes.TenantExecutionLimitExceeded)
-        {
-            // A busy tenant is not a failed delivery: retain the item for the next pass without
-            // consuming a delivery attempt, so it cannot be dead-lettered by congestion alone.
-            // Refresh CreatedAt so the queue purger's TTL does not expire an item that is actively
-            // held back by the limit; deferred exact-bookmark items are exempt from the purge anyway.
-            logger.LogDebug(ex, "Tenant concurrency limit reached; retaining bookmark queue item {BookmarkQueueItemId} without consuming a delivery attempt", item.Id);
-            item.CreatedAt = systemClock.UtcNow;
-            await store.SaveAsync(item, cancellationToken);
-            return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
         {

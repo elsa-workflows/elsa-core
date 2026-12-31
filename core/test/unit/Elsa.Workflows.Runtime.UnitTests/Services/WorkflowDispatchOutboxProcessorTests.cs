@@ -689,26 +689,6 @@ public class WorkflowDispatchOutboxProcessorTests
     }
 
     [Fact]
-    public async Task ProcessAsync_DefersItemWithoutConsumingAttempt_WhenTenantQueueDepthLimitReached()
-    {
-        var item = CreateItem();
-        item.DeliveryAttempts = _options.MaxOutboxDeliveryAttempts - 1;
-        _store.FindManyAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns([item]);
-        _workflowInstanceStore.FindAsync(OwnerFilter(), Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<WorkflowInstance?>(CreateOwnerWorkflowInstance(includeOutboxMarker: true)));
-        _innerDispatcher.DispatchAsync(DefinitionRequestFor(item), Arg.Any<DispatchWorkflowOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(DispatchWorkflowResponse.TenantExecutionLimitExceeded("tenant-a", 1));
-
-        // Saturation must not exhaust delivery attempts and abandon accepted work, however many passes run.
-        for (var pass = 0; pass < _options.MaxOutboxDeliveryAttempts + 1; pass++)
-            await _processor.ProcessAsync();
-
-        Assert.Equal(_options.MaxOutboxDeliveryAttempts - 1, item.DeliveryAttempts);
-        await _store.DidNotReceive().DeleteAsync(item.Id, Arg.Any<CancellationToken>());
-        await _store.DidNotReceive().SaveAsync(Arg.Any<WorkflowDispatchOutboxItem>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
     public async Task ProcessAsync_AbandonsItemAtMaxAttempts_WhenChannelIsNotConfigured()
     {
         var item = CreateItem();

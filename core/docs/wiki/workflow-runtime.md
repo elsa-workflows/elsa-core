@@ -275,26 +275,22 @@ These paths matter for tests: a workflow may return before background activity o
 
 ## Per-Tenant Execution Limits
 
-Hosts that serve several tenants from one process can opt into per-tenant execution limits with `TenantExecutionLimitOptions` (issue #9219). Every limit is unset by default, and unset means unlimited, so existing hosts are unaffected:
+Hosts that serve several tenants from one process can opt into a per-tenant execution time limit with `TenantExecutionLimitOptions` (issue #9219). The limit is unset by default, and unset means unlimited, so existing hosts are unaffected:
 
 ```csharp
 services.Configure<TenantExecutionLimitOptions>(options =>
 {
-    options.Default.MaxConcurrentInstances = 20;
-    options.Default.MaxQueueDepth = 100;
+    options.Default.MaxExecutionTime = TimeSpan.FromMinutes(30);
     options.Tenants["tenant-a"] = new TenantExecutionLimits
     {
-        MaxConcurrentInstances = 2,
         MaxExecutionTime = TimeSpan.FromMinutes(10)
     };
 });
 ```
 
-- `MaxConcurrentInstances` caps how many instances of a tenant execute concurrently in this process. Admission is decided before anything is persisted or consumed: the runner acquires it before inserting a new instance, so a start rejected at the cap leaves no persisted row behind and can be retried as-is, and executions beyond the cap are rejected immediately with a `TenantExecutionLimitExceeded` fault, without cancelling the instance, so they never occupy a shared background worker waiting. Already accepted work that hits the cap is deferred per unit of work and retried until a slot frees up, so it is not dropped and partially successful fan-outs are not replayed: a background dispatch command is re-queued after a short delay, a stimulus defers only the trigger starts and bookmark resumes that were rejected, a scheduled (timer/cron) resume or start is deferred as a background dispatch, and a bookmark queue item is retained without consuming a delivery attempt (deferred bookmark resumes also survive the bookmark queue purge TTL). Deferred dispatch commands are re-queued from an in-memory delay, so a host stop before the re-queue drops them; durable deferral is the bookmark queue path above. An inline child of an admitted instance counts as part of the outer execution so it cannot deadlock against its slot; unrelated work started from inside an activity still needs its own slot. Executions are counted even while unlimited, so enabling a cap at runtime accounts for work already in flight.
-- `MaxQueueDepth` caps dispatched requests of a tenant waiting to start. `TenantExecutionLimitingWorkflowDispatcher` wraps only the in-process inner dispatcher and rejects dispatches beyond the cap with a `TenantExecutionLimitExceeded` fault; other tenants are unaffected. A queued slot is acquired on delivery through that inner dispatcher (the transactional outbox acquires at delivery, not when the item is written; a queue-depth rejection defers the outbox item to a later pass without consuming a delivery attempt) and released when the dispatch command is picked up, including commands that end without executing, so slots do not leak. Only the in-process background inner dispatcher is wrapped: transports that replace the inner dispatcher or the dispatcher chain (MassTransit, Rebus) are not queue-depth limited and never retain slots.
-- `MaxExecutionTime` caps one execution cycle (positive, at most 24 days). Exceeding it cancels the workflow, ending the instance as cancelled. Time suspended at a bookmark does not count.
+- `MaxExecutionTime` caps one execution cycle (positive, at most 24 days). Exceeding it cancels the workflow, ending the instance as cancelled. Time suspended at a bookmark does not count, because each execution cycle is measured separately. An inline child shares the outer execution's budget.
 
-Per-tenant entries override only the limits they set; the rest fall back to `Default`. Limits are read through `IOptionsMonitor`, so configuration changes apply to new dispatches and executions without a restart, while work already queued or executing keeps the limit it started with. Invalid limits (zero or negative, or an execution time over 24 days) fail options validation at startup (`ValidateOnStart`, and on every shell activation in shell deployments). Enforcement is in-process: counts live in `InMemoryTenantExecutionTracker` behind `ITenantExecutionTracker`, so on a multi-node host each node applies the limits to its own work and the effective cluster-wide limit scales with the node count. Distributed enforcement is out of scope for this slice.
+Per-tenant entries override only the limits they set; the rest fall back to `Default`. Limits are read through `IOptionsMonitor`, so configuration changes apply to new executions without a restart, while work already executing keeps the limit it started with. An invalid limit (zero or negative, or over 24 days) fails options validation at startup (`ValidateOnStart`, and on every shell activation in shell deployments).
 
 ## Graceful Shutdown And Recovery
 
