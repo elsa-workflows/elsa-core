@@ -24,6 +24,12 @@ public class ExternalAuthenticationOptions
     /// <summary>Enables the optional database connection source and persisted management surface.</summary>
     public bool EnableDatabaseConnections { get; set; } = true;
 
+    /// <summary>
+    /// Tenant IDs whose bound administrators may manage host-scoped identity provider connections
+    /// when tenancy is enabled. Empty by default. The default tenant is listed as an empty string.
+    /// </summary>
+    public ICollection<string> HostAdministratorTenantIds { get; set; } = new List<string>();
+
     /// <summary>Allows a database-owned host connection to explicitly supersede a configuration-owned connection with the same key.</summary>
     public bool AllowConfigurationConnectionOverrides { get; set; }
 
