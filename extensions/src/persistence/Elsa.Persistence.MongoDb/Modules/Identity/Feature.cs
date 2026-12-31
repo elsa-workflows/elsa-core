@@ -28,6 +28,7 @@ public class MongoIdentityPersistenceFeature : PersistenceFeatureBase
             feature.UserStore = sp => sp.GetRequiredService<MongoUserStore>();
             feature.ApplicationStore = sp => sp.GetRequiredService<MongoApplicationStore>();
             feature.RoleStore = sp => sp.GetRequiredService<MongoRoleStore>();
+            feature.RevokedSessionStore = sp => sp.GetRequiredService<MongoRevokedSessionStore>();
         });
     }
 
@@ -39,10 +40,12 @@ public class MongoIdentityPersistenceFeature : PersistenceFeatureBase
         AddCollection<User>("users");
         AddCollection<Application>("applications");
         AddCollection<Role>("roles");
+        AddCollection<RevokedSession>("revoked_sessions");
 
         AddStore<User, MongoUserStore>();
         AddStore<Application, MongoApplicationStore>();
         AddStore<Role, MongoRoleStore>();
+        AddStore<RevokedSession, MongoRevokedSessionStore>();
 
         Services.AddHostedService<CreateIndices>();
     }

@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using Dapper;
 
 namespace Elsa.Persistence.Dapper.TypeHandlers;
@@ -17,7 +18,7 @@ internal sealed class DateTimeOffsetHandler : SqlMapper.TypeHandler<DateTimeOffs
         DateTime dt => dt.Kind == DateTimeKind.Unspecified
             ? new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc))
             : new DateTimeOffset(dt),
-        string s => DateTimeOffset.Parse(s),
+        string s => DateTimeOffset.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
         _ => throw new InvalidCastException($"Cannot convert {value.GetType()} to DateTimeOffset.")
     };
 }

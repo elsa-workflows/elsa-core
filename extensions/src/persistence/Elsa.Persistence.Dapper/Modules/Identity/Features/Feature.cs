@@ -32,6 +32,7 @@ public class DapperIdentityPersistenceFeature : FeatureBase
             feature.UserStore = sp => sp.GetRequiredService<DapperUserStore>();
             feature.ApplicationStore = sp => sp.GetRequiredService<DapperApplicationStore>();
             feature.RoleStore = sp => sp.GetRequiredService<DapperRoleStore>();
+            feature.RevokedSessionStore = sp => sp.GetRequiredService<DapperRevokedSessionStore>();
         });
     }
 
@@ -43,5 +44,6 @@ public class DapperIdentityPersistenceFeature : FeatureBase
         Services.AddDapperStore<DapperUserStore, UserRecord>("Users");
         Services.AddDapperStore<DapperApplicationStore, ApplicationRecord>("Applications");
         Services.AddDapperStore<DapperRoleStore, RoleRecord>("Roles");
+        Services.AddDapperStore<DapperRevokedSessionStore, RevokedSessionRecord>("RevokedSessions");
     }
 }
