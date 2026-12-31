@@ -16,4 +16,10 @@ public class PermissionStampOptions
     /// invalidation is required.
     /// </summary>
     public TimeSpan CacheLifetime { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// When the stamp is enabled, reject an access token that does not carry one. Off by default, so
+    /// tokens issued before stamps were written keep working.
+    /// </summary>
+    public bool RequireStamp { get; set; }
 }
