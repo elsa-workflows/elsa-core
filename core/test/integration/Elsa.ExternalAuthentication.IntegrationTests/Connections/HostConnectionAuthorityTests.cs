@@ -193,7 +193,7 @@ public class HostConnectionAuthorityTests : IAsyncLifetime
             new Claim(PermissionNames.ClaimType, PermissionNames.All)
         ], TestAuthHandler.SchemeName));
 
-        var create = await _client!.PostAsJsonAsync("/external-authentication/connections", CreateConnectionRequest("rogue-idp"));
+        var create = await _client!.PostAsJsonAsync("/external-authentication/connections", CreateConnectionRequest("other-idp"));
         var test = await SendWithIfMatchAsync(HttpMethod.Post, "/external-authentication/connections/host-oidc/test", "\"1\"");
         var preview = await SendWithIfMatchAsync(HttpMethod.Post, "/external-authentication/connections/host-oidc/preview", "\"1\"");
 
@@ -234,7 +234,7 @@ public class HostConnectionAuthorityTests : IAsyncLifetime
             AdapterType = "test",
             AdapterSettingsVersion = 1,
             AdapterSettings = JsonDocument.Parse("{\"valid\":true}").RootElement.Clone(),
-            DisplayName = "Direct Hijack",
+            DisplayName = "Direct Update",
             ClaimProjection = ClaimProjection.Empty
         };
 
@@ -339,7 +339,7 @@ public class HostConnectionAuthorityTests : IAsyncLifetime
     private async Task AssertCallerIsRefusedHostMutationsAsync()
     {
         var create = await _client!.PostAsJsonAsync("/external-authentication/connections", CreateConnectionRequest("other-idp"));
-        var update = await SendWithIfMatchAsync(HttpMethod.Put, "/external-authentication/connections/host-oidc", "\"1\"", CreateConnectionRequest("host-oidc", "Hijacked"));
+        var update = await SendWithIfMatchAsync(HttpMethod.Put, "/external-authentication/connections/host-oidc", "\"1\"", CreateConnectionRequest("host-oidc", "Updated"));
         var enable = await SendWithIfMatchAsync(HttpMethod.Post, "/external-authentication/connections/host-oidc/enable", "\"1\"");
         var disable = await SendWithIfMatchAsync(HttpMethod.Post, "/external-authentication/connections/host-oidc/disable?revokeActiveSessions=true", "\"1\"");
         var archive = await SendWithIfMatchAsync(HttpMethod.Delete, "/external-authentication/connections/host-oidc", "\"1\"");

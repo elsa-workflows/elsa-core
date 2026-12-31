@@ -25,7 +25,7 @@ internal static class HostConnectionAuthority
             return true;
         }
 
-        LogBoundAdministratorRefusalOnce(actor, logger);
+        LogBoundAdministratorRefusalOnce(actor, hostAdministratorTenantIds, logger);
         return false;
     }
 
@@ -52,9 +52,14 @@ internal static class HostConnectionAuthority
         return boundTenantIds.All(allowed.Contains);
     }
 
-    private static void LogBoundAdministratorRefusalOnce(ClaimsPrincipal? actor, ILogger? logger)
+    private static void LogBoundAdministratorRefusalOnce(ClaimsPrincipal? actor, IEnumerable<string>? hostAdministratorTenantIds, ILogger? logger)
     {
         if (logger is null)
+        {
+            return;
+        }
+
+        if (hostAdministratorTenantIds is not null && hostAdministratorTenantIds.Any())
         {
             return;
         }
@@ -75,8 +80,9 @@ internal static class HostConnectionAuthority
             return;
         }
 
+        var tenantLabel = boundTenantId.Length == 0 ? "default tenant" : $"tenant {boundTenantId}";
         logger.LogWarning(
-            "A tenant-bound administrator (tenant {TenantId}) was refused host-scoped identity provider connection management. Set ExternalAuthentication:HostAdministratorTenantIds to include that tenant when operators administer connections from it.",
-            boundTenantId);
+            "A tenant-bound administrator ({TenantLabel}) was refused host-scoped identity provider connection management. Set ExternalAuthentication:HostAdministratorTenantIds to include that tenant when operators administer connections from it.",
+            tenantLabel);
     }
 }
