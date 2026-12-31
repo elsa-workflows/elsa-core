@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using Elsa;
 using Elsa.Common;
 using Elsa.Common.Services;
 using Elsa.Extensions;
@@ -162,6 +163,25 @@ public sealed class RefreshTokenEndpointTests : IAsyncLifetime
             new Claim(ClaimTypes.NameIdentifier, Alice.Id)));
 
         Assert.Equal(Alice.Id, ReadClaim(refreshed.RefreshToken, JwtRegisteredClaimNames.Sub));
+    }
+
+    [Fact]
+    public async Task ARefreshTokenThatStillCarriesGrantClaimsStillRefreshes()
+    {
+        // Arrange
+        var refreshToken = LegacyRefreshToken.CreateWithSubjectClaims(
+            _tokenOptions,
+            Alice,
+            new Claim(JwtRegisteredClaimNames.Sub, Alice.Id),
+            new Claim(ClaimTypes.Role, "admin"),
+            new Claim(PermissionNames.ClaimType, "workflows:read"));
+
+        // Act
+        var refreshed = await RefreshTokensAsync(refreshToken);
+
+        // Assert
+        Assert.Equal(Alice.Id, ReadClaim(refreshed.RefreshToken, JwtRegisteredClaimNames.Sub));
+        Assert.False(string.IsNullOrWhiteSpace(refreshed.AccessToken));
     }
 
     private async Task<IssuedTokens> LoginAsync(User user) =>

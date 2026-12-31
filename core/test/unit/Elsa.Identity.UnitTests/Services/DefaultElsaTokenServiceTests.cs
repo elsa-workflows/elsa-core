@@ -108,6 +108,34 @@ public class DefaultElsaTokenServiceTests
         Assert.Contains(jwt.Claims, x => x.Type == JwtRegisteredClaimNames.Name && x.Value == user.Name);
     }
 
+    [Fact(DisplayName = "Grant claims are issued on the access token and omitted from the refresh token")]
+    public async Task GrantClaimsAreAccessTokenOnly()
+    {
+        // Arrange
+        var service = CreateService();
+        var context = new TokenIssuanceContext(
+            new User { Id = "user-1", Name = "alice" },
+            ["operator"],
+            ["workflows:read"],
+            [new Claim(PermissionStampCalculator.ClaimType, "stamp-1")]);
+
+        // Act
+        var accessJwt = new JsonWebTokenHandler().ReadJsonWebToken((await service.IssueAccessTokenAsync(context)).Token);
+        var refreshJwt = new JsonWebTokenHandler().ReadJsonWebToken((await service.IssueRefreshTokenAsync(context)).Token);
+
+        // Assert
+        Assert.Contains(accessJwt.Claims, x => x.Type == ClaimTypes.Role && x.Value == "operator");
+        Assert.Contains(accessJwt.Claims, x => x.Type == PermissionNames.ClaimType && x.Value == "workflows:read");
+        Assert.Contains(accessJwt.Claims, x => x.Type == PermissionStampCalculator.ClaimType && x.Value == "stamp-1");
+        Assert.DoesNotContain(refreshJwt.Claims, x => x.Type == ClaimTypes.Role);
+        Assert.DoesNotContain(refreshJwt.Claims, x => x.Type == PermissionNames.ClaimType);
+        Assert.DoesNotContain(refreshJwt.Claims, x => x.Type == PermissionStampCalculator.ClaimType);
+        Assert.Contains(refreshJwt.Claims, x => x.Type == JwtRegisteredClaimNames.Sub && x.Value == "user-1");
+        Assert.Contains(refreshJwt.Claims, x => x.Type == JwtRegisteredClaimNames.Name && x.Value == "alice");
+        Assert.Contains(refreshJwt.Claims, x => x.Type == TokenUse.ClaimType && x.Value == TokenUse.Refresh);
+        Assert.Contains(refreshJwt.Claims, x => x.Type == CustomClaimTypes.SessionId);
+    }
+
     [Fact(DisplayName = "A zero-grant token carries the permissions sentinel, not an omitted claim")]
     public async Task ZeroGrantsEmitTheEmptySetSentinel()
     {
@@ -124,13 +152,18 @@ public class DefaultElsaTokenServiceTests
         Assert.Equal(PermissionNames.None, payload.GetProperty(PermissionNames.ClaimType).GetString());
     }
 
-    [Fact(DisplayName = "A refresh token with zero grants carries the same sentinel as the access token")]
-    public async Task ZeroGrantRefreshTokensCarryTheSentinel()
+    [Fact(DisplayName = "A refresh token with zero grants omits the permissions claim")]
+    public async Task ZeroGrantRefreshTokensOmitThePermissionsClaim()
     {
-        var result = await CreateService().IssueRefreshTokenAsync(EmptyGrantContext());
+        // Arrange
+        var service = CreateService();
+
+        // Act
+        var result = await service.IssueRefreshTokenAsync(EmptyGrantContext());
         var jwt = new JsonWebTokenHandler().ReadJsonWebToken(result.Token);
 
-        Assert.Contains(jwt.Claims, x => x.Type == PermissionNames.ClaimType && x.Value == PermissionNames.None);
+        // Assert
+        Assert.DoesNotContain(jwt.Claims, x => x.Type == PermissionNames.ClaimType);
     }
 
     [Fact(DisplayName = "The empty-set sentinel survives JwtBearer validation and Studio WASM parsing as a known empty set")]
