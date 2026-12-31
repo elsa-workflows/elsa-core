@@ -10,6 +10,16 @@ public sealed class UserTasksOptions
     public string DisplayNameClaimType { get; set; } = "name";
     public ICollection<string> GroupClaimTypes { get; set; } = ["groups", "group"];
     public ICollection<string> PermissionClaimTypes { get; set; } = ["permission", "permissions"];
+
+    /// <summary>
+    /// Role names that still grant user-task manager standing.
+    /// </summary>
+    /// <remarks>
+    /// Role-name manager mapping is deprecated. Grant the <c>user-tasks:supervise</c> permission instead.
+    /// The default is <c>user-tasks:manager</c> so existing setups keep working. Set this to empty to opt out
+    /// now; the default will become empty in a future release.
+    /// </remarks>
+    public ICollection<string> ManagerRoles { get; set; } = ["user-tasks:manager"];
     public int MaximumPayloadBytes { get; set; } = 256 * 1024;
     public TimeSpan DefaultInvitationLifetime { get; set; } = TimeSpan.FromDays(7);
 

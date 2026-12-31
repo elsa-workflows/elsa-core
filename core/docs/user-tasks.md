@@ -17,6 +17,8 @@ The module does not require `Elsa.Identity`. It stores opaque, tenant-scoped par
 
 The default adapter maps namespaced claims from `ClaimsPrincipal`. Embedded hosts can replace `IUserTaskIdentityResolver`, `IUserTaskAccessPolicy`, and `IUserTaskParticipantDirectory` to integrate their own authentication, authorization, users, and groups. Directory lookup enriches display and snapshot groups; it is never required for an exact live claim match.
 
+Manager standing comes from the `user-tasks:supervise` permission. The `user-tasks:manager` role name still grants it through `UserTasksOptions.ManagerRoles` (default `["user-tasks:manager"]`) so existing setups keep working; that mapping is deprecated. Grant the permission instead, and set `ManagerRoles` to empty to opt out now. See [User-task manager role names are deprecated](migrations/user-task-manager-role.md).
+
 Every operation requires both its module permission and a relationship to the task. Candidate workers can read safe queue metadata and claim. Only the assignee and tenant-scoped managers can read protected instructions, task data, and form content. Releasing a task revokes that access immediately.
 
 ## Lifecycle

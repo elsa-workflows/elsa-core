@@ -21,12 +21,23 @@ public sealed class UserTasksFeature : IFastEndpointsShellFeature
     public string DefaultTenantId { get; set; } = "";
     public string DefaultProvider { get; set; } = "default";
 
+    /// <summary>
+    /// Role names that still grant user-task manager standing.
+    /// </summary>
+    /// <remarks>
+    /// Role-name manager mapping is deprecated. Grant the <c>user-tasks:supervise</c> permission instead.
+    /// The default is <c>user-tasks:manager</c> so existing setups keep working. Set this to empty to opt out
+    /// now; the default will become empty in a future release.
+    /// </remarks>
+    public ICollection<string> ManagerRoles { get; set; } = ["user-tasks:manager"];
+
     public void ConfigureServices(IServiceCollection services)
     {
         services.AddUserTasksServices(options =>
         {
             options.DefaultTenantId = DefaultTenantId;
             options.DefaultProvider = DefaultProvider;
+            options.ManagerRoles = ManagerRoles;
         });
 
         services.AddActivitiesFrom<UserTasksFeature>();
