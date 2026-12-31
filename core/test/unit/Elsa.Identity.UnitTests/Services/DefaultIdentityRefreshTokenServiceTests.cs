@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Elsa;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Contracts;
@@ -141,6 +142,26 @@ public class DefaultIdentityRefreshTokenServiceTests
             User,
             new Claim(JwtRegisteredClaimNames.Sub, User.Id),
             new Claim(ClaimTypes.NameIdentifier, User.Id))));
+        await _accessTokenIssuer.Received(1).IssueTokensAsync(User, Arg.Any<SignInSession?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RefreshAsyncAcceptsARefreshTokenThatStillCarriesGrantClaims()
+    {
+        // Arrange
+        var refreshToken = LegacyRefreshToken.CreateWithSubjectClaims(
+            _options,
+            User,
+            new Claim(JwtRegisteredClaimNames.Sub, User.Id),
+            new Claim(ClaimTypes.Role, "admin"),
+            new Claim(PermissionNames.ClaimType, "workflows:read"),
+            new Claim(PermissionStampCalculator.ClaimType, "legacy-stamp"));
+
+        // Act
+        var result = await _service.RefreshAsync(refreshToken);
+
+        // Assert
+        Assert.Same(RefreshedTokens, result);
         await _accessTokenIssuer.Received(1).IssueTokensAsync(User, Arg.Any<SignInSession?>(), Arg.Any<CancellationToken>());
     }
 
