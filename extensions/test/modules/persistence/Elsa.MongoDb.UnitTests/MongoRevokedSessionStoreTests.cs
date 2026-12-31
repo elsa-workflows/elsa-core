@@ -113,6 +113,30 @@ public sealed class MongoRevokedSessionStoreTests : IClassFixture<RoleMongoFixtu
         Assert.True(await _store.ExistsAsync("expires-next-month"));
     }
 
+    [Fact]
+    public async Task DeleteExpiredKeepsASessionThatWasExtendedPastTheCutoff()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        await _store.AddOrExtendAsync(Revocation("session-a", Now.AddMilliseconds(-1)));
+        await _store.AddOrExtendAsync(Revocation("session-a", Now.AddDays(1)));
+
+        await _store.DeleteExpiredAsync(Now);
+
+        Assert.True(await _store.ExistsAsync("session-a"));
+    }
+
+    [Fact]
+    public async Task ConcurrentAddsKeepTheLaterExpiry()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        var expiries = Enumerable.Range(1, 8).Select(hours => Now.AddHours(hours)).ToArray();
+
+        await Task.WhenAll(expiries.Select(expiresAt => _store.AddOrExtendAsync(Revocation("session-a", expiresAt))));
+
+        Assert.True(await _store.ExistsAsync("session-a"));
+        await AssertRevokedUntilAsync("session-a", expiries.Max());
+    }
+
     private async Task AssertRevokedUntilAsync(string sessionId, DateTimeOffset expiresAt)
     {
         await _store.DeleteExpiredAsync(expiresAt.AddMilliseconds(-1));

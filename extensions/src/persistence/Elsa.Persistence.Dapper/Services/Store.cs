@@ -536,18 +536,7 @@ public class Store<T>(IDbConnectionProvider dbConnectionProvider, ITenantAccesso
         var fields = props.Select(x => x.GetPropertyName()).ToArray();
         var query = dbConnectionProvider.CreateQuery().Update(TableName, record, fields, field => $"New{field}");
         filter(query);
-
-        var ident = query.Dialect.QuoteIdentifier(nameof(Record.TenantId));
-        var tenantId = tenantAccessor.Tenant?.Id;
-        var ownRecords = string.IsNullOrEmpty(tenantId) ? $"{ident} is null or {ident} = ''" : tenantId == Tenant.AgnosticTenantId ? "1 = 0" : $"{ident} = @WriterTenantId";
-        query.Sql.AppendLine(canWriteShared ? $"and ({ownRecords} or {ident} = @SharedTenantId)" : $"and ({ownRecords})");
-
-        if (!string.IsNullOrEmpty(tenantId) && tenantId != Tenant.AgnosticTenantId)
-            query.Parameters.Add("@WriterTenantId", tenantId);
-
-        if (canWriteShared)
-            query.Parameters.Add("@SharedTenantId", Tenant.AgnosticTenantId);
-
+        AppendGrantedWriteTenantScope(query, canWriteShared);
         return await query.ExecuteAsync(connection);
     }
 
@@ -590,16 +579,7 @@ public class Store<T>(IDbConnectionProvider dbConnectionProvider, ITenantAccesso
         if (!query.Parameters.ParameterNames.Any())
             return 0;
 
-        var ident = query.Dialect.QuoteIdentifier(nameof(Record.TenantId));
-        var tenantId = tenantAccessor.Tenant?.Id;
-        var ownRecords = string.IsNullOrEmpty(tenantId) ? $"{ident} is null or {ident} = ''" : tenantId == Tenant.AgnosticTenantId ? "1 = 0" : $"{ident} = @WriterTenantId";
-        query.Sql.AppendLine(canWriteShared ? $"and ({ownRecords} or {ident} = @SharedTenantId)" : $"and ({ownRecords})");
-
-        if (!string.IsNullOrEmpty(tenantId) && tenantId != Tenant.AgnosticTenantId)
-            query.Parameters.Add("@WriterTenantId", tenantId);
-
-        if (canWriteShared)
-            query.Parameters.Add("@SharedTenantId", Tenant.AgnosticTenantId);
+        AppendGrantedWriteTenantScope(query, canWriteShared);
 
         using var connection = dbConnectionProvider.GetConnection();
         return await query.ExecuteAsync(connection);
@@ -740,6 +720,28 @@ public class Store<T>(IDbConnectionProvider dbConnectionProvider, ITenantAccesso
         }
 
         query.Is(nameof(Record.TenantId), tenantId);
+    }
+
+    /// <summary>
+    /// Writes that the current tenant may perform: its own records and, when
+    /// <paramref name="canWriteShared"/> is set, the tenant-agnostic records.
+    /// </summary>
+    private void AppendGrantedWriteTenantScope(ParameterizedQuery query, bool canWriteShared)
+    {
+        var ident = query.Dialect.QuoteIdentifier(nameof(Record.TenantId));
+        var tenantId = tenantAccessor.Tenant?.Id;
+        var ownRecords = string.IsNullOrEmpty(tenantId) ? $"{ident} is null or {ident} = ''" : tenantId == Tenant.AgnosticTenantId ? "1 = 0" : $"{ident} = @WriterTenantId";
+        query.Sql.AppendLine(canWriteShared ? $"and ({ownRecords} or {ident} = @SharedTenantId)" : $"and ({ownRecords})");
+
+        if (!string.IsNullOrEmpty(tenantId) && tenantId != Tenant.AgnosticTenantId)
+        {
+            query.Parameters.Add("@WriterTenantId", tenantId);
+        }
+
+        if (canWriteShared)
+        {
+            query.Parameters.Add("@SharedTenantId", Tenant.AgnosticTenantId);
+        }
     }
 
     private void ApplyOwnedTenantScope(ParameterizedQuery query, T record)

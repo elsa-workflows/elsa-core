@@ -109,6 +109,34 @@ public sealed class DapperRevokedSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ExtendingByLessThanOneMillisecondTerminatesWithAnEquivalentStoredExpiry()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        var earlier = Now.AddHours(2).AddTicks(1);
+        var later = earlier.AddTicks(2);
+
+        await _store.AddOrExtendAsync(Revocation("session-a", earlier));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await _store.AddOrExtendAsync(Revocation("session-a", later), timeout.Token);
+
+        Assert.True(await _store.ExistsAsync("session-a"));
+        await AssertRevokedUntilAsync("session-a", later);
+    }
+
+    [Fact]
+    public async Task ConcurrentAddsKeepTheLaterExpiry()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        var expiries = Enumerable.Range(1, 8).Select(hours => Now.AddHours(hours)).ToArray();
+
+        await Task.WhenAll(expiries.Select(expiresAt => _store.AddOrExtendAsync(Revocation("session-a", expiresAt))));
+
+        Assert.True(await _store.ExistsAsync("session-a"));
+        await AssertRevokedUntilAsync("session-a", expiries.Max());
+    }
+
+    [Fact]
     public async Task DeleteExpiredKeepsRevocationsThatHaveNotExpired()
     {
         using var grant = SharedTenantWriteScope.Enter<RevokedSession>();

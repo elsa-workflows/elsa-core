@@ -21,7 +21,9 @@ public class MongoRevokedSessionStore(MongoDbStore<RevokedSession> store) : IRev
         while (!await TryExtendAsync(revokedSession, cancellationToken))
         {
             if (await TryAddAsync(revokedSession, cancellationToken))
+            {
                 return;
+            }
         }
     }
 
@@ -34,7 +36,11 @@ public class MongoRevokedSessionStore(MongoDbStore<RevokedSession> store) : IRev
     /// <inheritdoc />
     public async Task DeleteExpiredAsync(DateTimeOffset now, CancellationToken cancellationToken = default)
     {
-        await store.DeleteWhereAsync(x => x.ExpiresAt < now, SharedTenantWriteScope.IsGranted(typeof(RevokedSession)), cancellationToken);
+        // A single predicate delete, so a session extended after this scan cannot be removed by Id.
+        var filter = store.ApplyTenantScope(
+            Builders<RevokedSession>.Filter.Where(x => x.ExpiresAt < now),
+            SharedTenantWriteScope.IsGranted(typeof(RevokedSession)));
+        await store.GetCollection().DeleteManyAsync(filter, cancellationToken);
     }
 
     // Whether the session is now revoked until at least the specified expiry; false when it has no revocation.
