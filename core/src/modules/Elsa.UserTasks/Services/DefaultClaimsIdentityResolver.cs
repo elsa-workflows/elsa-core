@@ -4,16 +4,30 @@ using Elsa.UserTasks.Contracts;
 using Elsa.UserTasks.Models;
 using Elsa.UserTasks.Options;
 using Elsa.UserTasks.Permissions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Elsa.UserTasks.Services;
 
-public sealed class DefaultClaimsIdentityResolver(IOptions<UserTasksOptions> options) : IUserTaskIdentityResolver
+public sealed class DefaultClaimsIdentityResolver : IUserTaskIdentityResolver
 {
-    /// <summary>An ASP.NET role, not a permission, despite reading like one. Kept for hosts that grant it.</summary>
-    private const string ManagerRole = "user-tasks:manager";
+    private static int _roleNameDeprecationLogged;
 
-    private readonly UserTasksOptions _options = options.Value;
+    private readonly UserTasksOptions _options;
+    private readonly ILogger<DefaultClaimsIdentityResolver>? _logger;
+
+    public DefaultClaimsIdentityResolver(IOptions<UserTasksOptions> options)
+        : this(options, null)
+    {
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public DefaultClaimsIdentityResolver(IOptions<UserTasksOptions> options, ILogger<DefaultClaimsIdentityResolver>? logger)
+    {
+        _options = options.Value;
+        _logger = logger;
+    }
 
     public ValueTask<UserTaskActor?> ResolveAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default)
     {
@@ -21,7 +35,9 @@ public sealed class DefaultClaimsIdentityResolver(IOptions<UserTasksOptions> opt
                         ?? principal.FindFirstValue(ClaimTypes.NameIdentifier);
 
         if (string.IsNullOrWhiteSpace(subjectId))
+        {
             return ValueTask.FromResult<UserTaskActor?>(null);
+        }
 
         var tenantId = principal.FindFirstValue(_options.TenantClaimType) ?? _options.DefaultTenantId;
         var provider = principal.FindFirstValue(_options.ProviderClaimType) ?? _options.DefaultProvider;
@@ -42,13 +58,44 @@ public sealed class DefaultClaimsIdentityResolver(IOptions<UserTasksOptions> opt
             .Where(value => !string.IsNullOrWhiteSpace(value) && !string.Equals(value, PermissionNames.None, StringComparison.Ordinal))
             .ToHashSet(StringComparer.Ordinal);
         var actor = new UserTaskActor(subject, groups, subject.DisplayName) { Permissions = permissions };
+        var hasSupervisePermission = actor.HasPermission(UserTasksResourcePermissions.UserTasks, UserTaskVerbs.Supervise);
+        var matchedManagerRole = MatchConfiguredManagerRole(principal);
+
+        if (matchedManagerRole is not null && !hasSupervisePermission)
+        {
+            WarnRoleNameMappingOnce(matchedManagerRole);
+        }
 
         return ValueTask.FromResult<UserTaskActor?>(actor with
         {
             // Asked of the actor rather than of the raw strings, so a subtree or verb wildcard confers
             // manager standing here exactly as it does at every other check.
-            IsManager = principal.IsInRole(ManagerRole)
-                        || actor.HasPermission(UserTasksResourcePermissions.UserTasks, UserTaskVerbs.Supervise)
+            IsManager = hasSupervisePermission || matchedManagerRole is not null
         });
+    }
+
+    private string? MatchConfiguredManagerRole(ClaimsPrincipal principal)
+    {
+        foreach (var role in _options.ManagerRoles)
+        {
+            if (!string.IsNullOrWhiteSpace(role) && principal.IsInRole(role))
+            {
+                return role;
+            }
+        }
+
+        return null;
+    }
+
+    private void WarnRoleNameMappingOnce(string role)
+    {
+        if (_logger is null || Interlocked.Exchange(ref _roleNameDeprecationLogged, 1) != 0)
+        {
+            return;
+        }
+
+        _logger.LogWarning(
+            "The {Role} role still grants user-task manager standing. Grant the user-tasks:supervise permission instead, or set UserTasksOptions.ManagerRoles to empty to opt out.",
+            role);
     }
 }
