@@ -19,3 +19,5 @@ Operators who administer connections from a named tenant, including the default 
 `[""]` is the default tenant. A caller bound to any other tenant is still refused. The collection is empty by default.
 
 The admin API key already holds host administrator standing and does not need this option.
+
+A host that adds the shell Tenants feature counts as having tenancy enabled, even when it runs only the default tenant. On such a host, Studio admins are refused for host-scoped connection management until `ExternalAuthentication:HostAdministratorTenantIds` is set to `[""]`. A warning in the log points to this option the first time an admin is refused.
