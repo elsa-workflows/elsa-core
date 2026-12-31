@@ -25,21 +25,31 @@ elsa.UseUserTasks(feature =>
 });
 ```
 
-Shell hosts set `Elsa.UserTasks.ShellFeatures.UserTasksFeature.ManagerRoles` to empty. In `appsettings.json`:
+Shell hosts: in a custom `IShellFeature.ConfigureServices` (the same method used by features such as `Elsa.Email.ShellFeatures.EmailShellFeature`), post-configure the options and register the feature with `shell.WithFeatures(...)` next to `typeof(UserTasksFeature)` as in `Elsa.ModularServer.Web/Program.cs`:
+
+```csharp
+public void ConfigureServices(IServiceCollection services)
+{
+    services.PostConfigure<UserTasksOptions>(options => options.ManagerRoles = []);
+}
+```
+
+An empty JSON array (`"ManagerRoles": []`) binds to `null` on both net9 and net10, so it does not opt out. Use the code form above.
+
+To keep a custom role name until those principals hold the permission, set it with the named-object shell shape (`CShells:Shells:<Name>`), as in `Elsa.ModularServer.Web/appsettings.json`:
 
 ```json
 {
   "CShells": {
-    "Shells": [
-      {
-        "Name": "Default",
+    "Shells": {
+      "Default": {
         "Features": {
           "UserTasks": {
-            "ManagerRoles": []
+            "ManagerRoles": [ "approvers" ]
           }
         }
       }
-    ]
+    }
   }
 }
 ```
