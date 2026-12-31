@@ -1,6 +1,8 @@
+using Elsa.Common;
 using Elsa.Scheduling.ScheduledTasks;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Elsa.Scheduling.Schedules;
 
@@ -32,6 +34,16 @@ public class RecurringSchedule : ISchedule
     public TimeSpan Interval { get; init; }
 
     /// <inheritdoc />
-    public IScheduledTask Schedule(ScheduleContext context) =>
-        ActivatorUtilities.CreateInstance<ScheduledRecurringTask>(context.ServiceProvider, context.Task, StartAt, Interval);
+    public IScheduledTask Schedule(ScheduleContext context)
+    {
+        var services = context.ServiceProvider;
+        return new ScheduledRecurringTask(
+            context.Task,
+            StartAt,
+            Interval,
+            services.GetRequiredService<ISystemClock>(),
+            services.GetRequiredService<IServiceScopeFactory>(),
+            services.GetRequiredService<ILogger<ScheduledRecurringTask>>(),
+            context.Tenant);
+    }
 }

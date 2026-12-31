@@ -112,7 +112,7 @@ Tenant providers:
 - configuration-based tenants provider
 - store-based tenants provider
 
-The reference server enables configuration-based tenants and a custom tenant resolver pipeline using `CurrentUserTenantResolver`.
+The reference server enables configuration-based tenants, `UseTenantHttpRouting`, and a tenant resolver pipeline of `RoutePrefixTenantResolver` (HTTP prefix such as `/tenant-1/workflows/...`) and `CurrentUserTenantResolver` (authenticated user).
 
 ## ASP.NET Core Tenant Routing
 
