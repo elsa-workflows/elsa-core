@@ -136,6 +136,39 @@ public class DefaultElsaTokenServiceTests
         Assert.Contains(refreshJwt.Claims, x => x.Type == CustomClaimTypes.SessionId);
     }
 
+    [Fact(DisplayName = "Grant claims supplied as additional claims are omitted from the refresh token")]
+    public async Task AdditionalGrantClaimsAreAccessTokenOnly()
+    {
+        // Arrange
+        var service = CreateService();
+        var context = new TokenIssuanceContext(
+            new User { Id = "user-1", Name = "alice" },
+            [],
+            [],
+            [
+                new Claim(ClaimTypes.Role, "operator"),
+                new Claim("role", "supervisor"),
+                new Claim(PermissionNames.ClaimType, "workflows:read"),
+                new Claim(PermissionStampCalculator.ClaimType, "stamp-1"),
+                new Claim("department", "claims")
+            ]);
+
+        // Act
+        var accessJwt = new JsonWebTokenHandler().ReadJsonWebToken((await service.IssueAccessTokenAsync(context)).Token);
+        var refreshJwt = new JsonWebTokenHandler().ReadJsonWebToken((await service.IssueRefreshTokenAsync(context)).Token);
+
+        // Assert
+        Assert.Contains(accessJwt.Claims, x => x.Type is ClaimTypes.Role or "role" && x.Value == "operator");
+        Assert.Contains(accessJwt.Claims, x => x.Type is ClaimTypes.Role or "role" && x.Value == "supervisor");
+        Assert.Contains(accessJwt.Claims, x => x.Type == PermissionNames.ClaimType && x.Value == "workflows:read");
+        Assert.Contains(accessJwt.Claims, x => x.Type == PermissionStampCalculator.ClaimType && x.Value == "stamp-1");
+        Assert.Contains(accessJwt.Claims, x => x.Type == "department" && x.Value == "claims");
+        Assert.DoesNotContain(refreshJwt.Claims, x => x.Type is ClaimTypes.Role or "role");
+        Assert.DoesNotContain(refreshJwt.Claims, x => x.Type == PermissionNames.ClaimType);
+        Assert.DoesNotContain(refreshJwt.Claims, x => x.Type == PermissionStampCalculator.ClaimType);
+        Assert.Contains(refreshJwt.Claims, x => x.Type == "department" && x.Value == "claims");
+    }
+
     [Fact(DisplayName = "A zero-grant token carries the permissions sentinel, not an omitted claim")]
     public async Task ZeroGrantsEmitTheEmptySetSentinel()
     {

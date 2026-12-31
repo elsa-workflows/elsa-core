@@ -115,8 +115,9 @@ public sealed class DefaultElsaTokenService(ISystemClock systemClock, IOptions<I
         return permissions.Select(permission => new Claim(PermissionNames.ClaimType, permission));
     }
 
-    // Refresh tokens keep additional claims that are not grants. The permission stamp is a grant
-    // fingerprint, so it follows the same access-only rule as role and permissions claims.
+    // Refresh tokens keep additional claims that are not grants. Role, permissions, and the
+    // permission stamp follow the same access-only rule whether they arrived via the dedicated
+    // collections or AdditionalClaims.
     private static bool KeepAdditionalClaim(Claim claim, bool includeGrantClaims)
     {
         if (claim.Type is TenantPrincipalClaims.BoundTenant or TenantPrincipalClaims.HostAdministrator)
@@ -124,6 +125,7 @@ public sealed class DefaultElsaTokenService(ISystemClock systemClock, IOptions<I
             return false;
         }
 
-        return includeGrantClaims || claim.Type != PermissionStampCalculator.ClaimType;
+        return includeGrantClaims ||
+               claim.Type is not (ClaimTypes.Role or "role" or PermissionNames.ClaimType or PermissionStampCalculator.ClaimType);
     }
 }
