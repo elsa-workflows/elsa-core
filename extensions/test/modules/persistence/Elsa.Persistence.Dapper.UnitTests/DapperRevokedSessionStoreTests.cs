@@ -52,10 +52,14 @@ public sealed class DapperRevokedSessionStoreTests : IDisposable
         Assert.False(await _revoker.IsRevokedAsync("session-b"));
 
         using (_tenantAccessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
+        {
             Assert.True(await _revoker.IsRevokedAsync("session-a"));
+        }
 
         using (_tenantAccessor.PushContext(null))
+        {
             Assert.True(await _revoker.IsRevokedAsync("session-a"));
+        }
     }
 
     [Fact]
