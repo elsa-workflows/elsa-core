@@ -125,6 +125,37 @@ public sealed class DapperRevokedSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ExtendingAcrossARoundedMillisecondStoresTheRequestedExpiry()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        var second = new DateTimeOffset(2026, 12, 31, 2, 0, 1, TimeSpan.Zero);
+        var stored = second.AddTicks(9999);
+        var requested = second.AddTicks(10010);
+
+        await _store.AddOrExtendAsync(Revocation("session-a", stored));
+        await _store.AddOrExtendAsync(Revocation("session-a", requested));
+
+        Assert.Equal(requested, ReadExpiresAt("session-a"));
+    }
+
+    [Fact]
+    public async Task SequentialAddOrExtendWithSubMillisecondExpiriesDoesNotThrow()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        var first = Now.AddHours(2).AddTicks(3);
+        var second = first.AddTicks(7);
+
+        var exception = await Record.ExceptionAsync(async () =>
+        {
+            await _store.AddOrExtendAsync(Revocation("session-a", first));
+            await _store.AddOrExtendAsync(Revocation("session-a", second));
+        });
+
+        Assert.Null(exception);
+        Assert.Equal(second, ReadExpiresAt("session-a"));
+    }
+
+    [Fact]
     public async Task ConcurrentAddsKeepTheLaterExpiry()
     {
         using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
@@ -200,6 +231,22 @@ public sealed class DapperRevokedSessionStoreTests : IDisposable
 
         await _store.DeleteExpiredAsync(expiresAt.AddMilliseconds(1));
         Assert.False(await _store.ExistsAsync(sessionId));
+    }
+
+    private DateTimeOffset ReadExpiresAt(string sessionId)
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        var value = connection.ExecuteScalar("SELECT ExpiresAt FROM RevokedSessions WHERE Id = @id", new { id = sessionId });
+        Assert.NotNull(value);
+        return value switch
+        {
+            DateTimeOffset dto => dto,
+            DateTime dt => dt.Kind == DateTimeKind.Unspecified
+                ? new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc))
+                : new DateTimeOffset(dt),
+            string s => DateTimeOffset.Parse(s),
+            _ => throw new InvalidCastException($"Cannot convert {value.GetType()} to DateTimeOffset.")
+        };
     }
 
     private static RevokedSession Revocation(string sessionId, DateTimeOffset expiresAt) =>

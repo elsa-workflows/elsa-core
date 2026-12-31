@@ -38,12 +38,14 @@ public class V3_13 : Migration
             .WithColumn("ExpiresAt").AsDateTimeOffset().NotNullable()
             .WithColumn("TenantId").AsString().Nullable();
 
+        // TEXT keeps the ISO timestamp Microsoft.Data.Sqlite writes for DateTimeOffset, including sub-millisecond
+        // ticks. DATETIME affinity would coerce that string to a julian day and round to the millisecond.
         IfDatabase("Sqlite")
             .Create
             .Table("RevokedSessions")
             .WithColumn("Id").AsString().PrimaryKey()
-            .WithColumn("RevokedAt").AsDateTime2().NotNullable()
-            .WithColumn("ExpiresAt").AsDateTime2().NotNullable()
+            .WithColumn("RevokedAt").AsString().NotNullable()
+            .WithColumn("ExpiresAt").AsString().NotNullable()
             .WithColumn("TenantId").AsString().Nullable();
 
         Create.Index(ExpiresAtIndex)

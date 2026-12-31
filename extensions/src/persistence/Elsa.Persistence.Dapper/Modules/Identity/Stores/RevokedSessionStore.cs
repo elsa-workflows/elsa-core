@@ -13,24 +13,50 @@ namespace Elsa.Persistence.Dapper.Modules.Identity.Stores;
 /// </summary>
 internal class DapperRevokedSessionStore(Store<RevokedSessionRecord> store) : IRevokedSessionStore
 {
-    // SQLite's julianday comparison is millisecond precision; a few extend/insert rounds is enough for a race.
+    // Concurrent writers of the same session can invalidate a compare-and-set; a few rounds is enough.
     private const int MaxAddOrExtendAttempts = 8;
 
     /// <inheritdoc />
     public async Task AddOrExtendAsync(RevokedSession revokedSession, CancellationToken cancellationToken = default)
     {
-        // Each write is conditional in the database, so a concurrent revocation of the same session can never replace
-        // a later expiry with an earlier one. An insert that loses to a concurrent one goes back to extending it.
+        // Insert first. On a duplicate key, compare the stored expiry in C# at full DateTimeOffset precision
+        // and update only when the row still has the expiry we just read. That keeps this store off SQLite's
+        // millisecond julianday comparison, which other Dapper stores still use via LessThan.
         for (var attempt = 0; attempt < MaxAddOrExtendAttempts; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (await TryExtendAsync(revokedSession, cancellationToken))
+            if (await TryAddAsync(revokedSession, cancellationToken))
             {
                 return;
             }
 
-            if (await TryAddAsync(revokedSession, cancellationToken))
+            var canWriteShared = SharedTenantWriteScope.IsGranted(typeof(RevokedSession));
+            var existing = await store.FindAsync(
+                q => q.Is(nameof(RevokedSessionRecord.Id), revokedSession.Id),
+                canWriteShared,
+                cancellationToken);
+
+            if (existing is null)
+            {
+                continue;
+            }
+
+            if (existing.ExpiresAt >= revokedSession.ExpiresAt)
+            {
+                return;
+            }
+
+            var record = Map(revokedSession);
+            var updated = await store.UpdateAsync(
+                record,
+                [x => x.ExpiresAt],
+                q => q.Is(nameof(RevokedSessionRecord.Id), record.Id)
+                    .Is(nameof(RevokedSessionRecord.ExpiresAt), existing.ExpiresAt),
+                canWriteShared,
+                cancellationToken);
+
+            if (updated > 0)
             {
                 return;
             }
@@ -56,27 +82,6 @@ internal class DapperRevokedSessionStore(Store<RevokedSessionRecord> store) : IR
         await store.DeleteAsync(q => q.LessThan(nameof(RevokedSessionRecord.ExpiresAt), now), SharedTenantWriteScope.IsGranted(typeof(RevokedSession)), cancellationToken);
     }
 
-    // Whether the session is now revoked until at least the specified expiry; false when it has no revocation.
-    private async Task<bool> TryExtendAsync(RevokedSession revokedSession, CancellationToken cancellationToken)
-    {
-        var record = Map(revokedSession);
-        var canWriteShared = SharedTenantWriteScope.IsGranted(typeof(RevokedSession));
-        var extended = await store.UpdateAsync(
-            record,
-            [x => x.ExpiresAt],
-            q => q.Is(nameof(RevokedSessionRecord.Id), record.Id).LessThan(nameof(RevokedSessionRecord.ExpiresAt), record.ExpiresAt),
-            canWriteShared,
-            cancellationToken);
-
-        if (extended > 0)
-        {
-            return true;
-        }
-
-        var existing = await store.FindAsync(q => q.Is(nameof(RevokedSessionRecord.Id), record.Id), canWriteShared, cancellationToken);
-        return existing is not null && IsAtOrBeyondStoredPrecision(existing.ExpiresAt, record.ExpiresAt);
-    }
-
     private async Task<bool> TryAddAsync(RevokedSession revokedSession, CancellationToken cancellationToken)
     {
         try
@@ -94,16 +99,8 @@ internal class DapperRevokedSessionStore(Store<RevokedSessionRecord> store) : IR
     {
         var canWriteShared = SharedTenantWriteScope.IsGranted(typeof(RevokedSession));
         var existing = await store.FindAsync(q => q.Is(nameof(RevokedSessionRecord.Id), revokedSession.Id), canWriteShared, cancellationToken);
-        return existing is not null && IsAtOrBeyondStoredPrecision(existing.ExpiresAt, revokedSession.ExpiresAt);
+        return existing is not null && existing.ExpiresAt >= revokedSession.ExpiresAt;
     }
-
-    // SQLite compares DateTimeOffset through julianday at millisecond precision, so two values in the same
-    // millisecond are stored as equal. Treating that as "already at or beyond" stops a retry that can never extend.
-    private static bool IsAtOrBeyondStoredPrecision(DateTimeOffset stored, DateTimeOffset requested) =>
-        TruncateToMilliseconds(stored) >= TruncateToMilliseconds(requested);
-
-    private static DateTimeOffset TruncateToMilliseconds(DateTimeOffset value) =>
-        new(value.UtcTicks / TimeSpan.TicksPerMillisecond * TimeSpan.TicksPerMillisecond, TimeSpan.Zero);
 
     private static RevokedSessionRecord Map(RevokedSession source) => new()
     {
