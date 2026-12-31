@@ -174,7 +174,13 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
     /// A delegate to configure the <see cref="WorkflowDispatcherOptions"/>.
     /// </summary>
     public Action<WorkflowDispatcherOptions> WorkflowDispatcherOptions { get; set; } = _ => { };
-    
+
+    /// <summary>
+    /// A delegate to configure the <see cref="TenantExecutionLimitOptions"/>: opt-in per-tenant limit on execution
+    /// time. Unset means unlimited.
+    /// </summary>
+    public Action<TenantExecutionLimitOptions> TenantExecutionLimitOptions { get; set; } = _ => { };
+
     /// <summary>
     /// A delegate to configure the <see cref="BookmarkQueuePurgeOptions"/>.
     /// </summary>
@@ -318,6 +324,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         Services.Configure(DistributedLockingOptions);
         Services.Configure(WorkflowInboxCleanupOptions);
         Services.Configure(WorkflowDispatcherOptions);
+        Services.AddOptions<TenantExecutionLimitOptions>().Configure(TenantExecutionLimitOptions).ValidateOnStart();
         Services.Configure(BookmarkQueuePurgeOptions);
         Services.Configure(BookmarkQueueWorkerOptions);
         // Execution log recording: the configuration section provides the base values, the feature delegate and the
@@ -399,6 +406,8 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             .AddScoped<IWorkflowMatcher, WorkflowMatcher>()
             .AddScoped<IWorkflowInvoker, WorkflowInvoker>()
             .AddScoped<IStimulusSender, StimulusSender>()
+            .AddSingleton<ITenantExecutionLimitResolver, TenantExecutionLimitResolver>()
+            .AddSingleton<IValidateOptions<TenantExecutionLimitOptions>, Elsa.Extensions.ValidateTenantExecutionLimitOptions>()
             .AddScoped<ITriggerBoundWorkflowService, TriggerBoundWorkflowService>()
             .AddScoped<IBookmarkBoundWorkflowService, BookmarkBoundWorkflowService>()
             .AddScoped<ITaskReporter, TaskReporter>()
