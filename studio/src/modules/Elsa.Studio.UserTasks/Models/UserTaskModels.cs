@@ -2,6 +2,12 @@ using System.Text.Json;
 
 namespace Elsa.Studio.UserTasks.Models;
 
+/// <summary>The UI hint of the user task input that lists the task's actions.</summary>
+public static class UserTaskInputUIHints
+{
+    public const string Actions = "user-task-actions";
+}
+
 public static class UserTaskScopes
 {
     public const string Assigned = "assigned";

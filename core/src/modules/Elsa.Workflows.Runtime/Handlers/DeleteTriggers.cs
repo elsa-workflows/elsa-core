@@ -85,7 +85,7 @@ public class DeleteTriggers(ITriggerIndexer triggerIndexer, ILogger<DeleteTrigge
     /// </param>
     /// <param name="cancellationToken">The cancellation token.</param>
     private Task ReconcileTenantCopiesAsync(ICollection<string> definitionIds, bool byDefinitionId, CancellationToken cancellationToken) =>
-        definitionIds.Count > 0 && TriggerIndexer.AsTriggerIndexer(triggerIndexer, logger) is { } indexer
+        definitionIds.Count > 0 && TriggerIndexer.AsSharedTriggerReconciler(triggerIndexer, logger) is { } indexer
             ? indexer.ReconcileTenantCopiesAfterDeletionAsync(definitionIds, byDefinitionId, cancellationToken)
             : Task.CompletedTask;
 

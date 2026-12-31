@@ -25,7 +25,7 @@ using Elsa.Common.Serialization;
 namespace Elsa.Workflows.Runtime;
 
 /// <inheritdoc />
-public partial class TriggerIndexer : ITriggerIndexer
+public partial class TriggerIndexer : ITriggerIndexer, ISharedTriggerReconciler
 {
     private readonly IActivityVisitor _activityVisitor;
     private readonly IWorkflowDefinitionService _workflowDefinitionService;

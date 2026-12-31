@@ -7,7 +7,7 @@ import { useTranslation } from "@elsa-workflows/react-studio-sdk/localization";
 import { useCallback, useMemo, useState } from "react";
 import Link from "@elsa-workflows/react-studio-sdk/navigation/link";
 import { useRouter } from "@elsa-workflows/react-studio-sdk/navigation/index";
-import { ChevronDown, Copy, Download, Eye, FileUp, MoreHorizontal, Pencil, Play, Plus, Rocket, Trash2, Undo2 } from "lucide-react";
+import { ChevronDown, Copy, Download, Eye, FileUp, MoreHorizontal, Pencil, Play, Plus, Rocket, Trash2, Undo2, Workflow } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@elsa-workflows/react-studio-ui/badge";
 import { Button } from "@elsa-workflows/react-studio-ui/button";
@@ -22,6 +22,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@elsa-workflows/react-s
 import { DataTable, type DataTableColumn, type SortState } from "@elsa-workflows/react-studio-ui/common/data-table";
 import { useConfirm } from "@elsa-workflows/react-studio-ui/common/confirm-dialog";
 import { describeError, ErrorAlert } from "@elsa-workflows/react-studio-ui/common/error-alert";
+import { EmptyState } from "@elsa-workflows/react-studio-ui/common/empty-state";
 import { PageHeader } from "@elsa-workflows/react-studio-ui/common/page-header";
 import { SearchInput } from "@elsa-workflows/react-studio-ui/common/search-input";
 import { FilterChips } from "@elsa-workflows/react-studio-ui/common/filter-chips";
@@ -258,6 +259,22 @@ export function WorkflowDefinitionsListPage() {
     },
   ];
 
+  const mayCreate = canCreate && !listReadOnly;
+  const emptyMessage = search ? (
+    <div className="flex flex-col items-center gap-2">
+      <span>{_t("No workflows match your search.")}</span>
+      <Button variant="outline" size="sm" onClick={() => url.set({ search: undefined, page: 0 })}>{_t("Clear search")}</Button>
+    </div>
+  ) : scope !== "all" ? _t("No workflows match this filter.") : latest.data?.totalCount ? undefined : (
+    <EmptyState
+      icon={Workflow}
+      title={_t("No workflows yet")}
+      description={mayCreate ? _t("No workflow definitions yet. Create one to get started.") : undefined}
+      action={mayCreate && <Button onClick={() => setCreateOpen(true)}><Plus /> {_t("Create your first workflow")}</Button>}
+      className="border-0 bg-transparent"
+    />
+  );
+
   return (
     <div className="flex flex-col gap-3">
       <PageHeader
@@ -336,7 +353,7 @@ export function WorkflowDefinitionsListPage() {
         rows={latest.data?.items ?? []}
         rowKey={(d) => d.definitionId}
         isLoading={latest.isFetching}
-        emptyMessage={search ? _t("No workflows match your search.") : _t("No workflow definitions yet. Create one to get started.")}
+        emptyMessage={emptyMessage}
         selection={{ selected, onChange: setSelected, rowLabel: d => d.name || d.definitionId }}
         sort={sort}
         onSortChange={(s) => url.set({ orderBy: s.key, orderDirection: s.direction })}

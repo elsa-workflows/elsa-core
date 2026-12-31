@@ -117,6 +117,8 @@ services
             .UseJavaScript(options =>
             {
                 options.AllowClrAccess = configuration.GetValue("JavaScript:AllowClrAccess", false);
+                options.AllowLiveHttpRequestAccess = configuration.GetValue("JavaScript:AllowLiveHttpRequestAccess", false);
+                options.AllowLiveDataSetAccess = configuration.GetValue("JavaScript:AllowLiveDataSetAccess", false);
                 options.ConfigureEngine(engine =>
                 {
                     engine.Execute("function greet(name) { return `Hello ${name}!`; }");
@@ -138,7 +140,11 @@ services
                     });
                 };
             })
-            .UseLiquid(liquid => liquid.FluidOptions = options => options.Encoder = HtmlEncoder.Default)
+            .UseLiquid(liquid => liquid.FluidOptions = options =>
+            {
+                options.Encoder = HtmlEncoder.Default;
+                options.AllowLiveHttpRequestAccess = configuration.GetValue("Liquid:AllowLiveHttpRequestAccess", false);
+            })
             .UseHttp(http =>
             {
                 http.ConfigureHttpOptions = options => configuration.GetSection("Http").Bind(options);

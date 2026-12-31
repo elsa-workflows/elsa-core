@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare packed NuGet IDs with the expected versioned consolidated set.
 
-Every publisher runs this same script before any push, all in packages.yml: the 3.10.0 nuget.org promote and
-the candidate-promotion Feedz and nuget.org jobs (promote_candidate_version).
+Every publisher runs this same script before any push, all in packages.yml: the unpinned GitHub Release
+rebuild publisher and the candidate-promotion Feedz (dispatch) and nuget.org (GitHub Release) jobs.
 The package directory arrives as:
 
     PACKAGES_DIR   directory containing the produced .nupkg files
@@ -22,6 +22,8 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+
+from release_trains import id_set_name
 
 # Same release-version shape as validate_packages_publication_selection.RELEASE_TAG.
 PACKAGE_FILE = re.compile(r"(.+)\.[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?\.nupkg")
@@ -57,11 +59,19 @@ def is_stable_310(version: str) -> bool:
     return bool(STABLE_310.fullmatch(version))
 
 
+def train_is_312(version: str) -> bool:
+    """True for a stable or preview 3.12 candidate, which ships the React Studio Preview packages."""
+    return id_set_name(version) == "validate_packages_id_set_312.txt"
+
+
 def expected_ids_file(version: str | None) -> Path:
     if version is None or is_stable_310(version):
         return DEFAULT_EXPECTED
     if STABLE_311.fullmatch(version):
         return EXPECTED_311
+    train_id_set = id_set_name(version)
+    if train_id_set is not None:
+        return Path(__file__).with_name(train_id_set)
     if version:
         versioned = Path(__file__).with_name(f"validate_packages_id_set_{version.replace('.', '_')}.txt")
         if versioned.is_file():
@@ -289,7 +299,7 @@ def main() -> int:
     if excluded:
         errors.extend(exclusion_dependency_errors(packages, set(excluded)))
     errors.extend(studio_content_errors(packages))
-    if version and STABLE_311.fullmatch(version):
+    if version and (STABLE_311.fullmatch(version) or train_is_312(version)):
         errors.extend(react_preview_errors(packages))
     for error in errors:
         print(error, file=sys.stderr)

@@ -73,16 +73,19 @@ public class SqlQuery : Activity
         if (string.IsNullOrWhiteSpace(query))
             return;
 
+        var client = Client.GetOrDefault(context);
+        var connectionString = ConnectionString.GetOrDefault(context);
+
         // Get and execute the SQL evaluator.
         var evaluator = context.GetRequiredService<ISqlEvaluator>();
-        var evaluatedQuery = await evaluator.EvaluateAsync(query, context.ExpressionExecutionContext, new ExpressionEvaluatorOptions(), context.CancellationToken);
+        var evaluatedQuery = await evaluator.EvaluateAsync(query, context.ExpressionExecutionContext, new ExpressionEvaluatorOptions(), client, connectionString, context.CancellationToken);
 
         // Create client
         var factory = context.GetRequiredService<ISqlClientFactory>();
-        var client = factory.CreateClient(Client.GetOrDefault(context), ConnectionString.GetOrDefault(context));
+        var sqlClient = factory.CreateClient(client, connectionString);
 
         // Execute query
-        var results = await client.ExecuteQueryAsync(evaluatedQuery);
+        var results = await sqlClient.ExecuteQueryAsync(evaluatedQuery);
         context.Set(Results, results);
 
         await CompleteAsync(context);

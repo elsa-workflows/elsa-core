@@ -4,11 +4,39 @@ using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Handlers;
 using Elsa.Workflows.Runtime.Stores;
+using NSubstitute;
 
 namespace Elsa.Workflows.Runtime.UnitTests.Handlers;
 
 public class DeleteBookmarkQueueItemsTests
 {
+    [Fact]
+    public async Task HandleAsync_DeletesEachStoreOnceForAllDeletedInstances()
+    {
+        var ids = new[] { "instance-1", "instance-2", "instance-3" };
+        var queueStore = Substitute.For<IBookmarkQueueStore>();
+        var deadLetterStore = Substitute.For<IBookmarkQueueDeadLetterStore>();
+        var handler = new DeleteBookmarkQueueItems(queueStore, deadLetterStore);
+
+        await handler.HandleAsync(new WorkflowInstancesDeleting(ids), CancellationToken.None);
+
+        // One set-based delete per store, not one per instance, and still tenant-scoped (see #9445).
+        await queueStore.Received(1).DeleteAsync(
+            Arg.Is<BookmarkQueueFilter>(f =>
+                f.WorkflowInstanceId == null
+                && f.WorkflowInstanceIds != null
+                && f.WorkflowInstanceIds.SequenceEqual(ids)
+                && !f.TenantAgnostic),
+            Arg.Any<CancellationToken>());
+        await deadLetterStore.Received(1).DeleteAsync(
+            Arg.Is<BookmarkQueueDeadLetterFilter>(f =>
+                f.WorkflowInstanceId == null
+                && f.WorkflowInstanceIds != null
+                && f.WorkflowInstanceIds.SequenceEqual(ids)
+                && !f.TenantAgnostic),
+            Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task HandleAsync_DeletesQueueAndDeadLetterItemsForTheDeletedInstanceOnly()
     {

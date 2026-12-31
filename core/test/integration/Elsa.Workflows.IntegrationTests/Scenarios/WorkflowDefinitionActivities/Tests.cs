@@ -31,6 +31,21 @@ public class Tests
         Assert.Contains(expectedOutput, lines);
     }
 
+    [Fact]
+    public async Task Should_PreserveSharedInputAndOutputName_When_RunningWorkflowAsActivity()
+    {
+        // Populate registries.
+        await _services.PopulateRegistriesAsync();
+
+        // Run the workflow.
+        await _services.RunWorkflowUntilEndAsync("parent-with-colliding-io");
+
+        // Assert - the child read its input and the parent read the output declared under the same name.
+        var lines = _capturingTextWriter.Lines.ToList();
+        Assert.Contains("Child got: input value", lines);
+        Assert.Contains("Parent got: input value processed", lines);
+    }
+
     public static IEnumerable<object[]> WorkflowDefinitionActivityTestCases()
     {
         yield return ["parent-with-input", "Hello from parent!"];

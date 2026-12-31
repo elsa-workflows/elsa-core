@@ -414,25 +414,26 @@ public class LocalWorkflowClientTests
     }
 
     [Fact]
-    public async Task RunInstanceAsync_PassesTheInstanceTenantToTheRunner()
+    public async Task RunInstanceAsync_PassesTheInstanceTenantCarriedByTheState()
     {
         var client = CreateClient();
         var instance = CreateRunningInstance();
         instance.TenantId = "tenant-a";
+        instance.WorkflowState.TenantId = "tenant-a";
         _workflowInstanceManager.FindByIdAsync("test-workflow-instance-id", Arg.Any<CancellationToken>()).Returns(instance);
         SetupWorkflowGraph("test-definition");
-        RunWorkflowOptions? observedOptions = null;
+        WorkflowState? observedState = null;
         _workflowRunner.RunAsync(Arg.Any<WorkflowGraph>(), Arg.Any<WorkflowState>(), Arg.Any<RunWorkflowOptions>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
-                observedOptions = call.Arg<RunWorkflowOptions>();
+                observedState = call.Arg<WorkflowState>();
                 return new RunWorkflowResult(null!, instance.WorkflowState, new Workflow { Id = "test-definition" }, null, Journal.Empty);
             });
 
         await client.RunInstanceAsync(new RunWorkflowInstanceRequest());
 
-        Assert.NotNull(observedOptions);
-        Assert.Equal("tenant-a", observedOptions!.TenantId);
+        Assert.NotNull(observedState);
+        Assert.Equal("tenant-a", observedState!.TenantId);
     }
 
     [Theory]

@@ -33,4 +33,8 @@
         <ProjectReference Include="../../../../core/src/clients/Elsa.Api.Client/Elsa.Api.Client.csproj"/>
     </ItemGroup>
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="Elsa.Studio.Core.Tests" />
+    </ItemGroup>
+
 </Project>

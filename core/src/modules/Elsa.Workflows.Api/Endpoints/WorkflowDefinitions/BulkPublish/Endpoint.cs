@@ -54,7 +54,11 @@ internal class BulkPublish(
         {
             DefinitionIds = request.DefinitionIds,
             VersionOptions = VersionOptions.LatestOrPublished
-        }, cancellationToken: cancellationToken)).Select(version => version.ShallowClone()).ToArray();
+        }, cancellationToken: cancellationToken))
+            .Select(version => version.ShallowClone())
+            .GroupBy(version => version.DefinitionId, StringComparer.Ordinal)
+            .SelectMany(versions => versions.SelectPublishTargets())
+            .ToArray();
         if (!await authorizationService.CanMutateAsync(User, targets))
         {
             await Send.ForbiddenAsync(cancellationToken);

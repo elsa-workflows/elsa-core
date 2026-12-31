@@ -191,6 +191,25 @@ public sealed class RoleEditorSurfaceTests : BunitContext, IAsyncLifetime
     }
 
     [Fact]
+    public void CreateSurface_WhenCreateAccessOpensAfterTheFirstLoad_FetchesThePermissionCatalog()
+    {
+        var permissions = new StubPermissionsApi { Response = IdentityCatalog() };
+        Register(new StubRolesApi(), permissions);
+        var deniedCreate = new RoleAdministrationAccess(
+            RoleAdministrationAccessState.Ready, CanView: true, CanCreate: false, CanUpdate: false, CanDelete: false);
+
+        var cut = Render<RoleEditorSurface>(parameters => parameters.Add(x => x.Access, deniedCreate));
+        cut.WaitForAssertion(() => Assert.Contains("cannot create a role", cut.Markup, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(0, permissions.ListCalls);
+        Assert.Empty(cut.FindAll("input[aria-label='identity/roles:view']"));
+
+        cut.Render(parameters => parameters.Add(x => x.Access, ReadyAccess));
+
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("input[aria-label='identity/roles:view']")));
+        Assert.Equal(1, permissions.ListCalls);
+    }
+
+    [Fact]
     public void CreateSurfaceSendsNormalizedGrantsOnceAndNavigatesToCreatedRole()
     {
         var roles = new StubRolesApi
@@ -828,8 +847,13 @@ public sealed class RoleEditorSurfaceTests : BunitContext, IAsyncLifetime
     private sealed class StubPermissionsApi : IPermissionsApi
     {
         public PermissionCatalogResponse Response { get; set; } = new();
+        public int ListCalls { get; private set; }
 
-        public Task<PermissionCatalogResponse> ListAsync(CancellationToken cancellationToken = default) => Task.FromResult(Response);
+        public Task<PermissionCatalogResponse> ListAsync(CancellationToken cancellationToken = default)
+        {
+            ListCalls++;
+            return Task.FromResult(Response);
+        }
 
         public Task<PermissionReachResponse> GetReachAsync(string resource, CancellationToken cancellationToken = default) =>
             Task.FromResult(new PermissionReachResponse { Resource = resource, Covers = ["workflows/definitions"], Count = 1 });

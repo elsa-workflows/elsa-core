@@ -2,7 +2,7 @@
 @inject ILocalizer Localizer
 
 <CascadingValue Value="ExpressionDescriptorProvider">
-    <MudTabs Elevation="0" ApplyEffectsToContainer="true" ActivePanelIndexChanged="@OnActivePanelIndexChanged">
+    <MudTabs Elevation="0" ApplyEffectsToContainer="true" MinimumTabWidth="100px" ActivePanelIndexChanged="@OnActivePanelIndexChanged">
         @{ var tabAttributes = ActivityTabAttributes; }
 
         @foreach (var tab in Tabs.Where(x => x.IsVisible(tabAttributes)))

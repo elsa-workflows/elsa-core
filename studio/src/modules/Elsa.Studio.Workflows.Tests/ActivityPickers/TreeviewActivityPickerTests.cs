@@ -38,6 +38,18 @@ public sealed class TreeviewActivityPickerTests : BunitContext, IAsyncLifetime
     async Task IAsyncLifetime.DisposeAsync() => await base.DisposeAsync();
 
     [Fact]
+    public void ActivitiesTabIsNarrowerThanMudBlazorDefaultSoTheLabelFitsA1280Pane()
+    {
+        Render<MudPopoverProvider>();
+        var cut = Render<ActivityPicker>();
+        var tabs = cut.FindComponent<MudTabs>();
+
+        Assert.Equal("100px", tabs.Instance.MinimumTabWidth);
+        Assert.Contains("Activities", cut.Find(".mud-tab").TextContent);
+        Assert.Contains("min-width:100px", (cut.Find(".mud-tab").GetAttribute("style") ?? string.Empty).Replace(" ", ""), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void ClickingCategoryLabel_TogglesItsExpansion()
     {
         Render<MudPopoverProvider>();

@@ -28,6 +28,7 @@
         <ProjectReference Include="../../../../src/caching/Elsa.Caching.Distributed.MassTransit/Elsa.Caching.Distributed.MassTransit.csproj" />
         <ProjectReference Include="../../../../src/runtimes/Elsa.Workflows.Runtime.ProtoActor/Elsa.Workflows.Runtime.ProtoActor.csproj" />
         <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.AzureServiceBus/Elsa.ServiceBus.AzureServiceBus.csproj" />
+        <ProjectReference Include="../../../../../core/src/modules/Elsa.Tenants/Elsa.Tenants.csproj" />
         <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.MassTransit.AzureServiceBus/Elsa.ServiceBus.MassTransit.AzureServiceBus.csproj" />
         <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.MassTransit.RabbitMq/Elsa.ServiceBus.MassTransit.RabbitMq.csproj" />
         <ProjectReference Include="../../../../src/servicebus/Elsa.ServiceBus.MassTransit/Elsa.ServiceBus.MassTransit.csproj" />

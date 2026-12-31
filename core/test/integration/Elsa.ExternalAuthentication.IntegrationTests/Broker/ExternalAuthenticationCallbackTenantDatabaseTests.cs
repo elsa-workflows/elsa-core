@@ -259,7 +259,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         using (accessor.PushContext(acme))
         {
             await stateStore.PutAsync("PreviewStart", start.HandleHash, start, start.ExpiresAt);
-            var authorized = await harness.Service.AuthorizeAsync(handle);
+            var authorized = await harness.Service.AuthorizeAsync(handle, "acme");
             Assert.IsType<PreviewAuthorizeResult.Redirect>(authorized);
         }
 
@@ -275,8 +275,8 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         Assert.Null(accessor.Tenant);
     }
 
-    [Fact(DisplayName = "A preview authorize with no tenant header looks up PreviewStart in the tenant database")]
-    public async Task AuthorizeAsync_WhenTenantHeaderIsMissing_UsesTheTenantDatabase()
+    [Fact(DisplayName = "A preview authorize for a tenant looks up PreviewStart in the tenant database")]
+    public async Task AuthorizeAsync_WhenAuthorizedForATenant_LooksUpPreviewStartInTheTenantDatabase()
     {
         var accessor = new DefaultTenantAccessor();
         var acme = TenantWithDatabase("acme", "Tenant-Acme-Database");
@@ -293,7 +293,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         log.Clear();
         Assert.Null(accessor.Tenant);
 
-        var result = await harness.Service.AuthorizeAsync(handle);
+        var result = await harness.Service.AuthorizeAsync(handle, "acme");
 
         Assert.IsType<PreviewAuthorizeResult.Redirect>(result);
         Assert.Equal(["Tenant-Acme-Database"], log.OnTake);
@@ -320,7 +320,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         log.Clear();
         Assert.Null(accessor.Tenant);
 
-        var result = await harness.Service.AuthorizeAsync(handle + "x");
+        var result = await harness.Service.AuthorizeAsync(handle + "x", "acme");
 
         Assert.IsType<PreviewAuthorizeResult.Invalid>(result);
         Assert.Empty(log.OnTake);
@@ -328,8 +328,8 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         Assert.Null(accessor.Tenant);
     }
 
-    [Fact(DisplayName = "A tenant mismatch between the preview handle and the stored PreviewStart is rejected")]
-    public async Task AuthorizeAsync_WhenStoredTenantIdDoesNotMatchHandle_FailsClosed()
+    [Fact(DisplayName = "A tenant mismatch between the authorize URL and the stored PreviewStart is rejected")]
+    public async Task AuthorizeAsync_WhenTheAuthorizeUrlTenantDoesNotMatchTheStoredPreviewStart_IsRejected()
     {
         var accessor = new DefaultTenantAccessor();
         var acme = TenantWithDatabase("acme", "Tenant-Acme-Database");
@@ -348,7 +348,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         log.Clear();
         Assert.Null(accessor.Tenant);
 
-        var result = await harness.Service.AuthorizeAsync(handle);
+        var result = await harness.Service.AuthorizeAsync(handle, "acme");
 
         Assert.IsType<PreviewAuthorizeResult.Invalid>(result);
         Assert.Equal(["Tenant-Acme-Database"], log.OnTake);
@@ -378,7 +378,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         log.Clear();
         Assert.Null(accessor.Tenant);
 
-        var result = await harness.Service.AuthorizeAsync(handle);
+        var result = await harness.Service.AuthorizeAsync(handle, Tenant.DefaultTenantId);
 
         Assert.IsType<PreviewAuthorizeResult.Redirect>(result);
         Assert.Equal(["Default-Database"], log.OnTake);
@@ -406,7 +406,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         log.Clear();
         Assert.Null(accessor.Tenant);
 
-        var result = await harness.Service.AuthorizeAsync(started.Handle);
+        var result = await harness.Service.AuthorizeAsync(started.Handle, "acme");
 
         Assert.IsType<PreviewAuthorizeResult.Redirect>(result);
         Assert.Equal(["Tenant-Acme-Database"], log.OnTake);
@@ -434,7 +434,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         log.Clear();
         Assert.Null(accessor.Tenant);
 
-        var result = await harness.Service.AuthorizeAsync(handle);
+        var result = await harness.Service.AuthorizeAsync(handle, "acme");
 
         Assert.IsType<PreviewAuthorizeResult.Invalid>(result);
         Assert.Equal(["Tenant-Acme-Database"], log.OnTake);
@@ -460,7 +460,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         log.Clear();
         Assert.Null(accessor.Tenant);
 
-        var result = await harness.Service.AuthorizeAsync(handle);
+        var result = await harness.Service.AuthorizeAsync(handle, "unknown");
 
         Assert.IsType<PreviewAuthorizeResult.Invalid>(result);
         Assert.Empty(log.OnTake);
@@ -468,7 +468,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         Assert.Null(accessor.Tenant);
     }
 
-    [Fact(DisplayName = "A max-length tenant id still authorizes, and its route segment length is measured")]
+    [Fact(DisplayName = "A max-length tenant id still authorizes, and the authorize route segment stays under the URL segment limit")]
     public async Task InitiateAsync_WhenTenantIdIsMaxLength_MeasuresAuthorizeRouteSegmentLength()
     {
         // Connection management cursors cap tenant ids at 256 characters.
@@ -492,16 +492,191 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         log.Clear();
         Assert.Null(accessor.Tenant);
 
-        var result = await harness.Service.AuthorizeAsync(started.Handle);
+        var result = await harness.Service.AuthorizeAsync(started.Handle, tenantId);
 
         Assert.IsType<PreviewAuthorizeResult.Redirect>(result);
         Assert.Equal(["Tenant-Long-Database"], log.OnTake);
         Assert.DoesNotContain("Host-Database", log.All);
         Assert.Null(accessor.Tenant);
-        // The authorize URL puts this escaped handle in a route segment (PreviewSignInEndpoints.cs:53, 61).
-        // A 256-character tenant id produces a segment well above the IIS/HTTP.sys 260-character limit
-        // (539 characters under EphemeralDataProtectionProvider on net10.0). Not asserted here; follow-up needed.
-        Assert.True(segmentLength > 0, $"escaped preview authorize route segment is {segmentLength} characters");
+        // The authorize URL puts the escaped handle in a route segment (PreviewSignInEndpoints.cs) and the tenant
+        // id in the query. The segment must stay under the IIS/HTTP.sys 260-character default limit for every
+        // tenant id (#9342); the query's 2048-character default leaves room for the 256-character tenant id.
+        Assert.True(segmentLength <= 260, $"escaped preview authorize route segment is {segmentLength} characters");
+    }
+
+    [Fact(DisplayName = "A preview handle issued before the tenant left the handle still authorizes")]
+    public async Task AuthorizeAsync_WhenHandleWasIssuedWithTheTenantInside_StillAuthorizes()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var acme = TenantWithDatabase("acme", "Tenant-Acme-Database");
+        var log = new AmbientDatabaseLog(accessor);
+        var clock = new TestClock();
+        var stateStore = new RecordingStateStore(new InMemoryExternalAuthenticationStateStore(clock), log);
+        var hasher = new HmacExternalAuthenticationHandleHasher();
+        var harness = CreatePreviewService(new BrokerSecurityTests.RecordingAdapter(), accessor, acme, stateStore, hasher, clock);
+        // A handle from the previous format, whose protected payload prefixes the nonce with the tenant id.
+        var (handle, start) = SeedPreviewStart(harness.CallbackTenant, hasher, acme, clock, "acme", legacyFormat: true);
+
+        using (accessor.PushContext(acme))
+            await stateStore.PutAsync("PreviewStart", start.HandleHash, start, start.ExpiresAt);
+
+        log.Clear();
+        Assert.Null(accessor.Tenant);
+
+        var result = await harness.Service.AuthorizeAsync(handle, "acme");
+
+        Assert.IsType<PreviewAuthorizeResult.Redirect>(result);
+        Assert.Equal(["Tenant-Acme-Database"], log.OnTake);
+        Assert.DoesNotContain("Host-Database", log.All);
+        Assert.Null(accessor.Tenant);
+    }
+
+    [Fact(DisplayName = "A preview authorize for another existing tenant than the one the handle was issued for is rejected without reading the issued tenant's record")]
+    public async Task AuthorizeAsync_WhenTheQueryTenantDiffersFromTheIssuedTenant_IsRejectedWithoutReadingTheIssuedTenantsRecord()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var acme = TenantWithDatabase("acme", "Tenant-Acme-Database");
+        var other = TenantWithDatabase("other", "Tenant-Other-Database");
+        var log = new AmbientDatabaseLog(accessor);
+        var clock = new TestClock();
+        var stateStore = new RecordingStateStore(new InMemoryExternalAuthenticationStateStore(clock), log);
+        var hasher = new HmacExternalAuthenticationHandleHasher();
+        var harness = CreatePreviewService(new BrokerSecurityTests.RecordingAdapter(), accessor, acme, stateStore, hasher, clock, other);
+        var (handle, start) = SeedPreviewStart(harness.CallbackTenant, hasher, acme, clock);
+
+        using (accessor.PushContext(acme))
+            await stateStore.PutAsync("PreviewStart", start.HandleHash, start, start.ExpiresAt);
+
+        log.Clear();
+        Assert.Null(accessor.Tenant);
+
+        var wrongTenant = await harness.Service.AuthorizeAsync(handle, "other");
+
+        Assert.IsType<PreviewAuthorizeResult.Invalid>(wrongTenant);
+        Assert.Equal(["Tenant-Other-Database"], log.OnTake);
+        Assert.DoesNotContain("Tenant-Acme-Database", log.OnTake);
+        Assert.DoesNotContain("Host-Database", log.All);
+        Assert.Null(accessor.Tenant);
+
+        // The in-memory store is not partitioned by tenant, so the wrong-tenant take consumed the one-time
+        // record; a correct authorize for the issued tenant now finds nothing. This pins the stored-record
+        // rule: the store, not the URL, decides when the handle is spent.
+        var correctTenant = await harness.Service.AuthorizeAsync(handle, "acme");
+
+        Assert.IsType<PreviewAuthorizeResult.Invalid>(correctTenant);
+    }
+
+    [Fact(DisplayName = "A preview authorize with no tenant queries the default tenant database and is rejected for a handle issued for another tenant")]
+    public async Task AuthorizeAsync_WhenNoTenantIsQueried_TakesTheRecordFromTheDefaultTenantDatabaseAndIsRejected()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var acme = TenantWithDatabase("acme", "Tenant-Acme-Database");
+        var defaultTenant = TenantWithDatabase(Tenant.DefaultTenantId, "Default-Database");
+        var log = new AmbientDatabaseLog(accessor);
+        var clock = new TestClock();
+        var stateStore = new RecordingStateStore(new InMemoryExternalAuthenticationStateStore(clock), log);
+        var hasher = new HmacExternalAuthenticationHandleHasher();
+        var harness = CreatePreviewService(new BrokerSecurityTests.RecordingAdapter(), accessor, acme, stateStore, hasher, clock, defaultTenant);
+        var (handle, start) = SeedPreviewStart(harness.CallbackTenant, hasher, acme, clock);
+
+        using (accessor.PushContext(acme))
+            await stateStore.PutAsync("PreviewStart", start.HandleHash, start, start.ExpiresAt);
+
+        log.Clear();
+        Assert.Null(accessor.Tenant);
+
+        var result = await harness.Service.AuthorizeAsync(handle, null);
+
+        Assert.IsType<PreviewAuthorizeResult.Invalid>(result);
+        Assert.Equal(["Default-Database"], log.OnTake);
+        Assert.DoesNotContain("Host-Database", log.All);
+        Assert.Null(accessor.Tenant);
+
+        // The in-memory store is not partitioned by tenant, so the default-tenant take consumed the one-time
+        // record; a correct authorize for the issued tenant now finds nothing.
+        var correctTenant = await harness.Service.AuthorizeAsync(handle, "acme");
+
+        Assert.IsType<PreviewAuthorizeResult.Invalid>(correctTenant);
+    }
+
+    [Fact(DisplayName = "A previous-format handle queried with a tenant different from the one embedded in it is rejected without store access")]
+    public async Task AuthorizeAsync_WhenALegacyHandleIsQueriedWithADifferentTenant_IsRejectedWithoutStoreAccess()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var acme = TenantWithDatabase("acme", "Tenant-Acme-Database");
+        var other = TenantWithDatabase("other", "Tenant-Other-Database");
+        var log = new AmbientDatabaseLog(accessor);
+        var clock = new TestClock();
+        var stateStore = new RecordingStateStore(new InMemoryExternalAuthenticationStateStore(clock), log);
+        var hasher = new HmacExternalAuthenticationHandleHasher();
+        var harness = CreatePreviewService(new BrokerSecurityTests.RecordingAdapter(), accessor, acme, stateStore, hasher, clock, other);
+        var (handle, start) = SeedPreviewStart(harness.CallbackTenant, hasher, acme, clock, "acme", legacyFormat: true);
+
+        using (accessor.PushContext(acme))
+            await stateStore.PutAsync("PreviewStart", start.HandleHash, start, start.ExpiresAt);
+
+        log.Clear();
+        Assert.Null(accessor.Tenant);
+
+        var result = await harness.Service.AuthorizeAsync(handle, "other");
+
+        Assert.IsType<PreviewAuthorizeResult.Invalid>(result);
+        Assert.Empty(log.OnTake);
+        Assert.DoesNotContain("Host-Database", log.All);
+        Assert.Null(accessor.Tenant);
+    }
+
+    [Fact(DisplayName = "A previous-format handle with no tenant query authorizes for the tenant embedded in it")]
+    public async Task AuthorizeAsync_WhenALegacyHandleHasNoTenantQuery_UsesTheTenantEmbeddedInTheHandle()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var acme = TenantWithDatabase("acme", "Tenant-Acme-Database");
+        var log = new AmbientDatabaseLog(accessor);
+        var clock = new TestClock();
+        var stateStore = new RecordingStateStore(new InMemoryExternalAuthenticationStateStore(clock), log);
+        var hasher = new HmacExternalAuthenticationHandleHasher();
+        var harness = CreatePreviewService(new BrokerSecurityTests.RecordingAdapter(), accessor, acme, stateStore, hasher, clock);
+        var (handle, start) = SeedPreviewStart(harness.CallbackTenant, hasher, acme, clock, "acme", legacyFormat: true);
+
+        using (accessor.PushContext(acme))
+            await stateStore.PutAsync("PreviewStart", start.HandleHash, start, start.ExpiresAt);
+
+        log.Clear();
+        Assert.Null(accessor.Tenant);
+
+        var result = await harness.Service.AuthorizeAsync(handle, null);
+
+        Assert.IsType<PreviewAuthorizeResult.Redirect>(result);
+        Assert.Equal(["Tenant-Acme-Database"], log.OnTake);
+        Assert.DoesNotContain("Host-Database", log.All);
+        Assert.Null(accessor.Tenant);
+    }
+
+    [Fact(DisplayName = "The obsolete two-argument overload authorizes a previous-format handle for the tenant embedded in it")]
+    public async Task ObsoleteAuthorizeAsync_WhenALegacyHandleHasNoTenantQuery_UsesTheTenantEmbeddedInTheHandle()
+    {
+        var accessor = new DefaultTenantAccessor();
+        var acme = TenantWithDatabase("acme", "Tenant-Acme-Database");
+        var log = new AmbientDatabaseLog(accessor);
+        var clock = new TestClock();
+        var stateStore = new RecordingStateStore(new InMemoryExternalAuthenticationStateStore(clock), log);
+        var hasher = new HmacExternalAuthenticationHandleHasher();
+        var harness = CreatePreviewService(new BrokerSecurityTests.RecordingAdapter(), accessor, acme, stateStore, hasher, clock);
+        var (handle, start) = SeedPreviewStart(harness.CallbackTenant, hasher, acme, clock, "acme", legacyFormat: true);
+
+        using (accessor.PushContext(acme))
+            await stateStore.PutAsync("PreviewStart", start.HandleHash, start, start.ExpiresAt);
+
+        log.Clear();
+
+#pragma warning disable CS0618 // The overload under test is intentionally obsolete.
+        var result = await harness.Service.AuthorizeAsync(handle);
+#pragma warning restore CS0618
+
+        Assert.IsType<PreviewAuthorizeResult.Redirect>(result);
+        Assert.Equal(["Tenant-Acme-Database"], log.OnTake);
+        Assert.DoesNotContain("Host-Database", log.All);
+        Assert.Null(accessor.Tenant);
     }
 
     private static ExternalAuthenticationBroker CreateBroker(
@@ -542,7 +717,8 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         Tenant tenant,
         IExternalAuthenticationStateStore stateStore,
         IExternalAuthenticationHandleHasher hasher,
-        ISystemClock clock)
+        ISystemClock clock,
+        Tenant? additionalTenant = null)
     {
         var options = Microsoft.Extensions.Options.Options.Create(new ExternalAuthenticationOptions());
         var connection = new IdentityProviderConnection
@@ -586,7 +762,8 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
             new ServiceCollection().BuildServiceProvider(),
             NullLogger<IdentityProviderConnectionManagementService>.Instance);
         var dataProtection = new EphemeralDataProtectionProvider();
-        var callbackTenant = new ExternalAuthenticationCallbackTenant(dataProtection, new MapTenantFinder(tenant), accessor);
+        var tenantFinder = additionalTenant is null ? new MapTenantFinder(tenant) : new MapTenantFinder(tenant, additionalTenant);
+        var callbackTenant = new ExternalAuthenticationCallbackTenant(dataProtection, tenantFinder, accessor);
         return new PreviewHarness(
             new PreviewSignInService(
                 management,
@@ -612,7 +789,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         Tenant tenant,
         ISystemClock clock,
         string nonce = "preview-nonce")
-        => SeedPreviewStart(callbackTenant, hasher, tenant, clock, tenant.Id, nonce);
+        => SeedPreviewStart(callbackTenant, hasher, tenant, clock, tenant.Id, nonce, legacyFormat: false);
 
     private static (string Handle, BrokerTransaction Start) SeedPreviewStart(
         ExternalAuthenticationCallbackTenant callbackTenant,
@@ -620,9 +797,13 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
         Tenant tenant,
         ISystemClock clock,
         string? tenantId,
-        string nonce = "preview-nonce")
+        string nonce = "preview-nonce",
+        bool legacyFormat = false)
     {
-        var handle = callbackTenant.Protect(tenantId, nonce, TimeSpan.FromMinutes(10));
+        var issuedTenantId = ExternalAuthenticationCallbackTenant.Normalize(tenantId);
+        var handle = legacyFormat
+            ? callbackTenant.Protect(issuedTenantId, nonce, TimeSpan.FromMinutes(10))
+            : callbackTenant.ProtectNonce(nonce, TimeSpan.FromMinutes(10));
         var start = new BrokerTransaction
         {
             HandleHash = hasher.Hash(nonce),
@@ -630,7 +811,7 @@ public class ExternalAuthenticationCallbackTenantDatabaseTests
             ClientId = "administrator-a",
             CallbackUri = new Uri($"/external-authentication/previews/{Uri.EscapeDataString(handle)}/authorize", UriKind.Relative),
             ReturnPath = "/",
-            TenantId = ExternalAuthenticationCallbackTenant.Normalize(tenantId),
+            TenantId = issuedTenantId,
             ConnectionId = "connection-a",
             ConnectionMaterialRevision = "revision-a",
             PkceChallenge = string.Empty,

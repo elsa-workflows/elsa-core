@@ -26,10 +26,9 @@ internal class DeleteBookmarkQueueItems : INotificationHandler<WorkflowInstances
     /// <inheritdoc />
     public async Task HandleAsync(WorkflowInstancesDeleting notification, CancellationToken cancellationToken)
     {
-        foreach (var id in notification.Ids)
-        {
-            await _bookmarkQueueStore.DeleteAsync(new BookmarkQueueFilter { WorkflowInstanceId = id }, cancellationToken);
-            await _deadLetterStore.DeleteAsync(new BookmarkQueueDeadLetterFilter { WorkflowInstanceId = id }, cancellationToken);
-        }
+        // One set-based delete per store: a bulk or retention delete of many instances then costs
+        // two round trips instead of two per instance (see #9445). The filters stay tenant-scoped.
+        await _bookmarkQueueStore.DeleteAsync(new BookmarkQueueFilter { WorkflowInstanceIds = notification.Ids }, cancellationToken);
+        await _deadLetterStore.DeleteAsync(new BookmarkQueueDeadLetterFilter { WorkflowInstanceIds = notification.Ids }, cancellationToken);
     }
 }

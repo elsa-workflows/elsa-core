@@ -1,3 +1,4 @@
+using CShells.FastEndpoints.Features;
 using CShells.Features;
 using Elsa.Common.ShellFeatures;
 using Elsa.Extensions;
@@ -5,6 +6,7 @@ using Elsa.Labels.Contracts;
 using Elsa.Labels.Entities;
 using Elsa.Labels.Services;
 using Elsa.Platform.PackageManifest.Generator.Hints;
+using Elsa.ShellFeatures;
 using Elsa.Workflows.Management;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,9 +20,9 @@ namespace Elsa.Labels.ShellFeatures;
 [ShellFeature(
     DisplayName = "Labels",
     Description = "Enables functionality to tag workflows with labels",
-    DependsOn = [typeof(MediatorFeature)])]
+    DependsOn = [typeof(ElsaFastEndpointsFeature), typeof(MediatorFeature)])]
 [UsedImplicitly]
-public class LabelsFeature : IShellFeature
+public class LabelsFeature : IFastEndpointsShellFeature
 {
     /// <summary>
     /// A delegate that provides an instance of an implementation of <see cref="ILabelStore"/>.
