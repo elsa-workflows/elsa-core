@@ -6,6 +6,7 @@ using Elsa.Identity.Constants;
 using Elsa.Identity.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using JsonWebToken = Microsoft.IdentityModel.JsonWebTokens.JsonWebToken;
 
@@ -101,8 +102,15 @@ public class IdentityTokenOptions
                 identity.AddClaim(new(TenantPrincipalClaims.BoundTenant, tenantIds.SingleOrDefault().NormalizeTenantId()));
             }
 
+            if (string.Equals(requiredTokenUse, TokenUse.Access, StringComparison.Ordinal))
+            {
+                await RejectStalePermissionStampAsync(context);
+            }
+
             if (string.Equals(requiredTokenUse, TokenUse.Refresh, StringComparison.Ordinal))
+            {
                 await RejectRevokedSessionAsync(context);
+            }
         };
     }
 
@@ -119,6 +127,22 @@ public class IdentityTokenOptions
         LifetimeValidator = ValidateLifetime,
         NameClaimType = JwtRegisteredClaimNames.Name
     };
+
+    private static async Task RejectStalePermissionStampAsync(TokenValidatedContext context)
+    {
+        var stampOptions = context.HttpContext.RequestServices.GetService<IOptions<PermissionStampOptions>>()?.Value;
+        if (stampOptions is not { IsEnabled: true })
+        {
+            return;
+        }
+
+        var validator = context.HttpContext.RequestServices.GetRequiredService<PermissionStampValidator>();
+
+        if (!await validator.IsCurrentAsync(context.Principal!, context.HttpContext.RequestAborted))
+        {
+            context.Fail("The token's permissions are no longer current.");
+        }
+    }
 
     private static async Task RejectRevokedSessionAsync(TokenValidatedContext context)
     {

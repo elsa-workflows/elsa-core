@@ -54,9 +54,11 @@ public class IdentityFeature : IFastEndpointsShellFeature
         services.AddHostedService<HostedServices.IdentityBootstrapDiagnostic>();
         services.AddScoped<Services.RoleSecurityNotifier>();
         services.AddMemoryCache();
-        services.Configure<PermissionStampOptions>(_ => { });
+        services.AddOptions<PermissionStampOptions>()
+            .Configure<IServiceProvider>((stampOptions, serviceProvider) =>
+                serviceProvider.GetService<ShellConfiguration>()?.GetSection("Identity:PermissionStamp").Bind(stampOptions));
         services.AddScoped<Services.IPermissionStampCalculator, Services.PermissionStampCalculator>();
-        services.AddScoped<Services.PermissionStampValidator>();
+        services.AddScoped(sp => ActivatorUtilities.CreateInstance<Services.PermissionStampValidator>(sp));
 
         // Memory stores.
         services
