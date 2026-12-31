@@ -61,6 +61,10 @@ To re-check an access token's grants before it expires, bind `Identity:Permissio
 
 Access tokens already carry a permission stamp, so turning `IsEnabled` on applies to tokens already in use; it does not wait for the next refresh or for one access-token lifetime. While enabled, a node does at most one user read plus a roles read per user per `CacheLifetime`. The cache is per node. Leave the section unset, or `IsEnabled` false, to keep the previous behaviour.
 
+External sign-in tokens carry no stamp. They skip the check while `RequireStamp` is off. Do not enable `RequireStamp` on hosts that use external sign-in: those tokens are all rejected when it is on.
+
+A tenant created after a cached miss stays rejected for up to `CacheLifetime` (default 30 seconds). `DefaultTenantService` adds the default tenant (`""`) only when the provider returns no tenants. A host whose provider lists tenants but not `""` must list the default tenant if it still issues default-tenant tokens, or those stamped tokens are rejected once the check is on. The Dapper user store ignores `UserFilter.TenantId`, so tenant isolation there relies on the tenant scope.
+
 ## Signing out revokes the session
 
 `POST /identity/logout` revokes the caller's sign-in session: the refresh token it is given, and every refresh token issued in the same session, are refused by `/identity/refresh-token` with the same `401` as an invalid token. Access tokens are not revoked and stay valid until they expire. See [Signing Out](../wiki/identity-tenancy-security.md#signing-out) for the contract.

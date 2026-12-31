@@ -4,6 +4,7 @@ using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
 using Elsa.Identity.Models;
 using Elsa.Identity.Options;
+using Elsa.Identity.Providers;
 using MsOptions = Microsoft.Extensions.Options.Options;
 using Elsa.Identity.Services;
 using Elsa.Testing.Shared.Multitenancy;
@@ -232,6 +233,49 @@ public class PermissionStampValidatorTests
 
         // Assert
         await Assert.ThrowsAsync<InvalidOperationException>(act);
+    }
+
+    [Fact]
+    public async Task TheReleasedConstructorStillValidates()
+    {
+        // Arrange
+        UseUser("user-1", "stamp-a");
+#pragma warning disable CS0618
+        var validator = new PermissionStampValidator(
+            _userProvider,
+            _calculator,
+            _cache,
+            new TestTenantAccessor(),
+            MsOptions.Create(new PermissionStampOptions { IsEnabled = true }));
+#pragma warning restore CS0618
+
+        // Act
+        var accepted = await validator.IsCurrentAsync(Principal("stamp-a"));
+
+        // Assert
+        Assert.True(accepted);
+    }
+
+    [Fact]
+    public async Task ADefaultTenantUserWithANullTenantIdIsAccepted()
+    {
+        // Arrange
+        var user = new User { Id = "user-1", Name = SharedUserName };
+        var services = new ServiceCollection();
+        services.AddSingleton<IUserProvider>(new ConfigurationBasedUserProvider(MsOptions.Create(new UsersOptions { Users = [user] })));
+        services.AddSingleton(_calculator);
+        var provider = services.BuildServiceProvider();
+        _calculator.ComputeAsync(user, Arg.Any<CancellationToken>()).Returns(ValueTask.FromResult("stamp-a"));
+        var validator = new PermissionStampValidator(
+            _cache,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            MsOptions.Create(new PermissionStampOptions { IsEnabled = true }));
+
+        // Act
+        var accepted = await validator.IsCurrentAsync(Principal("stamp-a", tenantId: Tenant.DefaultTenantId));
+
+        // Assert
+        Assert.True(accepted);
     }
 
     [Fact]

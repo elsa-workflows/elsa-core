@@ -14,15 +14,58 @@ namespace Elsa.Identity.Services;
 
 /// <summary>Rejects a token whose permission stamp no longer matches the user's current grants.</summary>
 [UsedImplicitly]
-public class PermissionStampValidator(
-    IMemoryCache cache,
-    IServiceScopeFactory serviceScopeFactory,
-    IOptions<PermissionStampOptions> options,
-    ITenantScopeFactory? tenantScopeFactory = null,
-    ITenantService? tenantService = null,
-    ITenantsProvider? tenantsProvider = null,
-    ILogger<PermissionStampValidator>? logger = null)
+public class PermissionStampValidator
 {
+    private readonly IMemoryCache _cache;
+    private readonly IServiceScopeFactory? _serviceScopeFactory;
+    private readonly IOptions<PermissionStampOptions> _options;
+    private readonly ITenantScopeFactory? _tenantScopeFactory;
+    private readonly ITenantService? _tenantService;
+    private readonly ITenantsProvider? _tenantsProvider;
+    private readonly IUserProvider? _userProvider;
+    private readonly IPermissionStampCalculator? _calculator;
+    private readonly ILogger<PermissionStampValidator>? _logger;
+
+    /// <summary>
+    /// Initializes a new instance that looks the user up in the current scope.
+    /// </summary>
+    [Obsolete("Use the constructor that accepts IServiceScopeFactory so the lookup runs in a tenant scope. Removed in the next major version.")]
+    public PermissionStampValidator(
+        IUserProvider userProvider,
+        IPermissionStampCalculator calculator,
+        IMemoryCache cache,
+        ITenantAccessor tenantAccessor,
+        IOptions<PermissionStampOptions> options)
+    {
+        _userProvider = userProvider;
+        _calculator = calculator;
+        _cache = cache;
+        _options = options;
+        _ = tenantAccessor;
+    }
+
+    /// <summary>
+    /// Initializes a new instance that resolves the bound tenant and looks the user up in a tenant scope.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public PermissionStampValidator(
+        IMemoryCache cache,
+        IServiceScopeFactory serviceScopeFactory,
+        IOptions<PermissionStampOptions> options,
+        ITenantScopeFactory? tenantScopeFactory = null,
+        ITenantService? tenantService = null,
+        ITenantsProvider? tenantsProvider = null,
+        ILogger<PermissionStampValidator>? logger = null)
+    {
+        _cache = cache;
+        _serviceScopeFactory = serviceScopeFactory;
+        _options = options;
+        _tenantScopeFactory = tenantScopeFactory;
+        _tenantService = tenantService;
+        _tenantsProvider = tenantsProvider;
+        _logger = logger;
+    }
+
     /// <summary>
     /// Whether <paramref name="principal"/> still carries a current stamp. Returns <c>true</c> when the
     /// stamp is disabled. An absent stamp is accepted unless <see cref="PermissionStampOptions.RequireStamp"/>
@@ -30,7 +73,7 @@ public class PermissionStampValidator(
     /// </summary>
     public async ValueTask<bool> IsCurrentAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default)
     {
-        if (!options.Value.IsEnabled)
+        if (!_options.Value.IsEnabled)
         {
             return true;
         }
@@ -39,29 +82,31 @@ public class PermissionStampValidator(
 
         if (string.IsNullOrWhiteSpace(presented))
         {
-            if (!options.Value.RequireStamp)
+            if (!_options.Value.RequireStamp)
             {
                 return true;
             }
 
-            logger?.LogDebug("The token does not carry a permission stamp.");
+            _logger?.LogDebug("The token does not carry a permission stamp.");
             return false;
         }
 
         var tenantId = principal.FindFirst(TenantPrincipalClaims.BoundTenant)?.Value.NormalizeTenantId() ?? Tenant.DefaultTenantId;
         var userId = RefreshTokenSubject.FindUserId(principal);
         var userName = FindUserName(principal);
-        var cacheIdentity = userId ?? userName;
 
-        if (string.IsNullOrWhiteSpace(cacheIdentity))
+        if (string.IsNullOrWhiteSpace(userId) && string.IsNullOrWhiteSpace(userName))
         {
-            logger?.LogDebug("The token does not identify a user.");
+            _logger?.LogDebug("The token does not identify a user.");
             return false;
         }
 
-        var current = await cache.GetOrCreateAsync($"elsa:permission-stamp:access:{tenantId}:{cacheIdentity}", async entry =>
+        var cacheKey = !string.IsNullOrWhiteSpace(userId)
+            ? $"elsa:permission-stamp:access:{tenantId}:id:{userId}"
+            : $"elsa:permission-stamp:access:{tenantId}:name:{userName}";
+        var current = await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
-            entry.AbsoluteExpirationRelativeToNow = options.Value.CacheLifetime;
+            entry.AbsoluteExpirationRelativeToNow = _options.Value.CacheLifetime;
             return await ComputeCurrentStampAsync(userId, userName, tenantId, cancellationToken);
         });
 
@@ -72,7 +117,7 @@ public class PermissionStampValidator(
 
         if (!string.Equals(current, presented, StringComparison.Ordinal))
         {
-            logger?.LogDebug("The token's permission stamp does not match the user's current stamp.");
+            _logger?.LogDebug("The token's permission stamp does not match the user's current stamp.");
             return false;
         }
 
@@ -81,8 +126,13 @@ public class PermissionStampValidator(
 
     private async Task<string?> ComputeCurrentStampAsync(string? userId, string? userName, string tenantId, CancellationToken cancellationToken)
     {
+        if (_userProvider is not null && _calculator is not null)
+        {
+            return await ComputeStampFromUserAsync(_userProvider, _calculator, userId, userName, tenantId, cancellationToken);
+        }
+
         Tenant? tenant = null;
-        var hasTenantLookup = tenantService is not null || tenantsProvider is not null;
+        var hasTenantLookup = _tenantService is not null || _tenantsProvider is not null;
 
         if (hasTenantLookup)
         {
@@ -90,26 +140,26 @@ public class PermissionStampValidator(
 
             if (tenant is null)
             {
-                logger?.LogDebug("The token's tenant could not be resolved.");
+                _logger?.LogDebug("The token's tenant could not be resolved.");
                 return null;
             }
         }
 
-        if (tenantScopeFactory is not null)
+        if (_tenantScopeFactory is not null)
         {
-            await using var tenantScope = tenantScopeFactory.CreateScope(tenant);
+            await using var tenantScope = _tenantScopeFactory.CreateScope(tenant);
             return await ComputeStampInScopeAsync(tenantScope.ServiceProvider, userId, userName, tenantId, cancellationToken);
         }
 
-        await using var serviceScope = serviceScopeFactory.CreateAsyncScope();
+        await using var serviceScope = _serviceScopeFactory!.CreateAsyncScope();
         return await ComputeStampInScopeAsync(serviceScope.ServiceProvider, userId, userName, tenantId, cancellationToken);
     }
 
     private async Task<Tenant?> FindTenantAsync(string tenantId, CancellationToken cancellationToken)
     {
-        if (tenantService is not null)
+        if (_tenantService is not null)
         {
-            var tenant = await tenantService.FindAsync(tenantId, cancellationToken);
+            var tenant = await _tenantService.FindAsync(tenantId, cancellationToken);
 
             if (tenant is not null)
             {
@@ -117,9 +167,9 @@ public class PermissionStampValidator(
             }
         }
 
-        if (tenantsProvider is not null)
+        if (_tenantsProvider is not null)
         {
-            return await tenantsProvider.FindAsync(TenantFilter.ById(tenantId), cancellationToken);
+            return await _tenantsProvider.FindAsync(TenantFilter.ById(tenantId), cancellationToken);
         }
 
         return null;
@@ -134,11 +184,22 @@ public class PermissionStampValidator(
     {
         var userProvider = services.GetRequiredService<IUserProvider>();
         var calculator = services.GetRequiredService<IPermissionStampCalculator>();
+        return await ComputeStampFromUserAsync(userProvider, calculator, userId, userName, tenantId, cancellationToken);
+    }
+
+    private async Task<string?> ComputeStampFromUserAsync(
+        IUserProvider userProvider,
+        IPermissionStampCalculator calculator,
+        string? userId,
+        string? userName,
+        string tenantId,
+        CancellationToken cancellationToken)
+    {
         var user = await userProvider.FindAsync(CreateFilter(userId, userName, tenantId), cancellationToken);
 
         if (user is null)
         {
-            logger?.LogDebug("The token's user could not be resolved.");
+            _logger?.LogDebug("The token's user could not be resolved.");
             return null;
         }
 
@@ -147,12 +208,14 @@ public class PermissionStampValidator(
 
     private static UserFilter CreateFilter(string? userId, string? userName, string tenantId)
     {
+        var tenantIdOnFilter = tenantId == Tenant.DefaultTenantId ? null : tenantId;
+
         if (!string.IsNullOrWhiteSpace(userId))
         {
-            return new UserFilter { Id = userId, TenantId = tenantId };
+            return new UserFilter { Id = userId, TenantId = tenantIdOnFilter };
         }
 
-        return new UserFilter { Name = userName, TenantId = tenantId };
+        return new UserFilter { Name = userName, TenantId = tenantIdOnFilter };
     }
 
     private static string? FindUserName(ClaimsPrincipal principal)

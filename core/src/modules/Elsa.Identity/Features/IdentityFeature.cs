@@ -187,7 +187,8 @@ public class IdentityFeature : FeatureBase
         Services.AddLocalPasswordAttemptLimiter();
         Services.AddMemoryCache();
         Services.AddOptions<PermissionStampOptions>()
-            .Configure<IConfiguration>((stampOptions, configuration) => configuration.GetSection("Identity:PermissionStamp").Bind(stampOptions));
+            .Configure<IServiceProvider>((stampOptions, services) =>
+                services.GetService<IConfiguration>()?.GetSection("Identity:PermissionStamp").Bind(stampOptions));
         Services.AddHostedService<StoredPermissionValidator>();
         Services.AddHostedService<IdentityBootstrapDiagnostic>();
 
@@ -234,7 +235,7 @@ public class IdentityFeature : FeatureBase
             .AddScoped<IRoleAuthorizationService, RoleAuthorizationService>()
             .AddScoped<RoleSecurityNotifier>()
             .AddScoped<IPermissionStampCalculator, PermissionStampCalculator>()
-            .AddScoped<PermissionStampValidator>()
+            .AddScoped(sp => ActivatorUtilities.CreateInstance<PermissionStampValidator>(sp))
             .AddScoped<IRoleDeletionCoordinator, RoleDeletionCoordinator>()
             .AddScoped<IUserDeletionCoordinator, UserDeletionCoordinator>()
             .AddScoped<ISecretHasher, DefaultSecretHasher>()

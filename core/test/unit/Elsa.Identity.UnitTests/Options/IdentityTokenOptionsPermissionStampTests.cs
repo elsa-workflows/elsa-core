@@ -76,7 +76,7 @@ public class IdentityTokenOptionsPermissionStampTests
         services.AddSingleton(calculator);
         services.AddSingleton<IMemoryCache>(new MemoryCache(new MemoryCacheOptions()));
         services.AddSingleton<IOptions<PermissionStampOptions>>(MsOptions.Create(new PermissionStampOptions { IsEnabled = stampEnabled }));
-        services.AddScoped<PermissionStampValidator>();
+        services.AddScoped(sp => ActivatorUtilities.CreateInstance<PermissionStampValidator>(sp));
         services.AddSingleton(new SessionRevoker(
             new MemoryRevokedSessionStore(new MemoryStore<RevokedSession>()),
             new MutableSystemClock(),

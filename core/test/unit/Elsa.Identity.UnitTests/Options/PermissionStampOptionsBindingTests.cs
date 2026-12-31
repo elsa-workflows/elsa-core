@@ -42,6 +42,25 @@ public class PermissionStampOptionsBindingTests
     }
 
     [Fact]
+    public void ModuleFeatureResolvesPermissionStampOptionsWithoutConfiguration()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        var module = Substitute.For<IModule>();
+        module.Services.Returns(services);
+        new ModuleIdentityFeature(module).Apply();
+
+        // Act
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<PermissionStampOptions>>().Value;
+
+        // Assert
+        Assert.False(options.IsEnabled);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.CacheLifetime);
+        Assert.False(options.RequireStamp);
+    }
+
+    [Fact]
     public void ModuleFeatureKeepsPermissionStampDisabledByDefault()
     {
         // Arrange
