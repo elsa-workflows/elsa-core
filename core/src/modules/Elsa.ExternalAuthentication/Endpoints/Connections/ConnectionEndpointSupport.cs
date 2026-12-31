@@ -1,8 +1,13 @@
 using Elsa.Authorization;
+using Elsa.Common.Multitenancy;
 using Elsa.ExternalAuthentication.Contracts;
 using Elsa.ExternalAuthentication.Models;
+using Elsa.ExternalAuthentication.Options;
 using Elsa.ExternalAuthentication.Services;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Elsa.ExternalAuthentication.Endpoints.Connections;
 
@@ -36,6 +41,17 @@ internal static class ConnectionEndpointSupport
     }
 
     public static Task SendErrorAsync(HttpContext context, int statusCode, string error, string message, CancellationToken cancellationToken) => SendErrorAsync(context, statusCode, error, message, null, cancellationToken);
+
+    public static bool CanManageHostConnections(HttpContext context)
+    {
+        var tenancyEnabled = context.RequestServices.GetService<ITenancyStatus>()?.IsEnabled == true;
+        var options = context.RequestServices.GetService<IOptions<ExternalAuthenticationOptions>>();
+        var logger = context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("Elsa.ExternalAuthentication.HostConnectionAuthority");
+        return HostConnectionAuthority.CanManageHostConnections(context.User, tenancyEnabled, options?.Value.HostAdministratorTenantIds, logger);
+    }
+
+    public static Task SendHostAuthorityRequiredAsync(HttpContext context, CancellationToken cancellationToken) =>
+        SendErrorAsync(context, StatusCodes.Status403Forbidden, "forbidden", "Host administrator authority is required to manage host-scoped identity provider connections.", cancellationToken);
 
     /// <summary>
     /// Whether the acting user holds <paramref name="resource"/> and <paramref name="verb"/>.
