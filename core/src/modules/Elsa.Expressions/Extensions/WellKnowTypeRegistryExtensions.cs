@@ -16,6 +16,7 @@ public static class WellKnowTypeRegistryExtensions
     /// <summary>
     /// Attempt to return a type with the specified alias.
     /// </summary>
+    [Obsolete("Not used by Elsa. Removed in the next major version.")]
     public static bool TryGetTypeOrDefault(this IWellKnownTypeRegistry registry, string alias, out Type type)
     {
         if (registry.TryGetType(alias, out type))

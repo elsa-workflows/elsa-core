@@ -2,6 +2,7 @@ using Elsa.Expressions.Models;
 using Elsa.Extensions;
 using Elsa.Expressions.JavaScript.Extensions;
 using Elsa.Expressions.JavaScript.Helpers;
+using Elsa.Expressions.JavaScript.Interop;
 using Elsa.Expressions.JavaScript.Notifications;
 using Elsa.Expressions.JavaScript.Options;
 using Elsa.Mediator.Contracts;
@@ -98,6 +99,7 @@ public class ConfigureEngineWithVariablesAndInputOutputAccessors(IOptions<JintOp
             if (IsReferenced(referencedGlobals, setterName))
                 engine.SetValue(setterName, (Action<object?>)(value =>
                 {
+                    value = ScriptValueRestore.Restore(engine, value);
                     engine.SyncVariablesContainer(options, variableName, value);
                     context.SetVariableInScope(variableName, value);
                 }));

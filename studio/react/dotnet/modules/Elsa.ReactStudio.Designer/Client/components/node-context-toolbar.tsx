@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@elsa-workflows/react-s
 import type { Activity } from "@elsa-workflows/react-studio-api-client/types/activities";
 import type { ActivityDescriptor } from "@elsa-workflows/react-studio-api-client/types/descriptors";
 import { useDesigner } from "@elsa-workflows/react-studio-sdk/designer/context";
+import { formatShortcut } from "@elsa-workflows/react-studio-sdk/utils/shortcut";
 import type { ActivityPorts } from "@elsa-workflows/react-studio-sdk/designer/model/ports";
 
 /** Floating actions above the selected node (Camunda's context pad / n8n's node actions). */
@@ -51,7 +52,7 @@ export function NodeContextToolbar({ activity, descriptor, ports, visible }: { a
       <Action label={_t("Rename (F2)")} onClick={() => s().startRename(activity.id)}>
         <Pencil />
       </Action>
-      <Action label={_t("Duplicate (⌘D)")} onClick={() => s().duplicate(activity.id)}>
+      <Action label={formatShortcut(_t("Duplicate (⌘D)"))} onClick={() => s().duplicate(activity.id)}>
         <Copy />
       </Action>
       {descriptor?.kind === "Trigger" && (
@@ -63,7 +64,7 @@ export function NodeContextToolbar({ activity, descriptor, ports, visible }: { a
           <Zap />
         </Action>
       )}
-      <Action label={_t("Delete (⌫)")} destructive onClick={() => s().removeActivities([activity.id])}>
+      <Action label={formatShortcut(_t("Delete (⌫)"))} destructive onClick={() => s().removeActivities([activity.id])}>
         <Trash2 />
       </Action>
     </NodeToolbar>

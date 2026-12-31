@@ -8,6 +8,7 @@ import type { ActivityDescriptor } from "@elsa-workflows/react-studio-api-client
  *  - Sequence: ordered `activities[]`
  *  - StateMachine: `states[i].entry|exit`, `transitions[i].trigger|action`
  *  - Switch: `cases[i].activity`, plus the Embedded `Default` port
+ *  - SendHttpRequest: `expectedStatusCodes[i].activity`, plus its Embedded fallback ports
  *  - any other activity: one child per Embedded port (`then`, `else`, `body`, …)
  */
 export type ContainerKind = "flowchart" | "sequence" | "stateMachine" | "ports" | "none";
@@ -36,29 +37,30 @@ export const CONTAINER_TYPES = [FLOWCHART_TYPE, SEQUENCE_TYPE, STATE_MACHINE_TYP
  */
 export type SlotPath = string;
 
-/**
- * `Elsa.Switch` keeps a child per case in `cases[i].activity`, which no port descriptor mentions --
- * only its `Default` port is declared. Without this the case branches are unreachable from the
- * designer and a Switch can only ever run its default.
- */
-const SWITCH_TYPE = "Elsa.Switch";
-
-interface SwitchCaseShape {
+interface CaseShape {
   label?: string;
+  statusCode?: number;
   activity?: Activity | null;
 }
 
-function switchCases(activity: Activity): SwitchCaseShape[] {
-  const cases = (activity as Activity & { cases?: unknown }).cases;
-  return Array.isArray(cases) ? (cases as SwitchCaseShape[]) : [];
-}
+/**
+ * These activities keep a child per case in `<property>[i].activity`, which no port descriptor mentions --
+ * only their fallback ports are declared. Without this the case branches are unreachable from the
+ * designer and the activity can only ever run a fallback.
+ */
+const CASE_BRANCHES: Record<string, { property: string; label: (c: CaseShape) => string | undefined }> = {
+  "Elsa.Switch": { property: "cases", label: (c) => c.label?.trim() },
+  "Elsa.SendHttpRequest": { property: "expectedStatusCodes", label: (c) => c.statusCode?.toString() },
+};
 
-function switchCaseSlots(activity: Activity): SlotInfo[] {
-  return switchCases(activity).map((c, i) => ({
-    slot: `cases.${i}.activity`,
-    label: c?.label?.trim() || `Case ${i + 1}`,
-    child: getSlot(activity, `cases.${i}.activity`),
-  }));
+function caseSlots(activity: Activity): SlotInfo[] {
+  const branches = CASE_BRANCHES[activity.type];
+  const cases: unknown = branches && activity[branches.property];
+  if (!Array.isArray(cases)) return [];
+  return (cases as (CaseShape | null)[]).map((c, i) => {
+    const slot = `${branches.property}.${i}.activity`;
+    return { slot, label: (c && branches.label(c)) || `Case ${i + 1}`, child: getSlot(activity, slot) };
+  });
 }
 
 export interface SlotRef {
@@ -131,18 +133,13 @@ export function listSlots(activity: Activity, descriptor: ActivityDescriptor | u
   const ports = (descriptor?.ports ?? [])
     .filter((p) => p.type === "Embedded")
     .map((p) => ({ slot: portSlot(p.name), label: p.displayName ?? p.name, child: getSlot(activity, portSlot(p.name)) }));
-  // Cases first: they are the branches an author thinks in, and Default is the fallback after them.
-  return activity.type === SWITCH_TYPE ? [...switchCaseSlots(activity), ...ports] : ports;
+  // Cases first: they are the branches an author thinks in, and the declared ports are the fallbacks after them.
+  return [...caseSlots(activity), ...ports];
 }
 
 /** Direct children of an activity regardless of how it stores them. */
 export function childActivities(activity: Activity, descriptor?: ActivityDescriptor): Activity[] {
   if (isFlowchart(activity) || isSequence(activity)) return activity.activities;
-  if (activity.type === SWITCH_TYPE && !descriptor) {
-    const fromCases = switchCaseSlots(activity).map((s) => s.child).filter((c): c is Activity => !!c);
-    const fallback = getSlot(activity, "default");
-    return fallback ? [...fromCases, fallback] : fromCases;
-  }
   if (isStateMachine(activity)) {
     const out: Activity[] = [];
     for (const st of activity.states) {
@@ -157,10 +154,12 @@ export function childActivities(activity: Activity, descriptor?: ActivityDescrip
   }
   if (descriptor) return listSlots(activity, descriptor).map((s) => s.child).filter((c): c is Activity => !!c);
   // Without a descriptor, treat any activity-shaped property as an embedded child.
-  return Object.entries(activity)
+  const fromCases = caseSlots(activity).map((s) => s.child).filter((c): c is Activity => !!c);
+  const fromProperties = Object.entries(activity)
     .filter(([k]) => !["metadata", "customProperties"].includes(k))
     .map(([, v]) => v)
     .filter((v): v is Activity => !!v && typeof v === "object" && !Array.isArray(v) && typeof (v as Activity).type === "string" && typeof (v as Activity).id === "string");
+  return [...fromCases, ...fromProperties];
 }
 
 /** Slot path where `childId` lives on `parent`, if any. */
@@ -177,10 +176,8 @@ export function findSlotOf(parent: Activity, childId: string, descriptor?: Activ
     return undefined;
   }
   if (isFlowchart(parent) || isSequence(parent)) return undefined;
-  if (parent.type === SWITCH_TYPE) {
-    const hit = switchCaseSlots(parent).find((s) => s.child?.id === childId);
-    if (hit) return hit.slot;
-  }
+  const caseSlot = caseSlots(parent).find((s) => s.child?.id === childId);
+  if (caseSlot) return caseSlot.slot;
   if (descriptor) return listSlots(parent, descriptor).find((s) => s.child?.id === childId)?.slot;
   for (const [k, v] of Object.entries(parent)) if (v && typeof v === "object" && (v as Activity).id === childId) return k;
   return undefined;

@@ -5,6 +5,7 @@ import { useTranslation } from "@elsa-workflows/react-studio-sdk/localization";
 import { ThemeProvider } from "next-themes";
 import type { ReactNode } from "react";
 import { Toaster } from "@elsa-workflows/react-studio-ui/sonner";
+import { ConfirmProvider } from "@elsa-workflows/react-studio-ui/common/confirm-dialog";
 import { TooltipProvider } from "@elsa-workflows/react-studio-ui/tooltip";
 import { StudioConfigProvider } from "@elsa-workflows/react-studio-sdk/config-provider";
 import type { StudioConfig } from "@/config/schema";
@@ -54,7 +55,10 @@ export function Providers({
               <ElsaApiProvider>
                 <ModuleRegistryProvider modules={modules}>
                   <StudioComponentsProvider components={components}>
-                    <TooltipProvider>{wrapped}</TooltipProvider>
+                    <TooltipProvider>
+                      {/* Module providers wrap the shell, so confirm must sit outside them. */}
+                      <ConfirmProvider>{wrapped}</ConfirmProvider>
+                    </TooltipProvider>
                   </StudioComponentsProvider>
                   <Toaster richColors closeButton position="bottom-right" />
                 </ModuleRegistryProvider>

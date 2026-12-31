@@ -1,4 +1,5 @@
 using Elsa.Abstractions;
+using Elsa.Agents.Api.Permissions;
 using Elsa.Agents.Persistence.Contracts;
 using JetBrains.Annotations;
 
@@ -14,7 +15,7 @@ public class Endpoint(IAgentManager agentManager) : ElsaEndpoint<Request>
     public override void Configure()
     {
         Delete("/ai/agents/{id}");
-        ConfigurePermissions("ai/agents:delete");
+        RequirePermission(AgentResourcePermissions.Agents, AgentResourcePermissions.Delete);
     }
 
     /// <inheritdoc />

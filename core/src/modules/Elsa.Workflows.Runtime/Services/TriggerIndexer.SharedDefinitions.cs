@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+using System.Text.Json.Nodes;
 using Elsa.Caching;
 using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
@@ -10,6 +12,7 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
+using Elsa.Workflows.Runtime.Comparers;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Notifications;
@@ -58,7 +61,7 @@ public partial class TriggerIndexer
     /// </remarks>
     /// <param name="indexedVersionIds">The IDs of the definition versions that the activation has already indexed.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    internal async Task ReconcileSharedDefinitionsOnActivationAsync(IReadOnlySet<string> indexedVersionIds, CancellationToken cancellationToken)
+    private async Task ReconcileSharedDefinitionsOnActivationAsync(IReadOnlySet<string> indexedVersionIds, CancellationToken cancellationToken)
     {
         if (!IsTenancyEnabled)
             return;
@@ -206,7 +209,7 @@ public partial class TriggerIndexer
     /// <summary>
     /// Forgets what this process derived from the tenant-agnostic definition version, after a provider import changed it in place.
     /// </summary>
-    internal void ForgetSharedDefinitionVersion(string workflowDefinitionVersionId) => SharedTriggersCache.Forget(workflowDefinitionVersionId);
+    private void ForgetSharedDefinitionVersion(string workflowDefinitionVersionId) => SharedTriggersCache.Forget(workflowDefinitionVersionId);
 
     /// <summary>
     /// Reconciles the activating tenant's copies of the published tenant-agnostic definition versions with one query for its rows of
@@ -269,7 +272,7 @@ public partial class TriggerIndexer
     /// scheduled row of that ID in the tenant, the copies included, so they must be scheduled again; deleting versions leaves them alone.
     /// </param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    internal async Task ReconcileTenantCopiesAfterDeletionAsync(IEnumerable<string> definitionIds, bool replaceExistingCopies, CancellationToken cancellationToken)
+    private async Task ReconcileTenantCopiesAfterDeletionAsync(IEnumerable<string> definitionIds, bool replaceExistingCopies, CancellationToken cancellationToken)
     {
         if (!IsTenancyEnabled || CurrentTenantId == Tenant.AgnosticTenantId)
             return;
@@ -370,25 +373,63 @@ public partial class TriggerIndexer
 
     /// <summary>
     /// Reconciles the scheduled rows of the shared definition for every active tenant, each in its own tenant scope, so that the trigger
-    /// scheduler schedules and unschedules there. Returns the result for the current tenant.
+    /// scheduler schedules and unschedules there. Returns the result for the current tenant. A tenant that cannot be reconciled is logged,
+    /// but every tenant is still tried; once they all are, the failure is rethrown, so that the change that published the definition fails
+    /// instead of leaving some tenants with missing, outdated or removed copies until their next activation.
     /// </summary>
     private async Task<IndexedWorkflowTriggers?> ReconcileTenantCopiesForAllTenantsAsync(Workflow workflow, IReadOnlyCollection<StoredTrigger> scheduledTriggers, CancellationToken cancellationToken)
     {
         var currentTenantId = CurrentTenantId;
         IndexedWorkflowTriggers? currentTenantResult = null;
 
-        await ForEachTenantAsync(async (indexer, tenantId) =>
+        await ForEachTenantAsync(async (reconciler, tenantId) =>
         {
-            // A tenant whose database does not hold the version as published, such as one with its own database, could not start it, so it
-            // gets no copies.
-            var resolvable = scheduledTriggers.Count == 0 || await indexer.IsPublishedAsync(workflow.Identity.Id, cancellationToken);
-            var result = await indexer.ReconcileTenantCopiesAsync(workflow, resolvable ? scheduledTriggers : [], false, cancellationToken);
+            var result = await reconciler.ReconcileTenantCopiesForCurrentTenantAsync(workflow, scheduledTriggers, cancellationToken);
 
             if (tenantId == currentTenantId)
                 currentTenantResult = result;
-        }, false, false, cancellationToken);
+        }, false, true, cancellationToken);
 
         return currentTenantResult;
+    }
+
+    /// <inheritdoc />
+    public async Task<IndexedWorkflowTriggers?> RepairScheduledTriggersAsync(Workflow workflow, CancellationToken cancellationToken = default)
+    {
+        // Only the per-tenant fan-out of a tenant-agnostic definition can be left partly applied by a publish. A repeat publish of any
+        // other definition leaves its triggers as they are.
+        if (!IsSharedDefinition(workflow))
+            return null;
+
+        await using (await AcquireDefinitionLockAsync(workflow.Identity.DefinitionId, cancellationToken))
+        {
+            // Retracted or replaced since it was published: whatever did that reconciled the rows, and there is nothing published to repair.
+            if (!await IsPublishedAsync(workflow.Identity.Id, cancellationToken))
+                return null;
+
+            // Derived under the lock from the version as it is persisted now, which a provider import may have changed in place meanwhile.
+            var current = await DeriveTriggersAsync(workflow.Identity.Id, null, cancellationToken);
+            var scheduledTriggers = current.ScheduledTriggers;
+
+            // The definition is published before its triggers are indexed, so its shared rows can be missing too. They are restored only when
+            // the host grants the authority to write them for this operation; Elsa does not grant it on a request. Without it, the tenant
+            // copies are still repaired. An unscheduled trigger derives the same row every time, so the rows that are in place are kept.
+            if (SharedTenantWriteScope.IsGranted(typeof(StoredTrigger)))
+                await ReconcileSharedTriggersAsync(current.Workflow, current.SharedTriggers.ToList(), cancellationToken);
+
+            var currentTenantId = CurrentTenantId;
+            IndexedWorkflowTriggers? currentTenantResult = null;
+
+            await ForEachTenantAsync(async (reconciler, tenantId) =>
+            {
+                var result = await reconciler.RepairMissingTenantCopiesAsync(current.Workflow, scheduledTriggers, cancellationToken);
+
+                if (tenantId == currentTenantId)
+                    currentTenantResult = result;
+            }, false, true, cancellationToken);
+
+            return currentTenantResult;
+        }
     }
 
     /// <summary>
@@ -445,9 +486,36 @@ public partial class TriggerIndexer
         await _triggerStore.ReplaceAsync(diff.Removed, diff.Added, cancellationToken);
 
         if (diff.Added.Count > 0 || diff.Unchanged.Count > 0)
-            await _notificationSender.SendAsync(new WorkflowTriggersIndexed(new(sharedWorkflow, diff.Added, [], diff.Unchanged)), cancellationToken);
+            await ScheduleAddedCopiesAsync(sharedWorkflow, diff.Added, diff.Unchanged, cancellationToken);
 
         return new(sharedWorkflow, diff.Added, diff.Removed, diff.Unchanged);
+    }
+
+    /// <summary>
+    /// Sends the added copies to the trigger scheduler. The scheduler cannot tell whether a trigger already has a job, so an added copy is
+    /// kept only once it is scheduled: when scheduling fails, the added copies are unscheduled and removed again, and a retry or the
+    /// tenant's next activation adds and schedules them anew. Unchanged copies keep the job they have.
+    /// </summary>
+    private async Task ScheduleAddedCopiesAsync(Workflow sharedWorkflow, ICollection<StoredTrigger> added, ICollection<StoredTrigger> unchanged, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _notificationSender.SendAsync(new WorkflowTriggersIndexed(new(sharedWorkflow, added, [], unchanged)), cancellationToken);
+        }
+        catch when (added.Count > 0)
+        {
+            // The rows are removed even when unscheduling fails: a copy that is stored without a job would look unchanged to a retry.
+            try
+            {
+                await _notificationSender.SendAsync(new WorkflowTriggersIndexed(new(sharedWorkflow, [], added, [])), NotificationStrategy.Sequential, CancellationToken.None);
+            }
+            finally
+            {
+                await _triggerStore.ReplaceAsync(added, [], CancellationToken.None);
+            }
+
+            throw;
+        }
     }
 
     /// <summary>
@@ -470,9 +538,9 @@ public partial class TriggerIndexer
         var scheduledTriggers = (await GetTriggersInternalAsync(workflowGraph.Workflow, cancellationToken).ToListAsync(cancellationToken))
             .Where(x => IsScheduled(x, scheduledNames))
             .ToList();
-        // Deriving a timer again gives it a new start time. A copy of the same version and activity is the same trigger, so it is kept as it
-        // is rather than replaced, which would schedule it again.
-        await ReconcileTenantCopiesAsync(workflowGraph.Workflow, scheduledTriggers, replaceAll, cancellationToken, SameVersionAndActivityComparer.Instance);
+        // Deriving a timer again gives it a new start time. A copy with the same schedule is the same trigger, so it is kept as it is rather
+        // than replaced, which would schedule it again.
+        await ReconcileTenantCopiesAsync(workflowGraph.Workflow, scheduledTriggers, replaceAll, cancellationToken, SameScheduleComparer);
     }
 
     /// <summary>
@@ -572,17 +640,9 @@ public partial class TriggerIndexer
         copyFilter.TenantAgnostic = false;
         copyFilter.WorkflowDefinitionVersionIds = filter.WorkflowDefinitionVersionIds?.Intersect(sharedVersionIds).ToList() ?? sharedVersionIds;
 
-        await ForEachTenantAsync(async (indexer, tenantId) =>
+        await ForEachTenantAsync(async (reconciler, tenantId) =>
         {
-            var scheduledNames = indexer.ScheduledTriggerNames;
-            var copies = (await indexer._triggerStore.FindManyAsync(copyFilter, cancellationToken)).Where(x => IsTenantRow(x, tenantId, scheduledNames));
-
-            foreach (var group in copies.GroupBy(x => x.WorkflowDefinitionVersionId))
-            {
-                var removed = group.ToList();
-                var workflow = await indexer.FindWorkflowAsync(group.Key, removed[0].WorkflowDefinitionId, cancellationToken);
-                await indexer.RemoveTriggersAsync(workflow, removed, filter.RequireCompleteCleanup, cancellationToken);
-            }
+            await reconciler.DeleteTenantCopiesAsync(copyFilter, filter.RequireCompleteCleanup, cancellationToken);
         }, true, filter.RequireCompleteCleanup, cancellationToken);
     }
 
@@ -638,19 +698,36 @@ public partial class TriggerIndexer
         };
     }
 
+    private const string FailedToReconcileForTenantLogMessage =
+        "Failed to reconcile the triggers of tenant-agnostic workflow definitions for tenant {TenantId}; its rows and schedules of them stay as they are until its next activation or a retry of the change.";
+
     /// <summary>
-    /// Runs the action for every active tenant in a scope of that tenant, with a trigger indexer of that scope.
+    /// Runs the action for every active tenant in a scope of that tenant, with the shared-trigger reconciler of that scope. Every tenant
+    /// is tried even when an earlier one fails; each failure is logged with the tenant, and the failed tenants are named together, so that
+    /// a change that was only partly applied is visible. The summary is logged even when the failures are rethrown, so it surfaces to the
+    /// operator as well as to the caller. When <paramref name="throwOnFailure"/> is set, the failures are rethrown once every tenant has
+    /// been tried, so that the caller's operation fails rather than leaving the change half-applied.
     /// </summary>
-    private async Task ForEachTenantAsync(Func<TriggerIndexer, string, Task> action, bool excludeCurrent, bool throwOnFailure, CancellationToken cancellationToken)
+    private async Task ForEachTenantAsync(Func<ISharedTriggerReconciler, string, Task> action, bool excludeCurrent, bool throwOnFailure, CancellationToken cancellationToken)
     {
         var tenantService = _serviceProvider.GetService<ITenantService>();
         var tenantScopeFactory = _serviceProvider.GetService<ITenantScopeFactory>();
         var currentTenantId = CurrentTenantId;
+        var failures = new List<(string TenantId, Exception Exception)>();
 
         if (tenantService == null || tenantScopeFactory == null)
         {
             if (!excludeCurrent)
-                await action(this, currentTenantId);
+            {
+                try
+                {
+                    await action(this, currentTenantId);
+                }
+                catch (Exception e) when (!throwOnFailure && e is not OperationCanceledException)
+                {
+                    _logger.LogError(e, FailedToReconcileForTenantLogMessage, currentTenantId);
+                }
+            }
 
             return;
         }
@@ -665,13 +742,32 @@ public partial class TriggerIndexer
             try
             {
                 await using var scope = tenantScopeFactory.CreateScope(tenant);
-                var indexer = AsTriggerIndexer(scope.ServiceProvider.GetRequiredService<ITriggerIndexer>(), _logger) ?? ActivatorUtilities.CreateInstance<TriggerIndexer>(scope.ServiceProvider);
-                await action(indexer, tenantId);
+                var indexer = scope.ServiceProvider.GetRequiredService<ITriggerIndexer>();
+
+                if (AsSharedTriggerReconciler(indexer, _logger) is not { } reconciler)
+                    continue;
+
+                await action(reconciler, tenantId);
             }
-            catch (Exception e) when (!throwOnFailure && e is not OperationCanceledException)
+            catch (Exception e) when (e is not OperationCanceledException)
             {
-                _logger.LogError(e, "Failed to reconcile the triggers of tenant-agnostic workflow definitions for tenant {TenantId}; its rows and schedules of them stay as they are until its next activation.", tenant.Id);
+                _logger.LogError(e, FailedToReconcileForTenantLogMessage, tenant.Id);
+                failures.Add((tenantId, e));
             }
+        }
+
+        if (failures.Count > 0)
+            _logger.LogError(
+                "The changes to the triggers of tenant-agnostic workflow definitions were only partly applied: {FailedTenantCount} tenant(s) failed ({FailedTenantIds}). Their rows and schedules of them stay as they are until their next activation or a retry of the change.",
+                failures.Count,
+                string.Join(", ", failures.Select(x => x.TenantId)));
+
+        if (throwOnFailure && failures.Count > 0)
+        {
+            if (failures.Count == 1)
+                ExceptionDispatchInfo.Capture(failures[0].Exception).Throw();
+
+            throw new AggregateException("Failed to reconcile the triggers of tenant-agnostic workflow definitions for one or more tenants.", failures.Select(x => x.Exception));
         }
     }
 
@@ -688,34 +784,133 @@ public partial class TriggerIndexer
     };
 
     /// <summary>
-    /// Returns the trigger indexer as Elsa's <see cref="TriggerIndexer"/>, which reconciles the triggers of tenant-agnostic definitions on
-    /// tenant activation, after deletions and across tenants. A host that registers another <see cref="ITriggerIndexer"/> does without
-    /// that; this is logged once, as a warning, when a logger is given.
+    /// Returns the trigger indexer as the reconciler of the triggers of tenant-agnostic definitions (<see cref="ISharedTriggerReconciler"/>),
+    /// or null — logging once, as a warning, when a logger is given — when the registered indexer does not reconcile them. A host that
+    /// registers an <see cref="ITriggerIndexer"/> that does not implement the reconciler interface then skips the reconciliation of those
+    /// definitions, on tenant activation, after deletions and in the per-tenant fan-out, rather than doing it silently or with a second,
+    /// unexpected indexer constructed for it.
     /// </summary>
-    internal static TriggerIndexer? AsTriggerIndexer(ITriggerIndexer triggerIndexer, ILogger? logger)
+    internal static ISharedTriggerReconciler? AsSharedTriggerReconciler(ITriggerIndexer triggerIndexer, ILogger? logger)
     {
-        if (triggerIndexer is TriggerIndexer elsaTriggerIndexer)
-            return elsaTriggerIndexer;
+        if (triggerIndexer is ISharedTriggerReconciler reconciler)
+            return reconciler;
 
-        if (logger != null && Interlocked.Exchange(ref _replacedIndexerLogged, 1) == 0)
-            logger.LogWarning("The registered trigger indexer {TriggerIndexerType} is not Elsa's TriggerIndexer, so the triggers of tenant-agnostic workflow definitions are not reconciled on tenant activation, after deletions or for every tenant.", triggerIndexer.GetType().FullName);
+        if (logger != null && Interlocked.Exchange(ref _missingReconcilerLogged, 1) == 0)
+            logger.LogWarning("The registered trigger indexer {TriggerIndexerType} does not implement ISharedTriggerReconciler, so the triggers of tenant-agnostic workflow definitions are not reconciled on tenant activation, after deletions or for every tenant.", triggerIndexer.GetType().FullName);
 
         return null;
     }
 
-    private static int _replacedIndexerLogged;
+    private static int _missingReconcilerLogged;
 
     /// <summary>
-    /// Compares tenant copies by the definition version and activity they come from and their name, not by their payload.
+    /// Clears the once-only warning flag of <see cref="AsSharedTriggerReconciler"/>, so a test can assert the warning regardless of
+    /// which test runs first.
     /// </summary>
-    private sealed class SameVersionAndActivityComparer : IEqualityComparer<StoredTrigger>
+    internal static void ResetSharedReconcilerWarningForTests() => Interlocked.Exchange(ref _missingReconcilerLogged, 0);
+
+    /// <inheritdoc cref="ISharedTriggerReconciler.IndexTriggersAsync" />
+    Task<IndexedWorkflowTriggers> ISharedTriggerReconciler.IndexTriggersAsync(WorkflowDefinition definition, bool allTenants, CancellationToken cancellationToken) =>
+        IndexTriggersAsync(definition, allTenants, cancellationToken);
+
+    /// <inheritdoc cref="ISharedTriggerReconciler.ReconcileSharedDefinitionsOnActivationAsync" />
+    Task ISharedTriggerReconciler.ReconcileSharedDefinitionsOnActivationAsync(IReadOnlySet<string> indexedVersionIds, CancellationToken cancellationToken) =>
+        ReconcileSharedDefinitionsOnActivationAsync(indexedVersionIds, cancellationToken);
+
+    /// <inheritdoc cref="ISharedTriggerReconciler.ReconcileTenantCopiesAfterDeletionAsync" />
+    Task ISharedTriggerReconciler.ReconcileTenantCopiesAfterDeletionAsync(IEnumerable<string> definitionIds, bool replaceExistingCopies, CancellationToken cancellationToken) =>
+        ReconcileTenantCopiesAfterDeletionAsync(definitionIds, replaceExistingCopies, cancellationToken);
+
+    /// <inheritdoc cref="ISharedTriggerReconciler.ForgetSharedDefinitionVersion" />
+    void ISharedTriggerReconciler.ForgetSharedDefinitionVersion(string workflowDefinitionVersionId) =>
+        ForgetSharedDefinitionVersion(workflowDefinitionVersionId);
+
+    /// <inheritdoc cref="ISharedTriggerReconciler.ReconcileTenantCopiesForCurrentTenantAsync" />
+    Task<IndexedWorkflowTriggers?> ISharedTriggerReconciler.ReconcileTenantCopiesForCurrentTenantAsync(Workflow sharedWorkflow, IReadOnlyCollection<StoredTrigger> scheduledTriggers, CancellationToken cancellationToken) =>
+        ReconcileTenantCopiesForCurrentTenantAsync(sharedWorkflow, scheduledTriggers, cancellationToken);
+
+    /// <inheritdoc cref="ISharedTriggerReconciler.RepairMissingTenantCopiesAsync" />
+    Task<IndexedWorkflowTriggers?> ISharedTriggerReconciler.RepairMissingTenantCopiesAsync(Workflow sharedWorkflow, IReadOnlyCollection<StoredTrigger> scheduledTriggers, CancellationToken cancellationToken) =>
+        RepairMissingTenantCopiesAsync(sharedWorkflow, scheduledTriggers, cancellationToken);
+
+    /// <inheritdoc cref="ISharedTriggerReconciler.DeleteTenantCopiesAsync" />
+    Task ISharedTriggerReconciler.DeleteTenantCopiesAsync(TriggerFilter copyFilter, bool requireCompleteCleanup, CancellationToken cancellationToken) =>
+        DeleteTenantCopiesAsync(copyFilter, requireCompleteCleanup, cancellationToken);
+
+    /// <summary>
+    /// The per-tenant work of the fan-out that publishes a tenant-agnostic definition: reconciles the tenant's copies of the scheduled
+    /// triggers when the version is still published in the tenant's database. The tenant gets no copies when it is not.
+    /// </summary>
+    private async Task<IndexedWorkflowTriggers?> ReconcileTenantCopiesForCurrentTenantAsync(Workflow sharedWorkflow, IReadOnlyCollection<StoredTrigger> scheduledTriggers, CancellationToken cancellationToken)
     {
-        public static readonly SameVersionAndActivityComparer Instance = new();
+        // A tenant whose database does not hold the version as published, such as one with its own database, could not start it, so it
+        // gets no copies.
+        var resolvable = scheduledTriggers.Count == 0 || await IsPublishedAsync(sharedWorkflow.Identity.Id, cancellationToken);
+        return await ReconcileTenantCopiesAsync(sharedWorkflow, resolvable ? scheduledTriggers : [], false, cancellationToken);
+    }
 
-        public bool Equals(StoredTrigger? x, StoredTrigger? y) =>
-            x?.WorkflowDefinitionVersionId == y?.WorkflowDefinitionVersionId && x?.ActivityId == y?.ActivityId && x?.Name == y?.Name;
+    /// <summary>
+    /// The per-tenant work of the repair of a partly published tenant-agnostic definition: adds only the copies the tenant is missing.
+    /// </summary>
+    private async Task<IndexedWorkflowTriggers?> RepairMissingTenantCopiesAsync(Workflow sharedWorkflow, IReadOnlyCollection<StoredTrigger> scheduledTriggers, CancellationToken cancellationToken)
+    {
+        // A tenant whose database does not hold the version as published, such as one with its own database, could not start it, so it
+        // gets no copies.
+        var resolvable = scheduledTriggers.Count == 0 || await IsPublishedAsync(sharedWorkflow.Identity.Id, cancellationToken);
 
-        public int GetHashCode(StoredTrigger obj) => HashCode.Combine(obj.WorkflowDefinitionVersionId, obj.ActivityId, obj.Name);
+        // Existing copies are kept as they are and are not scheduled again: that would replace their job and, for a timer whose start
+        // time has passed, run it at once. Only the missing copies are added and scheduled.
+        return await ReconcileTenantCopiesAsync(sharedWorkflow, resolvable ? scheduledTriggers : [], false, cancellationToken, SameScheduleComparer);
+    }
+
+    /// <summary>
+    /// The per-tenant work of deleting tenant-agnostic definition versions: removes and unschedules the tenant's copies that match the
+    /// filter, which the caller narrowed to the shared versions.
+    /// </summary>
+    private async Task DeleteTenantCopiesAsync(TriggerFilter copyFilter, bool requireCompleteCleanup, CancellationToken cancellationToken)
+    {
+        var tenantId = CurrentTenantId;
+        var scheduledNames = ScheduledTriggerNames;
+        var copies = (await _triggerStore.FindManyAsync(copyFilter, cancellationToken)).Where(x => IsTenantRow(x, tenantId, scheduledNames));
+
+        foreach (var group in copies.GroupBy(x => x.WorkflowDefinitionVersionId))
+        {
+            var removed = group.ToList();
+            var workflow = await FindWorkflowAsync(group.Key, removed[0].WorkflowDefinitionId, cancellationToken);
+            await RemoveTriggersAsync(workflow, removed, requireCompleteCleanup, cancellationToken);
+        }
+    }
+
+    private SameScheduleTriggerComparer SameScheduleComparer => _sameScheduleComparer ??= new(_triggerEqualityComparer);
+    private SameScheduleTriggerComparer? _sameScheduleComparer;
+
+    /// <summary>
+    /// Compares tenant copies by the definition version and activity they come from, their name and their payload without the start time
+    /// of a timer, which is set anew each time the trigger is derived. So an existing copy matches the trigger derived again, while two
+    /// timers of one activity with different intervals stay apart.
+    /// </summary>
+    private sealed class SameScheduleTriggerComparer(WorkflowTriggerEqualityComparer payloadComparer) : IEqualityComparer<StoredTrigger>
+    {
+        // The start time of a timer trigger payload, named as payloads are stored (camelCase).
+        private const string TimerStartAtProperty = "startAt";
+
+        public bool Equals(StoredTrigger? x, StoredTrigger? y) => x == null || y == null ? ReferenceEquals(x, y) : GetKey(x) == GetKey(y);
+
+        public int GetHashCode(StoredTrigger obj) => GetKey(obj).GetHashCode();
+
+        private (string VersionId, string? ActivityId, string? Name, string? Payload) GetKey(StoredTrigger trigger) =>
+            (trigger.WorkflowDefinitionVersionId, trigger.ActivityId, trigger.Name, GetPayloadWithoutStartAt(trigger.Payload));
+
+        private string? GetPayloadWithoutStartAt(object? payload)
+        {
+            var json = payloadComparer.NormalizePayload(payload);
+
+            if (json == null || JsonNode.Parse(json) is not JsonObject payloadObject)
+                return json;
+
+            payloadObject.Remove(TimerStartAtProperty);
+            return payloadObject.ToJsonString();
+        }
     }
 
     private static bool IsScheduled(StoredTrigger trigger, ISet<string> scheduledNames) => trigger.Name != null && scheduledNames.Contains(trigger.Name);

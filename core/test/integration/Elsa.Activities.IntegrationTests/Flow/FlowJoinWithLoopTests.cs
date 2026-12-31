@@ -25,6 +25,7 @@ public class FlowJoinWithLoopTests(ITestOutputHelper testOutputHelper)
     [InlineData(FlowchartExecutionMode.CounterBased, FlowJoinMode.WaitAll)]
     [InlineData(FlowchartExecutionMode.CounterBased, FlowJoinMode.WaitAllActive)]
     [InlineData(FlowchartExecutionMode.TokenBased, FlowJoinMode.WaitAll)]
+    [InlineData(FlowchartExecutionMode.TokenBased, FlowJoinMode.WaitAllActive)]
     public async Task Join_RunsOnceAfterTheLoopExits(FlowchartExecutionMode executionMode, FlowJoinMode joinMode)
     {
         // Arrange
@@ -59,6 +60,54 @@ public class FlowJoinWithLoopTests(ITestOutputHelper testOutputHelper)
         // Assert
         AssertActiveRanOnceAfter("approved");
         AssertFinished(state);
+    }
+
+    [Fact]
+    public async Task Join_WaitsForTheLoopBranch_WhenTheJoinAlsoConnectsIntoTheLoop()
+    {
+        // Token mode only: in counter mode the join runs while Rework is pending on this shape. This PR does not change counter mode.
+        const FlowchartExecutionMode executionMode = FlowchartExecutionMode.TokenBased;
+
+        // Arrange: a loop through the fork, plus a forward connection from the join into the loop body.
+        //   Start -> Fork; Fork -> Review; Review False -> Rework (waits) -> Fork (loop); Review True -> Join
+        //   Fork -> Other -> Join; Join -> Rework; Join -> Active
+        // Every path to Rework goes through Fork, so the loop-back Rework -> Fork is valid.
+        var reviews = 0;
+        var start = new Start();
+        var fork = Logger("fork");
+        var review = new FlowDecision(_ => Log(++reviews > 1 ? "approved" : "rejected") == "approved");
+        var rework = new WaitForResume();
+        var other = Logger("other");
+        var join = new FlowJoin { Mode = new(FlowJoinMode.WaitAllActive) };
+        var active = Logger("ACTIVE");
+        var flowchart = new Flowchart
+        {
+            Start = start,
+            Activities = { start, fork, review, rework, other, join, active },
+            Connections =
+            {
+                new(start, fork),
+                new(fork, review),
+                new(new Endpoint(review, "False"), new Endpoint(rework)),
+                new(rework, fork),
+                new(new Endpoint(review, "True"), new Endpoint(join)),
+                new(fork, other),
+                new(other, join),
+                new(join, rework),
+                new(join, active)
+            }
+        };
+
+        // Act: run until Rework suspends. The assertion does not depend on what happens after Rework is resumed.
+        await _fixture.BuildAsync();
+        var runner = _fixture.Services.GetRequiredService<IWorkflowRunner>();
+        var workflow = Workflow.FromActivity(flowchart);
+        var state = (await runner.RunAsync(workflow, new RunWorkflowOptions().WithFlowchartExecutionMode(executionMode))).WorkflowState;
+
+        // Assert: the join has not run while Rework is still pending.
+        Assert.Contains(state.Bookmarks, x => x.ActivityId == rework.Id);
+        Assert.Contains("other", _log);
+        Assert.DoesNotContain("ACTIVE", _log);
     }
 
     [Theory]

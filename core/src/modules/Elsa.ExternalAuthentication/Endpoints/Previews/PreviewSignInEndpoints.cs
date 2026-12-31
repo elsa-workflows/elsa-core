@@ -28,7 +28,7 @@ internal sealed class InitiatePreview(PreviewSignInService previews, ITenantAcce
         switch (result)
         {
             case PreviewInitiationResult.Started(var handle, var expiresAt):
-                await HttpContext.Response.WriteAsJsonAsync(new PreviewInitiationResponse(BuildAuthorizePath(HttpContext.Request.PathBase, HttpContext.Request.Path, handle), expiresAt), cancellationToken);
+                await HttpContext.Response.WriteAsJsonAsync(new PreviewInitiationResponse(BuildAuthorizePath(HttpContext.Request.PathBase, HttpContext.Request.Path, handle, tenantAccessor.TenantId), expiresAt), cancellationToken);
                 return;
             case PreviewInitiationResult.PreconditionFailed(var currentRevision):
                 HttpContext.Response.StatusCode = StatusCodes.Status412PreconditionFailed;
@@ -43,14 +43,18 @@ internal sealed class InitiatePreview(PreviewSignInService previews, ITenantAcce
         }
     }
 
-    internal static string BuildAuthorizePath(PathString pathBase, PathString requestPath, string handle)
+    internal static string BuildAuthorizePath(PathString pathBase, PathString requestPath, string handle, string? tenantId)
     {
         const string routeMarker = "/external-authentication/connections/";
         var requestPathValue = requestPath.Value ?? string.Empty;
         var markerIndex = requestPathValue.LastIndexOf(routeMarker, StringComparison.OrdinalIgnoreCase);
         var routePrefix = markerIndex >= 0 ? requestPathValue[..markerIndex].TrimEnd('/') : string.Empty;
         var applicationPrefix = pathBase.Value?.TrimEnd('/') ?? string.Empty;
-        return $"{applicationPrefix}{routePrefix}/external-authentication/previews/{Uri.EscapeDataString(handle)}/authorize";
+        // The tenant id rides in the query instead of inside the route segment, so a long one cannot push the
+        // authorize segment past the IIS/HTTP.sys 260-character limit (#9342). The default tenant omits it.
+        var tenant = ExternalAuthenticationCallbackTenant.Normalize(tenantId);
+        var query = tenant.Length == 0 ? string.Empty : $"?tenant={Uri.EscapeDataString(tenant)}";
+        return $"{applicationPrefix}{routePrefix}/external-authentication/previews/{Uri.EscapeDataString(handle)}/authorize{query}";
     }
 }
 
@@ -65,7 +69,7 @@ internal sealed class AuthorizePreview(PreviewSignInService previews) : ElsaEndp
 
     public override async Task HandleAsync(CancellationToken cancellationToken)
     {
-        var result = await previews.AuthorizeAsync(Route<string>("previewHandle")!, cancellationToken);
+        var result = await previews.AuthorizeAsync(Route<string>("previewHandle")!, HttpContext.Request.Query["tenant"].ToString(), cancellationToken);
         if (result is PreviewAuthorizeResult.Redirect(var navigationUri))
         {
             await Send.RedirectAsync(navigationUri.ToString(), allowRemoteRedirects: true);

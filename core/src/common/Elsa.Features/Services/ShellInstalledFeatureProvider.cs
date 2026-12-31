@@ -1,3 +1,4 @@
+using CShells;
 using CShells.Features;
 using Elsa.Features.Contracts;
 using Elsa.Features.Models;
@@ -8,17 +9,27 @@ namespace Elsa.Features.Services;
 /// Shell-based implementation of <see cref="IInstalledFeatureProvider"/> that reads from CShells feature descriptors.
 /// </summary>
 /// <remarks>
-/// This implementation automatically discovers features from the shell's feature descriptors,
-/// mapping them to Elsa's <see cref="FeatureDescriptor"/> model. Features are read from the
-/// shell's DI container where they were registered during shell initialization.
+/// The shell's DI container holds the descriptors of every feature discovered in the host, so they are narrowed down to
+/// <see cref="ShellSettings.EnabledFeatures"/>, which includes features enabled as a dependency of another feature.
 /// </remarks>
 public class ShellInstalledFeatureProvider : IInstalledFeatureProvider
 {
     private readonly IEnumerable<ShellFeatureDescriptor> _shellFeatures;
+    private readonly ShellSettings? _shellSettings;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ShellInstalledFeatureProvider"/> class.
     /// </summary>
+    public ShellInstalledFeatureProvider(IEnumerable<ShellFeatureDescriptor> shellFeatures, ShellSettings shellSettings)
+    {
+        _shellFeatures = shellFeatures;
+        _shellSettings = shellSettings;
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ShellInstalledFeatureProvider"/> class that reports every discovered feature, enabled or not.
+    /// </summary>
+    [Obsolete("Use the constructor that accepts ShellSettings instead. Removed in the next major version.")]
     public ShellInstalledFeatureProvider(IEnumerable<ShellFeatureDescriptor> shellFeatures)
     {
         _shellFeatures = shellFeatures;
@@ -27,19 +38,26 @@ public class ShellInstalledFeatureProvider : IInstalledFeatureProvider
     /// <inheritdoc />
     public IEnumerable<FeatureDescriptor> List()
     {
-        return _shellFeatures
-            .Where(sf => sf.StartupType != null)
-            .Select(MapToElsaFeatureDescriptor);
+        return GetEnabledFeatures().Select(MapToElsaFeatureDescriptor);
     }
 
     /// <inheritdoc />
     public FeatureDescriptor? Find(string fullName)
     {
-        var shellFeature = _shellFeatures
-            .Where(sf => sf.StartupType != null)
-            .FirstOrDefault(sf => MapToFullName(sf) == fullName);
+        var shellFeature = GetEnabledFeatures().FirstOrDefault(sf => MapToFullName(sf) == fullName);
 
         return shellFeature != null ? MapToElsaFeatureDescriptor(shellFeature) : null;
+    }
+
+    private IEnumerable<ShellFeatureDescriptor> GetEnabledFeatures()
+    {
+        var features = _shellFeatures.Where(sf => sf.StartupType != null);
+
+        if (_shellSettings == null)
+            return features;
+
+        var enabledFeatures = _shellSettings.EnabledFeatures.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return features.Where(sf => enabledFeatures.Contains(sf.Id));
     }
 
     private static FeatureDescriptor MapToElsaFeatureDescriptor(ShellFeatureDescriptor shell)

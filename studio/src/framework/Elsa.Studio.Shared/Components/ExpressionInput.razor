@@ -11,7 +11,7 @@
             <FieldExtension UIHintComponent=@ComponentType EditorContext="@EditorContext">
                 <ChildContent>
                     <MudField Variant="Variant.Outlined" Label="@DisplayName" HelperText="@Description" Margin="Margin.Dense" Disabled="EditorContext.IsReadOnly">
-                        <StandaloneCodeEditor @ref="_monacoEditor"
+                        <StudioCodeEditor @ref="_monacoEditor"
                                               Id="@_monacoEditorId"
                                               ConstructionOptions="ConfigureMonacoEditor"
                                               OnDidInit="OnMonacoInitializedAsync"

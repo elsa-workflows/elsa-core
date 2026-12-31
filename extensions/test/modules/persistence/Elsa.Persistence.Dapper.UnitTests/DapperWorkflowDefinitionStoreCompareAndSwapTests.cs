@@ -143,6 +143,35 @@ public sealed class DapperWorkflowDefinitionStoreCompareAndSwapTests : IDisposab
         Assert.Equal(new string?[] { null, "" }, tenantIds);
     }
 
+    [Fact(DisplayName = "A tenant publish compares and retires only the tenant's versions, so the shared * version stays published")]
+    public async Task TenantPublicationLeavesSharedVersionPublished()
+    {
+        using var tenant = _tenantAccessor.PushContext(new Tenant { Id = "tenant-a" });
+        var shared = Definition("definition", "shared", name: "Shared", stringData: "graph-shared");
+        shared.IsPublished = true;
+        var published = Definition("definition", "published", name: "Published", stringData: "graph-1");
+        published.Version = 2;
+        published.IsPublished = true;
+        published.IsLatest = false;
+        var draft = Definition("definition", "draft", name: "Draft", stringData: "graph-2");
+        draft.Version = 3;
+        await _store.SaveManyAsync([shared, published, draft]);
+        using var connection = new SqliteConnection($"Data Source={_databasePath};Pooling=False");
+        await connection.OpenAsync();
+        await connection.ExecuteAsync("update WorkflowDefinitions set TenantId = '*' where Id = 'shared';");
+        var proposed = (await _store.FindAsync(new() { Id = draft.Id }))!;
+        proposed.IsPublished = true;
+
+        Assert.True(await _store.TryPublishAsync(proposed, versions => versions.Count == 2 && versions.All(version => version.TenantId == "tenant-a")));
+
+        var saved = (await _store.FindManyAsync(new() { DefinitionId = "definition" })).ToDictionary(version => version.Id);
+        Assert.True(saved["shared"].IsPublished);
+        Assert.True(saved["shared"].IsLatest);
+        Assert.False(saved["published"].IsPublished);
+        Assert.True(saved["draft"].IsPublished);
+        Assert.True(saved["draft"].IsLatest);
+    }
+
     [Fact(DisplayName = "A missing definition is NotFound")]
     public async Task TryUpdateLatestAsync_WhenNothingMatchesTheFilter_ReturnsNotFound()
     {

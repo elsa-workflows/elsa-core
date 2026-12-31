@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { expressionCompletions, indexDataFlow } from "./data-flow.js";
 import { ActivityRegistry } from "./registry.js";
+import type { Activity } from "@elsa-workflows/react-studio-api-client/types/activities";
 
 it.each([
   ["csharp", "variable", "Variable.Get"],
@@ -45,6 +46,33 @@ it.each([
   ] }, [{ id: "wrong-id", name: "customer-id" }, { id: "customer-id", name: "customer" }], [], [], ActivityRegistry.Empty);
   expect(graph.byKey.get("variable:customer-id")?.readers).toHaveLength(readers);
   expect(graph.byKey.get("variable:wrong-id")?.readers).toHaveLength(0);
+});
+
+const readCustomer = (id: string, expression = { type: "JavaScript", value: "variables.customer" }) =>
+  ({ id, type: "Elsa.WriteLine", version: 1, text: { expression } });
+const container = (id: string, variables: { id: string; name: string }[], activities: Activity[]): Activity =>
+  ({ id, type: "Elsa.Sequence", version: 1, variables, activities });
+const readersOf = (root: Activity, workflowVariables: { id: string; name: string }[] = []) =>
+  Object.fromEntries(indexDataFlow(root, workflowVariables, [], [], ActivityRegistry.Empty).list.map(usage => [usage.key, usage.readers.map(reader => reader.activityId)]));
+
+it.each([
+  { type: "JavaScript", value: "variables.customer" },
+  { type: "Variable", value: "customer" },
+])("keeps same-name variables of sibling containers apart: %j", expression => {
+  expect(readersOf(container("root", [], [
+    container("left", [{ id: "leftVar", name: "customer" }], [readCustomer("left-step", expression)]),
+    container("right", [{ id: "rightVar", name: "customer" }], [readCustomer("right-step", expression)]),
+  ]))).toEqual({ leftVar: ["left-step"], rightVar: ["right-step"] });
+});
+
+it("resolves a variable name to its nearest declaring container", () => {
+  expect(readersOf(container("root", [], [
+    readCustomer("outer-step"),
+    container("inner", [{ id: "innerVar", name: "customer" }], [
+      container("nested", [], [readCustomer("nested-step")]),
+    ]),
+    container("plain", [], [readCustomer("inherited-step")]),
+  ]), [{ id: "workflowVar", name: "customer" }])).toEqual({ workflowVar: ["outer-step", "inherited-step"], innerVar: ["nested-step"] });
 });
 
 it("ignores malformed or unsupported typed references without throwing", () => {

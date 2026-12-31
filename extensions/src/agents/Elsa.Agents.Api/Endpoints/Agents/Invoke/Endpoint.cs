@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Elsa.Abstractions;
+using Elsa.Agents.Api.Permissions;
 using JetBrains.Annotations;
 
 namespace Elsa.Agents.Api.Endpoints.Agents.Invoke;
@@ -14,7 +15,7 @@ public class Execute(IAgentInvoker agentInvoker) : ElsaEndpoint<Request, JsonEle
     public override void Configure()
     {
         Post("/ai/agents/{agent}/invoke");
-        ConfigurePermissions("ai/agents:invoke");
+        RequirePermission(AgentResourcePermissions.Agents, AgentResourcePermissions.Invoke);
     }
 
     /// <inheritdoc />

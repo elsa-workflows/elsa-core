@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Mqtt.Stimuli;
 using Elsa.Workflows.Activities;
 
@@ -10,4 +11,15 @@ public record MqttTriggerBinding(
     Workflow Workflow,
     string TriggerId,
     string TriggerActivityId,
-    MqttMessageReceivedStimulus Stimulus);
+    MqttMessageReceivedStimulus Stimulus)
+{
+    /// <summary>
+    /// The tenant in whose context this binding was created. Null or the default tenant is the default tenant.
+    /// </summary>
+    public Tenant? Tenant { get; init; }
+
+    /// <summary>
+    /// The tenant ID of <see cref="Tenant"/>. Empty or null is the default tenant.
+    /// </summary>
+    public string? TenantId => Tenant?.Id;
+}

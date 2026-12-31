@@ -277,6 +277,8 @@ class CandidateContractsTests(unittest.TestCase):
                          "product-layout.json"):
                 shutil.copy2(ROOT / "scripts/integration-program" / name, scripts / name)
             shutil.copy2(ROOT / "scripts/ci/select_pr_suites.py", checkout / "scripts/ci/select_pr_suites.py")
+            for name in ("release_trains.py", "release-trains.json"):
+                shutil.copy2(ROOT / "scripts" / name, checkout / "scripts" / name)
             def execute(command, cwd=checkout, **kwargs):
                 return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True, **kwargs)
             execute(["git", "init", "--quiet"])
@@ -301,11 +303,33 @@ class CandidateContractsTests(unittest.TestCase):
         self.assertEqual("3.10.1.0", packages.assembly_identity("3.10.1"))
         packages.validate_mode("3.10.2", "candidate")
         self.assertEqual("3.10.2.0", packages.assembly_identity("3.10.2"))
-        for mode, versions in (("candidate", ("3.10.0-proof.1.1", "3.10.0-rc1", "3.10.01", "3.11.01", "3.11.0-preview.1", "3.9.0", "1.0.1")),
-                               ("proof", ("3.10.0", "3.10.1", "3.10.2", "3.10.0-proof.0.1", "3.10.0-proof.1.0"))):
+        for version, assembly in (("3.12.0", "3.12.0.0"), ("3.12.7", "3.12.7.0"), ("3.12.0-preview.1", "3.12.0.0")):
+            with self.subTest(version=version):
+                packages.validate_mode(version, "candidate")
+                self.assertEqual(assembly, packages.assembly_identity(version))
+        for mode, versions in (("candidate", ("3.10.0-proof.1.1", "3.10.0-rc1", "3.10.01", "3.11.01", "3.11.0-preview.1", "3.9.0", "1.0.1",
+                                              "3.12.01", "3.12.0-rc1", "3.12.0-preview", "3.12.0-preview.0", "3.12.0-preview.01", "3.13.0")),
+                               ("proof", ("3.10.0", "3.10.1", "3.10.2", "3.12.0", "3.10.0-proof.0.1", "3.10.0-proof.1.0"))):
             for version in versions:
                 with self.subTest(mode=mode, version=version), self.assertRaises(ValueError):
                     packages.validate_mode(version, mode)
+
+    def test_workflow_reads_release_train_rules_from_the_tooling_commit(self):
+        workflow = (ROOT / ".github/workflows/prepare-consolidated-release-candidate.yml").read_text()
+        verify = workflow.split("  verify_source:", 1)[1].split("  prepare:", 1)[0]
+        self.assertIn("contents/scripts/release-trains.json?ref=$GITHUB_SHA", verify)
+        self.assertIn("base64 --decode", verify)
+        self.assertIn("$train.allow_preview == true", verify)
+        self.assertIn("(?<preview>-preview\\\\.[1-9][0-9]*)?", verify)
+        self.assertNotIn("^3\\.(10|11)", workflow)
+        shape = r"^[0-9]+\.[0-9]+\.(0|[1-9][0-9]*)(-preview\.[1-9][0-9]*)?$"
+        sections = {
+            "prepare": workflow.split("  prepare:", 1)[1].split("  retrieve:", 1)[0],
+            "retrieve": workflow.split("  retrieve:", 1)[1].split("  consumers:", 1)[0],
+        }
+        for job, section in sections.items():
+            with self.subTest(job=job):
+                self.assertIn(shape, section)
 
     def test_evaluator_sets_common_version_configuration_and_distinct_flags(self):
         for mode in ("candidate", "proof"):
@@ -327,7 +351,15 @@ class CandidateContractsTests(unittest.TestCase):
         self.assertEqual("Restore;PrepareForBuild;Pack;GenerateNuspec", target.get("BeforeTargets"))
         errors = [node.get("Condition") for node in target.findall("Error")]
         self.assertIn("'$(ConsolidatedPackageProof)' == 'true'", errors)
-        self.assertIn("'$(Version)' != '$(PackageVersion)' or '$(Configuration)' != 'Release' or !$([System.Text.RegularExpressions.Regex]::IsMatch('$(Version)', '^(3\\.10\\.(0|[1-9][0-9]*)|3\\.11\\.(0|[1-9][0-9]*))$'))", errors)
+        condition = next(item for item in errors if "IsMatch" in item)
+        pattern = re.search(r"IsMatch\('\$\(Version\)', '([^']+)'\)", condition).group(1)
+        for version in ("3.10.0", "3.10.3", "3.11.0", "3.11.2", "3.12.0", "3.12.4", "3.12.0-preview.1", "3.12.3-preview.12"):
+            with self.subTest(accepted=version):
+                self.assertTrue(re.fullmatch(pattern, version))
+        for version in ("3.10.0-preview.1", "3.11.0-preview.1", "3.10.01", "3.12.01", "3.12.0-rc1", "3.12.0-preview.0", "3.13.0", "3.9.0"):
+            with self.subTest(rejected=version):
+                self.assertIsNone(re.fullmatch(pattern, version))
+        self.assertIn("'$(Version)' != '$(PackageVersion)' or '$(Configuration)' != 'Release'", condition)
         build = (ROOT / "build/Build.cs").read_text()
         for start, end in (("RestoreSettings", "CompileSettings"), ("CompileSettings", "PackSettings"), ("PackSettings", "TestProjects")):
             section = build.split(start, 1)[1].split(end, 1)[0]
@@ -527,6 +559,8 @@ class CandidateContractsTests(unittest.TestCase):
                         candidate.run_check_source(root, sha, version)
             self.assertEqual("release/3.10.0", candidate.release_line("3.10.2"))
             self.assertEqual("release/3.11.0", candidate.release_line("3.11.4"))
+            self.assertEqual("release/3.12.0", candidate.release_line("3.12.1"))
+            self.assertEqual("release/3.12.0", candidate.release_line("3.12.0-preview.2"))
             with self.assertRaises(ValueError):
                 candidate.release_line("3.10")
             subprocess.run(["git", "-C", str(root), "-c", "user.name=Candidate contract",

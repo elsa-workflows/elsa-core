@@ -44,7 +44,9 @@ public class CooperativeDrainCancellationTests(ITestOutputHelper testOutputHelpe
         // Assert: the activity stopped while the drain waited for the cycle to settle, so the runner committed nothing after its checkpoint.
         Assert.True(_gate.Stopped.Task.IsCompleted);
         Assert.Equal(DrainResult.DeadlineExceeded, outcome.OverallResult);
-        Assert.Contains(client.WorkflowInstanceId, outcome.ForceCancelledInstanceIds);
+
+        // ForceCancelledInstanceIds is not asserted: a cycle that unwinds before TryCancel returns is persisted as
+        // Interrupted but not reported as force-cancelled, and this activity stops as soon as its token is cancelled.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(5)));
         var interrupted = await FindAsync(client.WorkflowInstanceId);
         Assert.Equal((WorkflowStatus.Running, WorkflowSubStatus.Interrupted), (interrupted!.Status, interrupted.SubStatus));
@@ -134,15 +136,9 @@ public class CooperativeDrainCancellationTests(ITestOutputHelper testOutputHelpe
         // Act
         await callerCancellation.CancelAsync();
         await _gate.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        // The runner may surface cancellation when the final commit is refused, or it may complete
-        // if a host layer swallows that exception. Either way the persisted checkpoint must remain.
-        try
-        {
-            await run.WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        catch (OperationCanceledException)
-        {
-        }
+        // The cancelled caller token hits the pre-commit check in DefaultCommitStateHandler, which refuses
+        // the final commit and the runner surfaces the cancellation to the caller.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(5)));
 
         // Assert: the cancelled in-memory state is not committed, so the last committed state remains.
         // The instance must not become Finished/Cancelled, and must not be Suspended with no bookmarks.

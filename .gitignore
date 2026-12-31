@@ -131,3 +131,8 @@ BenchmarkDotNet.Artifacts/
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Keep the ReactStudio.Modularity local feed folder present (empty) so restore does not fail when it is missing.
+!studio/samples/ReactStudio.Modularity/artifacts/
+!studio/samples/ReactStudio.Modularity/artifacts/feed/
+!studio/samples/ReactStudio.Modularity/artifacts/feed/.gitkeep

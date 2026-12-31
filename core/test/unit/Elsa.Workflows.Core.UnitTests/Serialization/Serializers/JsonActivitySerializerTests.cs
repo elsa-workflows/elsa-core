@@ -162,6 +162,36 @@ public sealed class JsonActivitySerializerTests : IAsyncLifetime
         Assert.Throws<JsonException>(() => Serializer.Serialize(activity));
     }
 
+    [Fact]
+    public void RoundTripPreservesInputAndDisambiguatedOutputWithTheSameWorkflowName()
+    {
+        var registry = _services.GetRequiredService<IActivityRegistry>();
+        registry.Register(new ActivityDescriptor
+        {
+            TypeName = "Test.Colliding",
+            ClrType = typeof(GeneratedActivity),
+            Version = 1,
+            Constructor = context => context.CreateActivity<GeneratedActivity>(),
+            Inputs = { new InputDescriptor { Name = "Data", Type = typeof(object), IsSynthetic = true } },
+            Outputs = { new OutputDescriptor { Name = "DataOutput", Type = typeof(string), IsSynthetic = true } }
+        });
+
+        var activity = new GeneratedActivity { Id = "colliding", Type = "Test.Colliding", Version = 1 };
+        activity.SyntheticProperties["Data"] = new Input<object>("input value");
+        activity.SyntheticProperties["DataOutput"] = new Output<string>(new Variable("Result"));
+
+        var json = Serializer.Serialize(activity);
+
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal("input value", document.RootElement.GetProperty("data").GetProperty("expression").GetProperty("value").GetString());
+        Assert.Equal("resultVariable", document.RootElement.GetProperty("dataOutput").GetProperty("memoryReference").GetProperty("id").GetString());
+
+        var restored = Assert.IsType<GeneratedActivity>(Serializer.Deserialize(json));
+        Assert.Equal("input value", Assert.IsType<Input<object>>(restored.SyntheticProperties["Data"]).Expression.Value);
+        var restoredOutput = Assert.IsType<Output<string>>(restored.SyntheticProperties["DataOutput"]);
+        Assert.Equal("resultVariable", restoredOutput.MemoryBlockReference().Id);
+    }
+
     public sealed class GeneratedActivity : Activity
     {
         [JsonPropertyName("external_name")]

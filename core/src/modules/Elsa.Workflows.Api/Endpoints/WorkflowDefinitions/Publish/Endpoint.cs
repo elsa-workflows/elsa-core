@@ -9,6 +9,7 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
+using Elsa.Workflows.Runtime;
 using JetBrains.Annotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -22,7 +23,8 @@ internal class Publish(
     IWorkflowDefinitionLinker linker,
     IAuthorizationService authorizationService,
     IWorkflowDefinitionService workflowDefinitionService,
-    WorkflowDefinitionScriptAuthorizationService scriptAuthorizationService)
+    WorkflowDefinitionScriptAuthorizationService scriptAuthorizationService,
+    ITriggerIndexer triggerIndexer)
     : ElsaEndpoint<Request, Response>
 {
     public override void Configure()
@@ -41,7 +43,7 @@ internal class Publish(
             VersionOptions = VersionOptions.LatestOrPublished
         };
 
-        var targets = (await store.FindManyAsync(filter, cancellationToken)).Select(version => version.ShallowClone()).ToArray();
+        var targets = (await store.FindManyAsync(filter, cancellationToken)).Select(version => version.ShallowClone()).SelectPublishTargets();
         var definition = targets.FirstOrDefault(version => version.IsLatest)?.ShallowClone();
 
         if (definition == null)
@@ -95,6 +97,14 @@ internal class Publish(
         }
 
         var validationErrors = result?.ValidationErrors.Where(error => !error.IsWarning).Select(error => error.Message).ToList() ?? [];
+
+        // A retry of an already-published tenant-agnostic definition repairs its trigger rows, so a tenant whose fan-out failed during the
+        // original publish is repaired without retracting and publishing again. The repair is idempotent: missing rows and copies are added,
+        // existing ones keep their jobs (so a timer does not move or run again), and a tenant that still fails fails the request again.
+        // For any other definition, the repair does nothing.
+        if (isPublished)
+            await triggerIndexer.RepairScheduledTriggersAsync(workflowGraph.Workflow, cancellationToken);
+
         var mappedDefinition = await linker.MapAsync(definition, cancellationToken);
         var response = new Response(mappedDefinition, isPublished, result?.AffectedWorkflows.WorkflowDefinitions.Count ?? 0, validationErrors)
         {
