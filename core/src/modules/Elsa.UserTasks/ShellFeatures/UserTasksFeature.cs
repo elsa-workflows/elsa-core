@@ -30,6 +30,7 @@ public sealed class UserTasksFeature : IFastEndpointsShellFeature
         });
 
         services.AddActivitiesFrom<UserTasksFeature>();
+        services.AddVariableTypeAndAlias<UserTaskResult>(nameof(UserTaskResult), "User Tasks");
         services.Configure<SerializationTypeOptions>(options =>
         {
             options.AddTypeAlias<UserTaskMaterialization>();
