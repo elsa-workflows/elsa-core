@@ -137,9 +137,8 @@ public class IdentityTokenOptions
         }
 
         var validator = context.HttpContext.RequestServices.GetRequiredService<PermissionStampValidator>();
-        var tenantId = context.Principal?.FindFirst(TenantPrincipalClaims.BoundTenant)?.Value.NormalizeTenantId() ?? Tenant.DefaultTenantId;
 
-        if (!await validator.IsCurrentAsync(context.Principal!, tenantId, context.HttpContext.RequestAborted))
+        if (!await validator.IsCurrentAsync(context.Principal!, context.HttpContext.RequestAborted))
         {
             context.Fail("The token's permissions are no longer current.");
         }

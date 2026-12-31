@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
 using Elsa.Features.Services;
@@ -25,7 +26,7 @@ namespace Elsa.Identity.UnitTests.Endpoints;
 [Collection(nameof(FastEndpointsCollection))]
 public sealed class PermissionStampEndpointTests : IAsyncLifetime
 {
-    private static readonly User Reader = new() { Id = "reader-id", Name = "reader", Roles = ["reader"] };
+    private static readonly User Reader = new() { Id = "reader-id", Name = "reader", Roles = ["reader"], TenantId = Tenant.DefaultTenantId };
     private WebApplication _app = null!;
     private HttpClient _client = null!;
     private MemoryStore<Role> _roles = null!;

@@ -1,5 +1,4 @@
 using System.Security.Claims;
-using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Constants;
 using Elsa.Identity.Contracts;
@@ -7,7 +6,6 @@ using Elsa.Identity.Entities;
 using Elsa.Identity.Models;
 using Elsa.Identity.Options;
 using Elsa.Identity.Services;
-using Elsa.Testing.Shared.Multitenancy;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
@@ -77,7 +75,6 @@ public class IdentityTokenOptionsPermissionStampTests
         services.AddSingleton(userProvider);
         services.AddSingleton(calculator);
         services.AddSingleton<IMemoryCache>(new MemoryCache(new MemoryCacheOptions()));
-        services.AddSingleton<ITenantAccessor>(new TestTenantAccessor());
         services.AddSingleton<IOptions<PermissionStampOptions>>(MsOptions.Create(new PermissionStampOptions { IsEnabled = stampEnabled }));
         services.AddScoped<PermissionStampValidator>();
         services.AddSingleton(new SessionRevoker(
