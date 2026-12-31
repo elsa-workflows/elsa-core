@@ -3,8 +3,8 @@
     "scope": "Reviewed inventory comparison only; never relabel or reuse as candidate bytes.",
     "source_commit": "cd02e6549caf3eaea31e00b2bdc9912376a3f216",
     "version": "3.10.0",
-    "package_count": 233,
-    "exclusion_count": 158,
+    "package_count": 239,
+    "exclusion_count": 164,
     "issue": 8725,
     "note": "Main-branch evaluation only. release/3.10.0 must regenerate this file from that branch; the two inventories are not the same."
   },
@@ -475,6 +475,11 @@
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
+      "id": "Elsa.Agents.Api.UnitTests",
+      "project": "extensions/test/modules/agents/Elsa.Agents.Api.UnitTests/Elsa.Agents.Api.UnitTests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
       "id": "Elsa.Agents.Core.UnitTests",
       "project": "extensions/test/modules/agents/Elsa.Agents.Core.UnitTests/Elsa.Agents.Core.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
@@ -530,6 +535,11 @@
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
+      "id": "Elsa.Persistence.Elasticsearch.UnitTests",
+      "project": "extensions/test/modules/persistence/Elsa.Persistence.Elasticsearch.UnitTests/Elsa.Persistence.Elasticsearch.UnitTests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
       "id": "Elsa.Workflows.Runtime.ProtoActor.UnitTests",
       "project": "extensions/test/modules/runtimes/Elsa.Workflows.Runtime.ProtoActor.UnitTests/Elsa.Workflows.Runtime.ProtoActor.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
@@ -560,13 +570,28 @@
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
+      "id": "Elsa.ServiceBus.Kafka.UnitTests",
+      "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.Kafka.UnitTests/Elsa.ServiceBus.Kafka.UnitTests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
       "id": "Elsa.ServiceBus.MassTransit.UnitTests",
       "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.MassTransit.UnitTests/Elsa.ServiceBus.MassTransit.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
+      "id": "Elsa.ServiceBus.Rebus.UnitTests",
+      "project": "extensions/test/modules/servicebus/Elsa.ServiceBus.Rebus.UnitTests/Elsa.ServiceBus.Rebus.UnitTests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
       "id": "Elsa.Slack.Tests",
       "project": "extensions/test/modules/slack/Elsa.Slack.Tests/Elsa.Slack.Tests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
+      "id": "Elsa.Sql.UnitTests",
+      "project": "extensions/test/modules/sql/Elsa.Sql.UnitTests/Elsa.Sql.UnitTests.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
@@ -682,6 +707,11 @@
     {
       "id": "Elsa.Studio.Core.Tests",
       "project": "studio/src/framework/Elsa.Studio.Core.Tests/Elsa.Studio.Core.Tests.csproj",
+      "reason": "Project or inherited nonpackable setting remains active"
+    },
+    {
+      "id": "Elsa.ServerAndStudio.Web",
+      "project": "studio/src/hosts/Elsa.ServerAndStudio.Web/Elsa.ServerAndStudio.Web.csproj",
       "reason": "Project or inherited nonpackable setting remains active"
     },
     {
@@ -834,6 +864,10 @@
       "project": "extensions/src/agents/Elsa.Agents.Core/Elsa.Agents.Core.csproj"
     },
     {
+      "id": "Elsa.Agents.MassTransit",
+      "project": "extensions/src/agents/Elsa.Agents.MassTransit/Elsa.Agents.MassTransit.csproj"
+    },
+    {
       "id": "Elsa.Agents.Models",
       "project": "extensions/src/agents/Elsa.Agents.Models/Elsa.Agents.Models.csproj"
     },
@@ -914,6 +948,10 @@
       "project": "extensions/src/alterations/Elsa.Alterations.MassTransit/Elsa.Alterations.MassTransit.csproj"
     },
     {
+      "id": "Elsa.Alterations.Rebus",
+      "project": "extensions/src/alterations/Elsa.Alterations.Rebus/Elsa.Alterations.Rebus.csproj"
+    },
+    {
       "id": "Elsa.Api.Client",
       "project": "core/src/clients/Elsa.Api.Client/Elsa.Api.Client.csproj"
     },
@@ -944,6 +982,10 @@
     {
       "id": "Elsa.Caching.Distributed.ProtoActor",
       "project": "extensions/src/caching/Elsa.Caching.Distributed.ProtoActor/Elsa.Caching.Distributed.ProtoActor.csproj"
+    },
+    {
+      "id": "Elsa.Caching.Distributed.Rebus",
+      "project": "extensions/src/caching/Elsa.Caching.Distributed.Rebus/Elsa.Caching.Distributed.Rebus.csproj"
     },
     {
       "id": "Elsa.Common",
@@ -1368,6 +1410,18 @@
     {
       "id": "Elsa.ServiceBus.MassTransit.RabbitMq",
       "project": "extensions/src/servicebus/Elsa.ServiceBus.MassTransit.RabbitMq/Elsa.ServiceBus.MassTransit.RabbitMq.csproj"
+    },
+    {
+      "id": "Elsa.ServiceBus.Rebus",
+      "project": "extensions/src/servicebus/Elsa.ServiceBus.Rebus/Elsa.ServiceBus.Rebus.csproj"
+    },
+    {
+      "id": "Elsa.ServiceBus.Rebus.AzureServiceBus",
+      "project": "extensions/src/servicebus/Elsa.ServiceBus.Rebus.AzureServiceBus/Elsa.ServiceBus.Rebus.AzureServiceBus.csproj"
+    },
+    {
+      "id": "Elsa.ServiceBus.Rebus.RabbitMq",
+      "project": "extensions/src/servicebus/Elsa.ServiceBus.Rebus.RabbitMq/Elsa.ServiceBus.Rebus.RabbitMq.csproj"
     },
     {
       "id": "Elsa.Shells.Api",

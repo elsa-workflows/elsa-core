@@ -30,6 +30,93 @@ namespace Elsa.Studio.Workflows.Tests;
 public sealed class WorkflowDefinitionEditorParameterLifecycleTests
 {
     [Fact]
+    public async Task WorkspaceKeepsTheSameDesignerInstanceWhenSwitchingToCodeView()
+    {
+        await using var context = CreateContext();
+        var definition = CreateDefinition("initial", "version-1");
+        var cut = RenderWorkspace(context, definition, definition);
+
+        Assert.True(cut.FindComponent<MudDynamicTabs>().Instance.KeepPanelsAlive);
+        var editor = cut.FindComponent<WorkflowEditor>().Instance;
+        Assert.Empty(cut.FindComponents<CodeView>());
+
+        cut.FindAll(".tabs-root .mud-tab")[1].Click();
+
+        Assert.Same(editor, cut.FindComponent<WorkflowEditor>().Instance);
+        Assert.NotNull(cut.FindComponent<CodeView>());
+
+        cut.FindAll(".tabs-root .mud-tab")[0].Click();
+
+        Assert.Same(editor, cut.FindComponent<WorkflowEditor>().Instance);
+        Assert.Empty(cut.FindComponents<CodeView>());
+    }
+
+    [Fact]
+    public async Task WorkspaceRebuildsCodeViewWithTheReplacementJsonWhenTheDisplayedVersionChanges()
+    {
+        await using var context = CreateContext();
+        var latest = CreateDefinition("latest", "version-2");
+        var older = CreateDefinition("older", "version-1");
+        older.IsLatest = false;
+        var cut = RenderWorkspace(context, latest, latest);
+        OpenCodeView(cut);
+
+        var first = cut.FindComponent<CodeView>().Instance;
+        Assert.Contains("\"Name\": \"latest\"", first.WorkflowDefinitionSerialized);
+
+        await cut.InvokeAsync(() => cut.Instance.DisplayWorkflowDefinitionVersionAsync(older));
+
+        var afterOlder = cut.FindComponent<CodeView>().Instance;
+        Assert.NotSame(first, afterOlder);
+        Assert.Contains("\"Name\": \"older\"", afterOlder.WorkflowDefinitionSerialized);
+        Assert.DoesNotContain("\"Name\": \"latest\"", afterOlder.WorkflowDefinitionSerialized);
+
+        await cut.InvokeAsync(() => cut.Instance.DisplayWorkflowDefinitionVersionAsync(latest));
+
+        var afterLatest = cut.FindComponent<CodeView>().Instance;
+        Assert.NotSame(afterOlder, afterLatest);
+        Assert.Contains("\"Name\": \"latest\"", afterLatest.WorkflowDefinitionSerialized);
+        Assert.DoesNotContain("\"Name\": \"older\"", afterLatest.WorkflowDefinitionSerialized);
+    }
+
+    [Fact]
+    public async Task WorkspaceDoesNotRebuildCodeViewOnAnOrdinaryApply()
+    {
+        await using var context = CreateContext();
+        var initial = CreateDefinition("initial", "version-1");
+        var cut = RenderWorkspace(context, initial, initial);
+        OpenCodeView(cut);
+
+        var codeView = cut.FindComponent<CodeView>().Instance;
+        var applied = CreateDefinition("applied", "version-1");
+        var editorService = context.Services.GetRequiredService<DelayedWorkflowDefinitionEditorService>();
+        var applyTask = InvokeApplyAsync(cut.Instance, applied);
+        var pendingSave = await editorService.SaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        await pendingSave.CompleteSuccessAsync(applied);
+        await applyTask.WaitAsync(TimeSpan.FromSeconds(8));
+
+        Assert.Same(codeView, cut.FindComponent<CodeView>().Instance);
+    }
+
+    [Fact]
+    public async Task ReadOnlyCodeViewSerializesTheSelectedVersionInsteadOfTheLatestEditorDefinition()
+    {
+        await using var context = CreateContext();
+        var latest = CreateDefinition("latest", "version-2");
+        var older = CreateDefinition("older", "version-1");
+        older.IsLatest = false;
+        var cut = RenderWorkspace(context, latest, latest);
+
+        await cut.InvokeAsync(() => cut.Instance.DisplayWorkflowDefinitionVersionAsync(older));
+        OpenCodeView(cut);
+
+        var json = cut.FindComponent<CodeView>().Instance.WorkflowDefinitionSerialized;
+        Assert.Contains("\"Name\": \"older\"", json);
+        Assert.DoesNotContain("\"Name\": \"latest\"", json);
+        Assert.True(cut.Instance.IsReadOnly);
+    }
+
+    [Fact]
     public async Task WorkspacePreservesInternalSelectionWhenIncomingParametersAreUnchanged()
     {
         await using var context = CreateContext();
@@ -248,6 +335,7 @@ public sealed class WorkflowDefinitionEditorParameterLifecycleTests
         context.Services.AddSingleton<IActivityRegistry, NoOpActivityRegistry>();
         context.Services.AddSingleton<IActivityPickerComponentProvider, EmptyActivityPickerComponentProvider>();
         context.ComponentFactories.Add<WorkflowEditor, TestWorkflowEditor>();
+        context.ComponentFactories.Add<WorkflowDefinitionVersionViewer, TestWorkflowDefinitionVersionViewer>();
         context.ComponentFactories.Add<CodeView, TestCodeView>();
         context.ComponentFactories.Add<WorkflowProperties, TestWorkflowProperties>();
         return context;
@@ -257,6 +345,15 @@ public sealed class WorkflowDefinitionEditorParameterLifecycleTests
         RenderWithPopoverProvider(context, () => context.Render<WorkflowDefinitionWorkspace>(parameters => parameters
             .Add(x => x.WorkflowDefinition, workflowDefinition)
             .Add(x => x.SelectedWorkflowDefinition, selectedWorkflowDefinition)));
+
+    private static void OpenCodeView(IRenderedComponent<WorkflowDefinitionWorkspace> cut) =>
+        cut.FindAll(".tabs-root .mud-tab")[1].Click();
+
+    private static Task InvokeApplyAsync(WorkflowDefinitionWorkspace workspace, WorkflowDefinition definition)
+    {
+        var method = typeof(WorkflowDefinitionWorkspace).GetMethod("OnApplyWorkflowDefinition", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return (Task)method.Invoke(workspace, [definition])!;
+    }
 
     private static IRenderedComponent<WorkflowDefinitionEditor> RenderOuterEditor(BunitContext context, string definitionId) =>
         RenderWithPopoverProvider(context, () => context.Render<WorkflowDefinitionEditor>(parameters => parameters.Add(x => x.DefinitionId, definitionId)));
@@ -341,6 +438,17 @@ public sealed class WorkflowDefinitionEditorParameterLifecycleTests
     private sealed class TestWorkflowEditor : WorkflowEditor
     {
         protected override Task OnAfterRenderAsync(bool firstRender) => Task.CompletedTask;
+
+        protected override void BuildRenderTree(RenderTreeBuilder builder)
+        {
+        }
+    }
+
+    private sealed class TestWorkflowDefinitionVersionViewer : WorkflowDefinitionVersionViewer
+    {
+        protected override Task OnInitializedAsync() => Task.CompletedTask;
+
+        protected override Task OnParametersSetAsync() => Task.CompletedTask;
 
         protected override void BuildRenderTree(RenderTreeBuilder builder)
         {

@@ -5,15 +5,22 @@ using Elsa.Diagnostics.StructuredLogs.Models;
 using Elsa.Diagnostics.StructuredLogs.Permissions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Diagnostics.StructuredLogs.RealTime;
 
+// SignalR's hub activator uses ActivatorUtilities.CreateFactory with no extra arguments, so a preferred constructor is required when more than one public constructor exists.
 [Authorize]
-public class StructuredLogsHub(StructuredLogSubscriptionManager subscriptionManager, ITenantAccessor? tenantAccessor) : Hub<IStructuredLogsClient>
+[method: ActivatorUtilitiesConstructor]
+public class StructuredLogsHub(StructuredLogSubscriptionManager subscriptionManager, ITenantAccessor? tenantAccessor = null) : Hub<IStructuredLogsClient>
 {
     public const string SourceChangesGroup = "structured-log-source-changes";
     private static readonly Permission ReadStructuredLogs = new(StructuredLogsResourcePermissions.StructuredLogs, CoreVerbs.View);
 
+    /// <summary>
+    /// Compatibility overload for callers that construct the hub with only the subscription manager.
+    /// SignalR activates the preferred two-argument constructor via <see cref="ActivatorUtilitiesConstructorAttribute"/>.
+    /// </summary>
     public StructuredLogsHub(StructuredLogSubscriptionManager subscriptionManager) : this(subscriptionManager, null)
     {
     }

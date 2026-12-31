@@ -37,12 +37,15 @@
             @if (_selectedWorkflowDefinition != null)
             {
                 <MudDynamicTabs @ref="@_dynamicTabs"
-                                @bind-ActivePanelIndex="@_tabIndex"
+                                ActivePanelIndex="_tabIndex"
+                                ActivePanelIndexChanged="OnActivePanelIndexChanged"
                                 Class="tabs-root"
+                                MinimumTabWidth="100px"
                                 AddIconClass="d-none"
                                 AddIconToolTip="@Localizer["Click to open a new workflow tab"]"
                                 CloseIconToolTip="@Localizer["Close workflow"]"
                                 Elevation="0"
+                                KeepPanelsAlive="true"
                                 ApplyEffectsToContainer>
 
                     <MudTabPanel Icon="@Icons.Material.Outlined.AccountTree"
@@ -73,11 +76,15 @@
                                     ShowCloseIcon="false"
                                     Style="height:100%;">
                         <div class="code-tab-content">
-                            <CodeView @ref="CodeView"
-                                      @bind-AutoApply="_autoApply"
-                                      IsReadOnly="IsReadOnly"
-                                      WorkflowDefinitionSerialized="@WorkflowDefinitionSerialized"
-                                      ApplyWorkflowDefinition="OnApplyWorkflowDefinition" />
+                            @if (_isCodeViewTab)
+                            {
+                                <CodeView @key="_codeViewVersion"
+                                          @ref="CodeView"
+                                          @bind-AutoApply="_autoApply"
+                                          IsReadOnly="IsReadOnly"
+                                          WorkflowDefinitionSerialized="@WorkflowDefinitionSerialized"
+                                          ApplyWorkflowDefinition="OnApplyWorkflowDefinition" />
+                            }
                         </div>
                     </MudTabPanel>
                 </MudDynamicTabs>

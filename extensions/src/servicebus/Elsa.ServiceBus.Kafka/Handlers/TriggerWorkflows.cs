@@ -13,8 +13,10 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Memory;
 using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Options;
 using JetBrains.Annotations;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -52,64 +54,55 @@ public class TriggerWorkflows(
         await InvokeBookmarksAsync(matchingBookmarks, transportMessage, cancellationToken);
     }
 
-    private async Task InvokeTriggersAsync(IEnumerable<TriggerBinding> matchingTriggers, KafkaTransportMessage transportMessage, CancellationToken cancellationToken)
+    private async Task InvokeTriggersAsync(IEnumerable<MatchedTrigger> matchingTriggers, KafkaTransportMessage transportMessage, CancellationToken cancellationToken)
     {
         var input = new Dictionary<string, object> { [MessageReceived.InputKey] = transportMessage };
 
-        foreach (var binding in matchingTriggers)
+        foreach (var match in matchingTriggers)
         {
             var invokeTriggerRequest = new InvokeTriggerRequest
             {
-                Workflow = binding.Workflow,
-                ActivityId = binding.TriggerActivityId,
+                Workflow = match.Binding.Workflow,
+                ActivityId = match.Binding.TriggerActivityId,
                 CorrelationId = GetCorrelationId(transportMessage),
                 Input = input,
                 Properties = new Dictionary<string, object> { [MessageReceived.InputKey] = transportMessage }
             };
 
-            IDisposable? tenantCtx = null;
-            if (!string.IsNullOrEmpty(binding.TenantId))
-                tenantCtx = tenantAccessor.PushContext(new Tenant { Id = binding.TenantId, Name = binding.TenantId });
-
-            try
-            {
-                await triggerInvoker.InvokeAsync(invokeTriggerRequest, cancellationToken);
-            }
-            finally
-            {
-                tenantCtx?.Dispose();
-            }
+            await RunInTenantAsync(match.Tenant, () => triggerInvoker.InvokeAsync(invokeTriggerRequest, cancellationToken));
         }
     }
 
-    private async Task InvokeBookmarksAsync(IEnumerable<BookmarkBinding> matchingBookmarks, KafkaTransportMessage transportMessage, CancellationToken cancellationToken)
+    private async Task InvokeBookmarksAsync(IEnumerable<MatchedBookmark> matchingBookmarks, KafkaTransportMessage transportMessage, CancellationToken cancellationToken)
     {
         var input = new Dictionary<string, object> { [MessageReceived.InputKey] = transportMessage };
 
         var properties = new Dictionary<string, object> { [MessageReceived.InputKey] = transportMessage };
 
-        foreach (var binding in matchingBookmarks)
+        foreach (var match in matchingBookmarks)
         {
             var bookmarkQueueItem = new NewBookmarkQueueItem
             {
-                WorkflowInstanceId = binding.WorkflowInstanceId,
-                BookmarkId = binding.BookmarkId,
+                WorkflowInstanceId = match.Binding.WorkflowInstanceId,
+                BookmarkId = match.Binding.BookmarkId,
                 Options = new ResumeBookmarkOptions { Input = input, Properties = properties },
                 ActivityTypeName = MessageReceivedActivityTypeName
             };
-            await bookmarkQueue.EnqueueAsync(bookmarkQueueItem, cancellationToken);
+
+            await RunInTenantAsync(match.Tenant, () => bookmarkQueue.EnqueueAsync(bookmarkQueueItem, cancellationToken));
         }
     }
 
-    private async Task<IEnumerable<TriggerBinding>> GetMatchingTriggerBindingsAsync(IEnumerable<TriggerBinding> boundTriggers, string consumerDefinitionId, KafkaTransportMessage transportMessage, CancellationToken cancellationToken)
+    private async Task<IEnumerable<MatchedTrigger>> GetMatchingTriggerBindingsAsync(IEnumerable<TriggerBinding> boundTriggers, string consumerDefinitionId, KafkaTransportMessage transportMessage, CancellationToken cancellationToken)
     {
-        var matchingTriggers = new List<TriggerBinding>();
+        var matchingTriggers = new List<MatchedTrigger>();
         var topic = transportMessage.Topic;
+        var boundList = boundTriggers as IList<TriggerBinding> ?? boundTriggers.ToList();
 
         if (string.IsNullOrEmpty(topic))
             return matchingTriggers;
 
-        foreach (var binding in boundTriggers)
+        foreach (var binding in boundList)
         {
             var stimulus = binding.Stimulus;
             if (stimulus.ConsumerDefinitionId != consumerDefinitionId)
@@ -118,14 +111,12 @@ public class TriggerWorkflows(
             if (stimulus.Topics.All(x => x != topic))
                 continue;
 
-            if (!string.IsNullOrEmpty(binding.TenantId))
-            {
-                var tenantHeaderKey = options.Value.TenantHeaderKey;
-                if (!transportMessage.Headers.TryGetValue(tenantHeaderKey, out var tenantHeaderBytes))
-                    continue;
-                if (Encoding.UTF8.GetString(tenantHeaderBytes) != binding.TenantId)
-                    continue;
-            }
+            var deliveryTenant = await TryResolveDeliveryTenantAsync(binding.TenantId, transportMessage, cancellationToken);
+            if (deliveryTenant == null)
+                continue;
+
+            if (IsShared(binding.TenantId) && !await SharedTriggerIsVisibleAsync(binding.TriggerId, deliveryTenant, cancellationToken))
+                continue;
 
             if (!string.IsNullOrWhiteSpace(stimulus.SchemaFullName))
             {
@@ -133,18 +124,18 @@ public class TriggerWorkflows(
                     continue;
             }
 
-            var isMatch = await EvaluatePredicateAsync(transportMessage, stimulus, null, cancellationToken);
+            var isMatch = await RunInTenantAsync(deliveryTenant, () => EvaluatePredicateAsync(transportMessage, stimulus, null, cancellationToken));
 
             if (isMatch)
-                matchingTriggers.Add(binding);
+                matchingTriggers.Add(new MatchedTrigger(binding with { TenantId = deliveryTenant.Id }, deliveryTenant));
         }
 
         return matchingTriggers;
     }
 
-    private async Task<IEnumerable<BookmarkBinding>> GetMatchingBookmarkBindingsAsync(IEnumerable<BookmarkBinding> boundBookmarks, string consumerDefinitionId, KafkaTransportMessage transportMessage, CancellationToken cancellationToken)
+    private async Task<IEnumerable<MatchedBookmark>> GetMatchingBookmarkBindingsAsync(IEnumerable<BookmarkBinding> boundBookmarks, string consumerDefinitionId, KafkaTransportMessage transportMessage, CancellationToken cancellationToken)
     {
-        var matchingBookmarks = new List<BookmarkBinding>();
+        var matchingBookmarks = new List<MatchedBookmark>();
         var topic = transportMessage.Topic;
 
         if (string.IsNullOrEmpty(topic))
@@ -160,6 +151,10 @@ public class TriggerWorkflows(
                 continue;
 
             if (stimulus.Topics.All(x => x != topic))
+                continue;
+
+            var deliveryTenant = await TryResolveDeliveryTenantAsync(binding.TenantId, transportMessage, cancellationToken);
+            if (deliveryTenant == null)
                 continue;
 
             if (!string.IsNullOrWhiteSpace(stimulus.SchemaFullName))
@@ -180,13 +175,68 @@ public class TriggerWorkflows(
                 }
             }
 
-            var isMatch = await EvaluatePredicateAsync(transportMessage, stimulus, binding, cancellationToken);
+            var delivered = binding with { TenantId = deliveryTenant.Id };
+            var isMatch = await RunInTenantAsync(deliveryTenant, () => EvaluatePredicateAsync(transportMessage, stimulus, delivered, cancellationToken));
 
             if (isMatch)
-                matchingBookmarks.Add(binding);
+                matchingBookmarks.Add(new MatchedBookmark(delivered, deliveryTenant));
         }
 
         return matchingBookmarks;
+    }
+
+    private async Task<Tenant?> TryResolveDeliveryTenantAsync(string? bindingTenantId, KafkaTransportMessage transportMessage, CancellationToken cancellationToken)
+    {
+        if (IsShared(bindingTenantId))
+        {
+            var id = ReadTenantHeader(transportMessage) ?? Tenant.DefaultTenantId;
+            if (IsShared(id))
+                return null;
+
+            var tenantService = serviceProvider.GetService<ITenantService>();
+            if (tenantService == null)
+                return null;
+
+            return await tenantService.FindAsync(id, cancellationToken);
+        }
+
+        if (string.IsNullOrEmpty(bindingTenantId))
+        {
+            if (options.Value.RequireEmptyTenantHeaderForDefaultBindings && !string.IsNullOrEmpty(ReadTenantHeader(transportMessage)))
+                return null;
+
+            return Tenant.Default;
+        }
+
+        var header = ReadTenantHeader(transportMessage);
+        if (header is null || header != bindingTenantId)
+            return null;
+
+        return await ResolveNamedTenantAsync(bindingTenantId, cancellationToken);
+    }
+
+    private string? ReadTenantHeader(KafkaTransportMessage transportMessage)
+    {
+        var tenantHeaderKey = options.Value.TenantHeaderKey;
+        if (!transportMessage.Headers.TryGetValue(tenantHeaderKey, out var tenantHeaderBytes))
+            return null;
+
+        return Encoding.UTF8.GetString(tenantHeaderBytes);
+    }
+
+    private static bool IsShared(string? tenantId) => tenantId == Tenant.AgnosticTenantId;
+
+    private async Task<bool> SharedTriggerIsVisibleAsync(string triggerId, Tenant deliveryTenant, CancellationToken cancellationToken)
+    {
+        var store = serviceProvider.GetService<ITriggerStore>();
+        if (store == null)
+            return true;
+
+        using (tenantAccessor.PushContext(deliveryTenant))
+        {
+            var found = await store.FindAsync(new TriggerFilter { Id = triggerId }, cancellationToken);
+            return found != null;
+        }
     }
 
     private async Task<bool> EvaluatePredicateAsync(KafkaTransportMessage transportMessage, MessageReceivedStimulus stimulus, BookmarkBinding? binding, CancellationToken cancellationToken)
@@ -229,19 +279,7 @@ public class TriggerWorkflows(
 
         var boundWorkflowInstanceId = binding.WorkflowInstanceId;
 
-        IDisposable? tenantCtx = null;
-        if (!string.IsNullOrEmpty(binding.TenantId))
-            tenantCtx = tenantAccessor.PushContext(new Tenant { Id = binding.TenantId, Name = binding.TenantId });
-
-        WorkflowInstance? boundWorkflowInstance;
-        try
-        {
-            boundWorkflowInstance = await workflowInstanceStore.FindAsync(boundWorkflowInstanceId, cancellationToken);
-        }
-        finally
-        {
-            tenantCtx?.Dispose();
-        }
+        var boundWorkflowInstance = await workflowInstanceStore.FindAsync(boundWorkflowInstanceId, cancellationToken);
 
         if (boundWorkflowInstance == null)
         {
@@ -281,4 +319,37 @@ public class TriggerWorkflows(
         var workflowState = workflowInstance.WorkflowState;
         return await WorkflowExecutionContext.CreateAsync(serviceProvider, workflowDefinition, workflowState, cancellationToken: cancellationToken);
     }
+
+    private async Task<Tenant> ResolveNamedTenantAsync(string boundId, CancellationToken cancellationToken)
+    {
+        if (string.Equals(tenantAccessor.TenantId, boundId, StringComparison.Ordinal) && tenantAccessor.Tenant != null)
+            return tenantAccessor.Tenant;
+
+        var tenantFinder = serviceProvider.GetService<ITenantFinder>();
+        if (tenantFinder != null)
+            return await tenantFinder.FindByIdAsync(boundId, cancellationToken) ?? new Tenant { Id = boundId, Name = boundId };
+
+        return new Tenant { Id = boundId, Name = boundId };
+    }
+
+    private async Task RunInTenantAsync(Tenant tenant, Func<Task> action) =>
+        await RunInTenantAsync(tenant, async () =>
+        {
+            await action();
+            return true;
+        });
+
+    private async Task<T> RunInTenantAsync<T>(Tenant tenant, Func<Task<T>> action)
+    {
+        var boundId = tenant.Id ?? string.Empty;
+        if (string.Equals(tenantAccessor.TenantId, boundId, StringComparison.Ordinal))
+            return await action();
+
+        using (tenantAccessor.PushContext(tenant))
+            return await action();
+    }
+
+    private readonly record struct MatchedTrigger(TriggerBinding Binding, Tenant Tenant);
+
+    private readonly record struct MatchedBookmark(BookmarkBinding Binding, Tenant Tenant);
 }

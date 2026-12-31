@@ -43,6 +43,7 @@ It introduces custom activities that make it easy to integrate MQTT messaging di
 - Supports MQTT topic wildcards (`+` single-level, `#` multi-level)
 - Configurable connection settings (e.g. broker host, port, credentials, TLS options) for flexible integration with different MQTT brokers
 - Supports multiple MQTT brokers and configurations within the same application
+- With tenancy enabled, map topic filters to the tenant that owns them. See [tenant handling in the messaging adapters](../../../../core/docs/migrations/messaging-tenant-handling.md).
 
 ---
 
@@ -91,6 +92,12 @@ services.AddElsa(elsa =>
                 Password = configuration.GetValue<string>("Mqtt:Password"),
                 UseTls = configuration.GetValue<bool>("Mqtt:UseTls"),
             });
+
+            // When tenancy is enabled, map topic filters to the tenant that owns them.
+            // Distinct topics still need a mapping; otherwise the message is not delivered.
+            // Hosts without tenancy keep the sole-listener behavior. To restore that for a
+            // multi-tenant host, set AllowUnmappedSoleListener to true.
+            // options.TopicTenantMappings["tenant-a/#"] = "tenant-a";
         };
     });
 });

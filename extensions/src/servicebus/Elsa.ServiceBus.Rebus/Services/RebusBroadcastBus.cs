@@ -1,4 +1,5 @@
 using Elsa.ServiceBus.Rebus.Options;
+using Elsa.ServiceBus.Rebus.Pipeline;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -67,6 +68,7 @@ public class RebusBroadcastBus(string shellId, IServiceProvider provider, IOptio
             {
                 o.RetryStrategy(maxDeliveryAttempts: rebusOptions.MaxDeliveryAttempts);
                 o.Register<IErrorHandler>(_ => new LogAndDropErrorHandler(logger, rebusOptions.MaxDeliveryAttempts));
+                TenantPipelineConfiguration.Configure(o, provider);
             })
             .Start(), CancellationToken.None);
 

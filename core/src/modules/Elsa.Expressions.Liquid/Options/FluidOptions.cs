@@ -25,6 +25,13 @@ public class FluidOptions
     public bool AllowConfigurationAccess { get; set; }
 
     /// <summary>
+    /// When <c>true</c>, Liquid expressions receive the live ASP.NET Core HTTP request.
+    /// The default is <c>false</c>, which supplies a read-only request view instead.
+    /// <see cref="AllowConfigurationAccess"/> does not keep the live request.
+    /// </summary>
+    public bool AllowLiveHttpRequestAccess { get; set; }
+
+    /// <summary>
     /// Gets or sets the default encoder to use when rendering a template.
     /// </summary>
     public TextEncoder Encoder { get; set; } = NullEncoder.Default;

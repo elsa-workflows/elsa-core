@@ -38,4 +38,10 @@ internal interface IMqttSubscriberManager
     /// Stops all subscriber connections and clears internal state.
     /// </summary>
     public Task StopAllAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes bindings that belong to the current tenant and disposes a subscriber only when it has no remaining bindings.
+    /// Existing implementations that omit this member keep the previous stop-all behavior.
+    /// </summary>
+    public Task StopCurrentTenantBindingsAsync(CancellationToken cancellationToken = default) => StopAllAsync(cancellationToken);
 }

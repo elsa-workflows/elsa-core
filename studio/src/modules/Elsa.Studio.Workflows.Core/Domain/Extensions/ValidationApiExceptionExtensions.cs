@@ -49,7 +49,7 @@ public static class ValidationApiExceptionExtensions
     /// </summary>
     /// <remarks>
     /// Also reads the envelope's additive <c>code</c> and <c>data</c> members (see e.g.
-    /// <see cref="Elsa.Studio.Workflows.Domain.Models.Bpmn.BpmnErrorCodes"/> and <c>doc/wiki/bpmn-workflows.md</c> in
+    /// <see cref="Elsa.Studio.Workflows.Domain.Models.Bpmn.BpmnErrorCodes"/> and <c>core/docs/wiki/bpmn-workflows.md</c> in
     /// elsa-core), so every caller shares one parser instead of a caller matching the message text itself. A body
     /// without a <c>code</c> — an older server, or a refusal that never carries one — leaves <see cref="ValidationErrors.Code"/>
     /// <see langword="null"/>, which every caller must treat as an unrecognized code and fall back to the message.

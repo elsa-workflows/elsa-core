@@ -2,6 +2,7 @@ using Elsa.Extensions;
 using Elsa.ServiceBus.AzureServiceBus.Activities;
 using Elsa.ServiceBus.AzureServiceBus.Contracts;
 using Elsa.ServiceBus.AzureServiceBus.Models;
+using Elsa.ServiceBus.AzureServiceBus.Services;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Runtime.Notifications;
 using JetBrains.Annotations;
@@ -19,8 +20,11 @@ public class UpdateWorkers(IWorkerManager workerManager) : INotificationHandler<
     /// </summary>
     public async Task HandleAsync(WorkflowTriggersIndexed notification, CancellationToken cancellationToken)
     {
-        var added = notification.IndexedWorkflowTriggers.AddedTriggers.Filter<MessageReceived>().Select(x => x.GetPayload<MessageReceivedStimulus>());
-        await StartWorkersAsync(added, cancellationToken);
+        foreach (var trigger in notification.IndexedWorkflowTriggers.AddedTriggers.Filter<MessageReceived>())
+        {
+            var stimulus = trigger.GetPayload<MessageReceivedStimulus>();
+            await WorkerManager.StartWorkerOrSkipConflictAsync(workerManager, stimulus.QueueOrTopic, stimulus.Subscription, cancellationToken);
+        }
     }
 
     /// <summary>
@@ -29,11 +33,7 @@ public class UpdateWorkers(IWorkerManager workerManager) : INotificationHandler<
     public async Task HandleAsync(WorkflowBookmarksIndexed notification, CancellationToken cancellationToken)
     {
         var added = notification.IndexedWorkflowBookmarks.AddedBookmarks.Filter<MessageReceived>().Select(x => x.GetPayload<MessageReceivedStimulus>());
-        await StartWorkersAsync(added, cancellationToken);
-    }
-
-    private async Task StartWorkersAsync(IEnumerable<MessageReceivedStimulus> payloads, CancellationToken cancellationToken)
-    {
-        foreach (var payload in payloads) await workerManager.StartWorkerAsync(payload.QueueOrTopic, payload.Subscription, cancellationToken);
+        foreach (var payload in added)
+            await WorkerManager.StartWorkerOrSkipConflictAsync(workerManager, payload.QueueOrTopic, payload.Subscription, cancellationToken);
     }
 }

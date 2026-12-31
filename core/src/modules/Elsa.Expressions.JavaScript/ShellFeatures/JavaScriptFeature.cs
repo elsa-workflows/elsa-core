@@ -1,3 +1,4 @@
+using CShells.FastEndpoints.Features;
 using CShells.Features;
 using Elsa.Caching.ShellFeatures;
 using Elsa.Expressions.JavaScript.Activities;
@@ -18,6 +19,7 @@ using Elsa.Common.Serialization;
 using Elsa.Common.ShellFeatures;
 using Elsa.Expressions.ShellFeatures;
 using Elsa.Platform.PackageManifest.Generator.Hints;
+using Elsa.ShellFeatures;
 
 namespace Elsa.Expressions.JavaScript.ShellFeatures;
 
@@ -29,9 +31,9 @@ namespace Elsa.Expressions.JavaScript.ShellFeatures;
 [ShellFeature(
     DisplayName = "JavaScript Expressions",
     Description = "Provides JavaScript expression evaluation capabilities for workflows",
-    DependsOn = [typeof(MediatorFeature), typeof(ExpressionsFeature), typeof(MemoryCacheFeature)])]
+    DependsOn = [typeof(ElsaFastEndpointsFeature), typeof(MediatorFeature), typeof(ExpressionsFeature), typeof(MemoryCacheFeature)])]
 [UsedImplicitly]
-public class JavaScriptFeature : IShellFeature
+public class JavaScriptFeature : IFastEndpointsShellFeature
 {
     /// <summary>
     /// Enables access to any .NET class. Do not enable if you are executing workflows from untrusted sources (e.g. user defined workflows).
@@ -59,6 +61,32 @@ public class JavaScriptFeature : IShellFeature
         Advanced = true,
         RestartRequired = true)]
     public bool AllowConfigurationAccess { get; set; }
+
+    /// <summary>
+    /// When <c>true</c>, JavaScript expressions receive the live ASP.NET Core HTTP request.
+    /// The default is <c>false</c>, which supplies a read-only request view instead.
+    /// </summary>
+    [ManifestSetting(
+        DisplayName = "Allow Live HTTP Request Access",
+        Description = "Allow JavaScript expressions to use the live HTTP request instead of a read-only view.",
+        Category = "Security",
+        DefaultValue = "false",
+        Advanced = true,
+        RestartRequired = true)]
+    public bool AllowLiveHttpRequestAccess { get; set; }
+
+    /// <summary>
+    /// When <c>true</c>, JavaScript expressions receive the live <c>System.Data.DataSet</c> and related ADO.NET objects.
+    /// The default is <c>false</c>, which supplies a read-only view instead.
+    /// </summary>
+    [ManifestSetting(
+        DisplayName = "Allow Live DataSet Access",
+        Description = "Allow JavaScript expressions to use the live DataSet instead of a read-only view.",
+        Category = "Security",
+        DefaultValue = "false",
+        Advanced = true,
+        RestartRequired = true)]
+    public bool AllowLiveDataSetAccess { get; set; }
 
     /// <summary>
     /// The timeout for script caching.
@@ -107,6 +135,8 @@ public class JavaScriptFeature : IShellFeature
         {
             options.AllowClrAccess = AllowClrAccess;
             options.AllowConfigurationAccess = AllowConfigurationAccess;
+            options.AllowLiveHttpRequestAccess = AllowLiveHttpRequestAccess;
+            options.AllowLiveDataSetAccess = AllowLiveDataSetAccess;
             options.ScriptCacheTimeout = ScriptCacheTimeout;
             options.DisableWrappers = DisableWrappers;
             options.DisableVariableCopying = DisableVariableCopying;
@@ -129,6 +159,7 @@ public class JavaScriptFeature : IShellFeature
             .AddFunctionDefinitionProvider<ActivityOutputFunctionsDefinitionProvider>()
             .AddFunctionDefinitionProvider<RunJavaScriptFunctionsDefinitionProvider>()
             .AddTypeDefinitionProvider<CommonTypeDefinitionProvider>()
+            .AddTypeDefinitionProvider<DataSetScriptTypeDefinitionProvider>()
             .AddTypeDefinitionProvider<VariableTypeDefinitionProvider>()
             .AddTypeDefinitionProvider<WorkflowVariablesTypeDefinitionProvider>()
             .AddVariableDefinitionProvider<WorkflowVariablesVariableProvider>();
