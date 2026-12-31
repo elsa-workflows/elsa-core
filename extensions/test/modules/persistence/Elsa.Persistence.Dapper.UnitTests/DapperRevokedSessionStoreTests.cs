@@ -1,0 +1,204 @@
+using Dapper;
+using Elsa.Common;
+using Elsa.Common.Multitenancy;
+using Elsa.Extensions;
+using Elsa.Identity.Contracts;
+using Elsa.Identity.Entities;
+using Elsa.Identity.Options;
+using Elsa.Identity.Services;
+using Elsa.Persistence.Dapper.Extensions;
+using Elsa.Persistence.Dapper.Migrations.Identity;
+using Elsa.Persistence.Dapper.Modules.Identity.Records;
+using Elsa.Persistence.Dapper.Modules.Identity.Stores;
+using Elsa.Persistence.Dapper.Services;
+using FluentMigrator.Runner;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Elsa.Persistence.Dapper.UnitTests;
+
+/// <summary>
+/// Durable revoked-session storage on Dapper/SQLite (elsa-core#8588), matching <c>EFCoreRevokedSessionStore</c>:
+/// add, exists, delete-expired, tenant-agnostic, never shorten a revocation. The table is created by the Identity
+/// V3.13 migration.
+/// </summary>
+public sealed class DapperRevokedSessionStoreTests : IDisposable
+{
+    private static readonly DateTimeOffset Now = new(2026, 9, 29, 12, 0, 0, TimeSpan.Zero);
+
+    private readonly string _databasePath = Path.Join(Path.GetTempPath(), $"elsa-dapper-revoked-sessions-{Guid.NewGuid():N}.db");
+    private readonly string _connectionString;
+    private readonly DapperRevokedSessionStore _store;
+    private readonly RoleTestTenantAccessor _tenantAccessor = new();
+    private readonly SessionRevoker _revoker;
+    private readonly MutableClock _clock = new() { UtcNow = Now };
+
+    public DapperRevokedSessionStoreTests()
+    {
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = _databasePath, Pooling = false }.ToString();
+        MigrateUp();
+        _store = new DapperRevokedSessionStore(new Store<RevokedSessionRecord>(new SqliteDbConnectionProvider(_connectionString), _tenantAccessor, "RevokedSessions"));
+        _revoker = new(_store, _clock, Microsoft.Extensions.Options.Options.Create(new IdentityTokenOptions()));
+    }
+
+    public void Dispose() => File.Delete(_databasePath);
+
+    [Fact]
+    public async Task ARevokedSessionIsRevokedWhicheverTenantAsks()
+    {
+        await _revoker.RevokeAsync(new("session-a", Now));
+
+        Assert.True(await _revoker.IsRevokedAsync("session-a"));
+        Assert.False(await _revoker.IsRevokedAsync("session-b"));
+
+        using (_tenantAccessor.PushContext(new Tenant { Id = "tenant-b", Name = "tenant-b" }))
+            Assert.True(await _revoker.IsRevokedAsync("session-a"));
+
+        using (_tenantAccessor.PushContext(null))
+            Assert.True(await _revoker.IsRevokedAsync("session-a"));
+    }
+
+    [Fact]
+    public async Task ExistsIsFalseForAnUnknownSession()
+    {
+        Assert.False(await _store.ExistsAsync("missing"));
+    }
+
+    [Fact]
+    public async Task RevokingASessionAgainSucceeds()
+    {
+        await _revoker.RevokeAsync(new("session-a", Now));
+        _clock.UtcNow += TimeSpan.FromMinutes(1);
+
+        await _revoker.RevokeAsync(new("session-a", Now));
+
+        Assert.True(await _revoker.IsRevokedAsync("session-a"));
+    }
+
+    [Fact]
+    public async Task RevokingASessionAgainNeverShortensItsRevocation()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        await _store.AddOrExtendAsync(Revocation("session-a", Now.AddDays(30)));
+
+        await _store.AddOrExtendAsync(Revocation("session-a", Now.AddHours(2)));
+
+        await AssertRevokedUntilAsync("session-a", Now.AddDays(30));
+    }
+
+    [Fact]
+    public async Task RevokingASessionAgainExtendsItsRevocation()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        await _store.AddOrExtendAsync(Revocation("session-a", Now.AddHours(2)));
+
+        await _store.AddOrExtendAsync(Revocation("session-a", Now.AddDays(30)));
+
+        await AssertRevokedUntilAsync("session-a", Now.AddDays(30));
+    }
+
+    [Fact]
+    public async Task DuplicateAddOfTheSameSessionSucceeds()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        await _store.AddOrExtendAsync(Revocation("session-a", Now.AddHours(2)));
+        await _store.AddOrExtendAsync(Revocation("session-a", Now.AddHours(2)));
+
+        Assert.True(await _store.ExistsAsync("session-a"));
+        await AssertRevokedUntilAsync("session-a", Now.AddHours(2));
+    }
+
+    [Fact]
+    public async Task DeleteExpiredKeepsRevocationsThatHaveNotExpired()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        await _store.AddOrExtendAsync(Revocation("expired", Now.AddMilliseconds(-500)));
+        await _store.AddOrExtendAsync(Revocation("expires-just-after", Now.AddMilliseconds(250)));
+        await _store.AddOrExtendAsync(Revocation("expires-next-month", Now.AddDays(40)));
+
+        await _store.DeleteExpiredAsync(Now);
+
+        Assert.False(await _store.ExistsAsync("expired"));
+        Assert.True(await _store.ExistsAsync("expires-just-after"));
+        Assert.True(await _store.ExistsAsync("expires-next-month"));
+    }
+
+    [Fact]
+    public void UseDapperOverridesIdentityFeatureRevokedSessionStore()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddElsa(elsa =>
+        {
+            elsa.UseIdentity(identity =>
+            {
+                identity.TokenOptions = options => options.SigningKey = "test-signing-key-with-at-least-32-chars";
+                identity.UseDapper();
+            });
+            elsa.UseDapper(dapper => dapper.DbConnectionProvider = _ => new SqliteDbConnectionProvider(_connectionString));
+        });
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        Assert.IsType<DapperRevokedSessionStore>(scope.ServiceProvider.GetRequiredService<IRevokedSessionStore>());
+    }
+
+    [Fact]
+    public void MigrationCreatesTheTablePrimaryKeyAndExpiresAtIndex()
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        var columns = connection.Query<string>("SELECT name FROM pragma_table_info('RevokedSessions')").ToList();
+        var pk = connection.Query<string>("SELECT name FROM pragma_table_info('RevokedSessions') WHERE pk = 1").ToList();
+
+        Assert.Equal(["Id", "RevokedAt", "ExpiresAt", "TenantId"], columns);
+        Assert.Equal(["Id"], pk);
+        Assert.Equal(1, connection.ExecuteScalar<long>(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = @name",
+            new { name = V3_13.ExpiresAtIndex }));
+    }
+
+    [Fact]
+    public void ReplayingTheMigrationWhenTheTableExistsDoesNotFail()
+    {
+        var exception = Record.Exception(MigrateUp);
+        Assert.Null(exception);
+        Assert.Equal(1, CountTables());
+    }
+
+    private async Task AssertRevokedUntilAsync(string sessionId, DateTimeOffset expiresAt)
+    {
+        await _store.DeleteExpiredAsync(expiresAt.AddMilliseconds(-1));
+        Assert.True(await _store.ExistsAsync(sessionId));
+
+        await _store.DeleteExpiredAsync(expiresAt.AddMilliseconds(1));
+        Assert.False(await _store.ExistsAsync(sessionId));
+    }
+
+    private static RevokedSession Revocation(string sessionId, DateTimeOffset expiresAt) =>
+        new() { Id = sessionId, TenantId = Tenant.AgnosticTenantId, RevokedAt = Now, ExpiresAt = expiresAt };
+
+    private void MigrateUp()
+    {
+        using var services = new ServiceCollection()
+            .AddFluentMigratorCore()
+            .ConfigureRunner(rb => rb
+                .AddSQLite()
+                .WithGlobalConnectionString(_connectionString)
+                .ScanIn(typeof(Initial).Assembly).For.Migrations())
+            .BuildServiceProvider(false);
+        using var scope = services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<IMigrationRunner>().MigrateUp();
+    }
+
+    private long CountTables()
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        return connection.ExecuteScalar<long>(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'RevokedSessions'");
+    }
+
+    private sealed class MutableClock : ISystemClock
+    {
+        public DateTimeOffset UtcNow { get; set; }
+    }
+}

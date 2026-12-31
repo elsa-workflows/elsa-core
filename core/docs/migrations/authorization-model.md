@@ -55,7 +55,7 @@ Elsa role and permission changes take effect on the next token refresh or expiry
 
 `POST /identity/logout` revokes the caller's sign-in session: the refresh token it is given, and every refresh token issued in the same session, are refused by `/identity/refresh-token` with the same `401` as an invalid token. Access tokens are not revoked and stay valid until they expire. See [Signing Out](../wiki/identity-tenancy-security.md#signing-out) for the contract.
 
-Revocations need storage. With EF Core persistence, apply the `RevokedSessions` migration for your provider; it adds the `RevokedSessions` table (indexed on `ExpiresAt`) and changes nothing else. Without persistence, revocations are held in memory, which is only sound for a single node.
+Revocations need storage. With EF Core persistence, apply the `RevokedSessions` migration for your provider; it adds the `RevokedSessions` table (indexed on `ExpiresAt`) and changes nothing else. With MongoDB identity persistence, the `revoked_sessions` collection and its `ExpiresAt` index are created at startup. With Dapper identity persistence, apply the Identity V3.13 migration; it adds the `RevokedSessions` table (indexed on `ExpiresAt`) and changes nothing else. Without persistence, revocations are held in memory, which is only sound for a single node.
 
 **Apply the migration before upgraded hosts refresh tokens.** Every refresh consults the `RevokedSessions` table, so an upgraded host running against a database without it fails to refresh tokens. Elsa's automatic migration covers it: the Identity persistence features run their migrations at startup unless you turned that off (`RunMigrations = false`), in which case apply the `RevokedSessions` migration yourself before rolling out the new version.
 
