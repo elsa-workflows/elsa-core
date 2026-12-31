@@ -109,10 +109,6 @@ public sealed partial class IdentityProviderConnectionManagementService(
         var existing = await store.FindByIdAsync(id, cancellationToken);
         if (existing is null || existing.TenantId != ConnectionScope.HostTenantId)
             return new ManagementConnectionMutationResult.NotFound();
-        if (!CanMutate(existing.TenantId, targetTenantId, actor))
-        {
-            return new ManagementConnectionMutationResult.Forbidden();
-        }
 
         candidate.Id = existing.Id;
         candidate.CreatedAt = existing.CreatedAt;
@@ -148,10 +144,6 @@ public sealed partial class IdentityProviderConnectionManagementService(
         var existing = await store.FindByIdAsync(id, cancellationToken);
         if (existing is null || existing.TenantId != ConnectionScope.HostTenantId)
             return new ManagementConnectionMutationResult.NotFound();
-        if (!CanMutate(existing.TenantId, targetTenantId, actor))
-        {
-            return new ManagementConnectionMutationResult.Forbidden();
-        }
 
         var previousLifecycle = GetLifecycle(existing);
         var candidate = IdentityProviderConnectionCloner.Clone(existing);
