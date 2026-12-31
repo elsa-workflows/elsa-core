@@ -99,7 +99,7 @@ public partial class WorkflowDefinitionList
         var publishedWorkflowDefinitions = await WorkflowDefinitionService.ListAsync(new ListWorkflowDefinitionsRequest
         {
             DefinitionIds = unpublishedWorkflowDefinitionIds,
-        }, VersionOptions.Published);
+        }, VersionOptions.Published, cancellationToken);
 
         _totalCount = latestWorkflowDefinitionsResponse!.TotalCount;
 
@@ -125,7 +125,8 @@ public partial class WorkflowDefinitionList
             })
             .ToList();
 
-        // Update URL to reflect current table state & filters
+        // A superseded load must not rewrite the URL or the bound page after a newer one has finished.
+        cancellationToken.ThrowIfCancellationRequested();
         TryUpdateUrlFromState(state);
 
         return new TableData<WorkflowDefinitionRow>

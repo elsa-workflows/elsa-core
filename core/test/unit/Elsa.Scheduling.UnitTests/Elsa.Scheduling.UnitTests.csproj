@@ -8,6 +8,7 @@
     <ItemGroup>
         <ProjectReference Include="..\..\..\src\common\Elsa.Testing.Shared\Elsa.Testing.Shared.csproj"/>
         <ProjectReference Include="..\..\..\src\modules\Elsa.Scheduling\Elsa.Scheduling.csproj"/>
+        <ProjectReference Include="..\..\..\src\modules\Elsa.Tenants\Elsa.Tenants.csproj"/>
     </ItemGroup>
 
 </Project>
