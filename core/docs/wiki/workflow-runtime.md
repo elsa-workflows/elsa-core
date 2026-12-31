@@ -273,6 +273,25 @@ Runtime has several background paths:
 
 These paths matter for tests: a workflow may return before background activity or bookmark work has completed.
 
+## Per-Tenant Execution Limits
+
+Hosts that serve several tenants from one process can opt into a per-tenant execution time limit with `TenantExecutionLimitOptions` (issue #9219). The limit is unset by default, and unset means unlimited, so existing hosts are unaffected:
+
+```csharp
+services.Configure<TenantExecutionLimitOptions>(options =>
+{
+    options.Default.MaxExecutionTime = TimeSpan.FromMinutes(30);
+    options.Tenants["tenant-a"] = new TenantExecutionLimits
+    {
+        MaxExecutionTime = TimeSpan.FromMinutes(10)
+    };
+});
+```
+
+- `MaxExecutionTime` caps one execution cycle (positive, at most 24 days). Exceeding it cancels the workflow, ending the instance as cancelled. Time suspended at a bookmark does not count, because each execution cycle is measured separately. An inline child shares the outer execution's budget.
+
+Per-tenant entries override only the limits they set; the rest fall back to `Default`. Limits are read through `IOptionsMonitor`, so configuration changes apply to new executions without a restart, while work already executing keeps the limit it started with. An invalid limit (zero or negative, or over 24 days) fails options validation at startup (`ValidateOnStart`, and on every shell activation in shell deployments).
+
 ## Graceful Shutdown And Recovery
 
 Recent graceful shutdown work added node-local quiescence and drain concepts. Source landmarks:

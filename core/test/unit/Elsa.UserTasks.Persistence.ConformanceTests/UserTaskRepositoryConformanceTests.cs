@@ -350,6 +350,71 @@ public abstract class UserTaskRepositoryConformanceTests(UserTaskStoreFixture fi
     }
 
     [ConformanceFact]
+    public async Task HistoryScopeIncludesTheCompleterEvenWhenNoEventActorMatches()
+    {
+        await ActivateAsync();
+        var alice = Subject("alice");
+        var bob = Subject("bob");
+        var aliceExtra = Subject("alice-extra");
+        var carol = alice with { Id = "carol", DisplayName = "alice" };
+        var samlAlice = alice with { Provider = "saml" };
+
+        // Terminal, completed by alice, and the only event has no actor. History must still show it.
+        var completedByAlice = CreateTask(title: "Completed by alice");
+        completedByAlice.Status = UserTaskStatus.Completed;
+        completedByAlice.CompletedBy = alice;
+        completedByAlice.Events.Add(SystemEvent(completedByAlice, "Completed"));
+        await Repository.AddProjectionAsync(completedByAlice);
+
+        // The id contains "alice" but is a different subject. A raw substring of the JSON would leak it.
+        var longerId = CreateTask(title: "Completed by alice-extra");
+        longerId.Status = UserTaskStatus.Completed;
+        longerId.CompletedBy = aliceExtra;
+        await Repository.AddProjectionAsync(longerId);
+
+        // The display name is the quoted text "alice"; the id is not. That must not count as the completer.
+        var displayNameOnly = CreateTask(title: "Display name alice");
+        displayNameOnly.Status = UserTaskStatus.Completed;
+        displayNameOnly.CompletedBy = carol;
+        await Repository.AddProjectionAsync(displayNameOnly);
+
+        // Same id, different provider. Matches() requires the provider, and History must too.
+        var otherProvider = CreateTask(title: "Completed by alice in another directory");
+        otherProvider.Status = UserTaskStatus.Completed;
+        otherProvider.CompletedBy = samlAlice;
+        await Repository.AddProjectionAsync(otherProvider);
+
+        // Event-actor path still counts when someone else completed the task.
+        var actedByAlice = CreateTask(title: "Cancelled, with alice on the event");
+        actedByAlice.Status = UserTaskStatus.Cancelled;
+        actedByAlice.CompletedBy = bob;
+        actedByAlice.Events.Add(SystemEvent(actedByAlice, "Cancelled", alice));
+        await Repository.AddProjectionAsync(actedByAlice);
+
+        // CompletedBy alone does not put an open task in History.
+        var stillOpen = CreateTask(title: "Still open");
+        stillOpen.Status = UserTaskStatus.Assigned;
+        stillOpen.CompletedBy = alice;
+        await Repository.AddProjectionAsync(stillOpen);
+
+        var page = await Repository.QueryAsync(Query(UserTaskQueryScopeKind.History, subject: alice, includeTotalCount: true));
+        Assert.Equal(2, page.TotalCount);
+        Assert.Equal([completedByAlice.Id, actedByAlice.Id], page.Items.Select(x => x.Id));
+
+        var bobPage = await Repository.QueryAsync(Query(UserTaskQueryScopeKind.History, subject: bob, includeTotalCount: true));
+        Assert.Equal([actedByAlice.Id], bobPage.Items.Select(x => x.Id));
+
+        var extraPage = await Repository.QueryAsync(Query(UserTaskQueryScopeKind.History, subject: aliceExtra, includeTotalCount: true));
+        Assert.Equal([longerId.Id], extraPage.Items.Select(x => x.Id));
+
+        var carolPage = await Repository.QueryAsync(Query(UserTaskQueryScopeKind.History, subject: carol, includeTotalCount: true));
+        Assert.Equal([displayNameOnly.Id], carolPage.Items.Select(x => x.Id));
+
+        var samlPage = await Repository.QueryAsync(Query(UserTaskQueryScopeKind.History, subject: samlAlice, includeTotalCount: true));
+        Assert.Equal([otherProvider.Id], samlPage.Items.Select(x => x.Id));
+    }
+
+    [ConformanceFact]
     public async Task AScopeFromAnotherTenantMatchesNothingEvenWhenTheQueryNamesThisOne()
     {
         await ActivateAsync();
@@ -482,4 +547,7 @@ public abstract class UserTaskRepositoryConformanceTests(UserTaskStoreFixture fi
 
     private UserTaskEvent Event(UserTask task, int revision, string type, string id) =>
         new($"{id}-{Guid.NewGuid():N}", TenantId, task.Id, revision, type, Clock.UtcNow);
+
+    private UserTaskEvent SystemEvent(UserTask task, string type, ParticipantReference? actor = null) =>
+        new($"event-{Guid.NewGuid():N}", TenantId, task.Id, task.Revision, type, Clock.UtcNow, actor);
 }

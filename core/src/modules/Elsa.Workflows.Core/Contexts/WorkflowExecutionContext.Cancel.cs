@@ -9,6 +9,13 @@ public partial class WorkflowExecutionContext
     private ICollection<CancellationTokenRegistration> _cancellationRegistrations = new List<CancellationTokenRegistration>();
 
     /// <summary>
+    /// Set by the tenant execution-time limit middleware on an inline child whose caller token was cancelled
+    /// by the parent execution's timeout, so the runner commits its cancelled state. Internal and in-memory
+    /// only: never persisted and not part of the public API or user-supplied properties.
+    /// </summary>
+    internal bool TenantTimeoutCancelled { get; set; }
+
+    /// <summary>
     /// Cancels the workflow and all it's children.
     /// </summary>
     public void Cancel()
