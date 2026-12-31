@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 using Elsa;
 using Elsa.Authorization;
@@ -87,7 +88,7 @@ public sealed class EmptyPermissionsClaimTests : IAsyncLifetime
         var tokens = await LoginAsync(NoPerm);
 
         AssertKnownEmptySentinel(tokens.AccessToken);
-        AssertKnownEmptySentinel(tokens.RefreshToken);
+        AssertOmitsGrantClaims(tokens.RefreshToken);
     }
 
     [Fact]
@@ -96,7 +97,7 @@ public sealed class EmptyPermissionsClaimTests : IAsyncLifetime
         var refreshed = await RefreshTokensAsync((await LoginAsync(NoPerm)).RefreshToken);
 
         AssertKnownEmptySentinel(refreshed.AccessToken);
-        AssertKnownEmptySentinel(refreshed.RefreshToken);
+        AssertOmitsGrantClaims(refreshed.RefreshToken);
     }
 
     [Fact]
@@ -107,6 +108,21 @@ public sealed class EmptyPermissionsClaimTests : IAsyncLifetime
 
         Assert.Equal("identity/users:view", payload.GetProperty(PermissionNames.ClaimType).GetString());
         Assert.DoesNotContain(StudioWasmJwtParser.Parse(token), x => x.Type == PermissionNames.ClaimType && x.Value == PermissionNames.None);
+    }
+
+    [Fact]
+    public async Task RefreshIssuesAccessTokenPermissionsFromTheStoreAndOmitsThemFromTheRefreshToken()
+    {
+        // Arrange
+        var login = await LoginAsync(Reader);
+
+        // Act
+        var refreshed = await RefreshTokensAsync(login.RefreshToken);
+
+        // Assert
+        Assert.Equal("identity/users:view", StudioWasmJwtParser.ReadPayload(refreshed.AccessToken).GetProperty(PermissionNames.ClaimType).GetString());
+        AssertOmitsGrantClaims(login.RefreshToken);
+        AssertOmitsGrantClaims(refreshed.RefreshToken);
     }
 
     [Fact]
@@ -149,6 +165,13 @@ public sealed class EmptyPermissionsClaimTests : IAsyncLifetime
         var wasmClaims = StudioWasmJwtParser.Parse(token).Where(x => x.Type == PermissionNames.ClaimType).ToList();
         Assert.NotEmpty(wasmClaims);
         Assert.All(wasmClaims, claim => Assert.False(Permission.TryParse(claim.Value, out _)));
+    }
+
+    private static void AssertOmitsGrantClaims(string token)
+    {
+        var claims = StudioWasmJwtParser.Parse(token);
+        Assert.DoesNotContain(claims, x => x.Type == PermissionNames.ClaimType);
+        Assert.DoesNotContain(claims, x => x.Type is ClaimTypes.Role or "role");
     }
 
     private async Task<IssuedTokens> LoginAsync(User user) =>

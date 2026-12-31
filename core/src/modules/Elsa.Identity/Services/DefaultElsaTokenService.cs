@@ -62,12 +62,13 @@ public sealed class DefaultElsaTokenService(ISystemClock systemClock, IOptions<I
 
         // sub is the stable user id. Refresh-token exchange resolves the user by this claim so a
         // later account that reuses the same name cannot inherit still-valid tokens.
+        var includeGrantClaims = string.Equals(tokenUse, TokenUse.Access, StringComparison.Ordinal);
         var claims = new List<Claim>
         {
             new(JwtRegisteredClaimNames.Sub, context.User.Id),
             new(JwtRegisteredClaimNames.Name, context.User.Name)
         };
-        claims.AddRange(context.AdditionalClaims.Where(claim => claim.Type is not (TenantPrincipalClaims.BoundTenant or TenantPrincipalClaims.HostAdministrator)));
+        claims.AddRange(context.AdditionalClaims.Where(claim => KeepAdditionalClaim(claim, includeGrantClaims)));
         claims.Add(new(TenantPrincipalClaims.BoundTenant, context.User.TenantId.NormalizeTenantId()));
 
         if (!string.IsNullOrWhiteSpace(context.User.TenantId) &&
@@ -77,8 +78,12 @@ public sealed class DefaultElsaTokenService(ISystemClock systemClock, IOptions<I
         if (!string.IsNullOrWhiteSpace(context.ExternalAuthenticationSessionId))
             claims.Add(new Claim(CustomClaimTypes.ExternalAuthenticationSessionId, context.ExternalAuthenticationSessionId));
 
-        claims.AddRange(context.Roles.Select(x => new Claim(ClaimTypes.Role, x)));
-        claims.AddRange(PermissionClaims(context.Permissions));
+        if (includeGrantClaims)
+        {
+            claims.AddRange(context.Roles.Select(x => new Claim(ClaimTypes.Role, x)));
+            claims.AddRange(PermissionClaims(context.Permissions));
+        }
+
         claims.Add(new Claim(TokenUse.ClaimType, tokenUse));
         claims.AddRange(tokenUseClaims);
 
@@ -96,8 +101,9 @@ public sealed class DefaultElsaTokenService(ISystemClock systemClock, IOptions<I
     }
 
     /// <summary>
-    /// Elsa tokens always carry <see cref="PermissionNames.ClaimType"/>. Zero grants become
-    /// <see cref="PermissionNames.None"/> so a missing claim can keep meaning "unknown".
+    /// Elsa access tokens always carry <see cref="PermissionNames.ClaimType"/>. Zero grants become
+    /// <see cref="PermissionNames.None"/> so a missing claim can keep meaning "unknown". Refresh tokens
+    /// omit grant claims; refresh re-reads roles from the store.
     /// </summary>
     private static IEnumerable<Claim> PermissionClaims(IReadOnlyCollection<string> permissions)
     {
@@ -107,5 +113,19 @@ public sealed class DefaultElsaTokenService(ISystemClock systemClock, IOptions<I
         }
 
         return permissions.Select(permission => new Claim(PermissionNames.ClaimType, permission));
+    }
+
+    // Refresh tokens keep additional claims that are not grants. Role, permissions, and the
+    // permission stamp follow the same access-only rule whether they arrived via the dedicated
+    // collections or AdditionalClaims.
+    private static bool KeepAdditionalClaim(Claim claim, bool includeGrantClaims)
+    {
+        if (claim.Type is TenantPrincipalClaims.BoundTenant or TenantPrincipalClaims.HostAdministrator)
+        {
+            return false;
+        }
+
+        return includeGrantClaims ||
+               claim.Type is not (ClaimTypes.Role or "role" or PermissionNames.ClaimType or PermissionStampCalculator.ClaimType);
     }
 }
