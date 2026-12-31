@@ -285,7 +285,9 @@ if (useMultitenancy)
                      .GetChildren()
                      .Select(tenant => tenant["Configuration:Http:Prefix"]?.Trim('/'))
                      .Where(prefix => !string.IsNullOrWhiteSpace(prefix)))
+        {
             app.UseWorkflowsRateLimiting($"/{prefix}/{workflowBasePath}", workflowRateLimitingPolicy);
+        }
     }
 }
 if (useIngressRateLimiting ||
