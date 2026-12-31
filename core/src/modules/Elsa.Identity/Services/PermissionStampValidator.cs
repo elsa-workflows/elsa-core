@@ -102,8 +102,8 @@ public class PermissionStampValidator
         }
 
         var cacheKey = !string.IsNullOrWhiteSpace(userId)
-            ? $"elsa:permission-stamp:access:{tenantId}:id:{userId}"
-            : $"elsa:permission-stamp:access:{tenantId}:name:{userName}";
+            ? $"elsa:permission-stamp:access:{Uri.EscapeDataString(tenantId)}:id:{Uri.EscapeDataString(userId)}"
+            : $"elsa:permission-stamp:access:{Uri.EscapeDataString(tenantId)}:name:{Uri.EscapeDataString(userName!)}";
         var current = await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = _options.Value.CacheLifetime;
@@ -198,6 +198,12 @@ public class PermissionStampValidator
         var user = await userProvider.FindAsync(CreateFilter(userId, userName, tenantId), cancellationToken);
 
         if (user is null)
+        {
+            _logger?.LogDebug("The token's user could not be resolved.");
+            return null;
+        }
+
+        if (tenantId == Tenant.DefaultTenantId && !string.IsNullOrEmpty(user.TenantId))
         {
             _logger?.LogDebug("The token's user could not be resolved.");
             return null;

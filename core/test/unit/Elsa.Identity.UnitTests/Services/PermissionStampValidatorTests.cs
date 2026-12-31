@@ -279,6 +279,28 @@ public class PermissionStampValidatorTests
     }
 
     [Fact]
+    public async Task ANamedTenantUserIsRejectedForADefaultTenantToken()
+    {
+        // Arrange
+        var user = new User { Id = "user-1", Name = SharedUserName, TenantId = TenantA };
+        var services = new ServiceCollection();
+        services.AddSingleton<IUserProvider>(new ConfigurationBasedUserProvider(MsOptions.Create(new UsersOptions { Users = [user] })));
+        services.AddSingleton(_calculator);
+        var provider = services.BuildServiceProvider();
+        _calculator.ComputeAsync(user, Arg.Any<CancellationToken>()).Returns(ValueTask.FromResult("stamp-a"));
+        var validator = new PermissionStampValidator(
+            _cache,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            MsOptions.Create(new PermissionStampOptions { IsEnabled = true }));
+
+        // Act
+        var accepted = await validator.IsCurrentAsync(Principal("stamp-a", tenantId: Tenant.DefaultTenantId));
+
+        // Assert
+        Assert.False(accepted);
+    }
+
+    [Fact]
     public async Task AnUnknownTenantIsRejected()
     {
         // Arrange
