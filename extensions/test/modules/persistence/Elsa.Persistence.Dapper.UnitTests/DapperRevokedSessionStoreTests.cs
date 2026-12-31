@@ -1,3 +1,4 @@
+using System.Globalization;
 using Dapper;
 using Elsa.Common;
 using Elsa.Common.Multitenancy;
@@ -160,6 +161,33 @@ public sealed class DapperRevokedSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task AddOrExtendUnderThaiCultureStoresTheRequestedExpiry()
+    {
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        var originalCulture = CultureInfo.CurrentCulture;
+        var originalUICulture = CultureInfo.CurrentUICulture;
+        var stored = Now.AddHours(2).AddTicks(9999);
+        var requested = Now.AddHours(2).AddTicks(10010);
+
+        try
+        {
+            var thai = CultureInfo.GetCultureInfo("th-TH");
+            CultureInfo.CurrentCulture = thai;
+            CultureInfo.CurrentUICulture = thai;
+
+            await _store.AddOrExtendAsync(Revocation("session-a", stored));
+            await _store.AddOrExtendAsync(Revocation("session-a", requested));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+            CultureInfo.CurrentUICulture = originalUICulture;
+        }
+
+        Assert.Equal(requested, ReadExpiresAt("session-a"));
+    }
+
+    [Fact]
     public async Task ConcurrentAddsKeepTheLaterExpiry()
     {
         using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
@@ -223,9 +251,37 @@ public sealed class DapperRevokedSessionStoreTests : IDisposable
     [Fact]
     public void ReplayingTheMigrationWhenTheTableExistsDoesNotFail()
     {
+        // Arrange: seed a row, then forget V3_13 so the next MigrateUp actually replays 30007.
+        using (var connection = new SqliteConnection(_connectionString))
+        {
+            connection.Execute(
+                """
+                INSERT INTO RevokedSessions (Id, RevokedAt, ExpiresAt, TenantId)
+                VALUES (@Id, @RevokedAt, @ExpiresAt, @TenantId)
+                """,
+                new
+                {
+                    Id = "session-existing",
+                    RevokedAt = Now.ToString("O", CultureInfo.InvariantCulture),
+                    ExpiresAt = Now.AddHours(2).ToString("O", CultureInfo.InvariantCulture),
+                    TenantId = Tenant.AgnosticTenantId
+                });
+            connection.Execute("DELETE FROM VersionInfo WHERE Version = 30007");
+        }
+
+        // Act
         var exception = Record.Exception(MigrateUp);
+
+        // Assert: the existence guard keeps the table and the seeded row.
         Assert.Null(exception);
         Assert.Equal(1, CountTables());
+        using (var connection = new SqliteConnection(_connectionString))
+        {
+            var remaining = connection.ExecuteScalar<long>(
+                "SELECT COUNT(*) FROM RevokedSessions WHERE Id = @id",
+                new { id = "session-existing" });
+            Assert.Equal(1, remaining);
+        }
     }
 
     private async Task AssertRevokedUntilAsync(string sessionId, DateTimeOffset expiresAt)
@@ -239,18 +295,20 @@ public sealed class DapperRevokedSessionStoreTests : IDisposable
 
     private DateTimeOffset ReadExpiresAt(string sessionId)
     {
-        using var connection = new SqliteConnection(_connectionString);
-        var value = connection.ExecuteScalar("SELECT ExpiresAt FROM RevokedSessions WHERE Id = @id", new { id = sessionId });
-        Assert.NotNull(value);
-        return value switch
+        using (var connection = new SqliteConnection(_connectionString))
         {
-            DateTimeOffset dto => dto,
-            DateTime dt => dt.Kind == DateTimeKind.Unspecified
-                ? new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc))
-                : new DateTimeOffset(dt),
-            string s => DateTimeOffset.Parse(s),
-            _ => throw new InvalidCastException($"Cannot convert {value.GetType()} to DateTimeOffset.")
-        };
+            var value = connection.ExecuteScalar("SELECT ExpiresAt FROM RevokedSessions WHERE Id = @id", new { id = sessionId });
+            Assert.NotNull(value);
+            return value switch
+            {
+                DateTimeOffset dto => dto,
+                DateTime dt => dt.Kind == DateTimeKind.Unspecified
+                    ? new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc))
+                    : new DateTimeOffset(dt),
+                string s => DateTimeOffset.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                _ => throw new InvalidCastException($"Cannot convert {value.GetType()} to DateTimeOffset.")
+            };
+        }
     }
 
     private static RevokedSession Revocation(string sessionId, DateTimeOffset expiresAt) =>
