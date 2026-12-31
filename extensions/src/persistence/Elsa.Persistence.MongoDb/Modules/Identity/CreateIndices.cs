@@ -74,7 +74,10 @@ internal class CreateIndices(IServiceProvider serviceProvider) : IHostedService
     private static Task CreateRevokedSessionIndices(IServiceScope serviceScope, CancellationToken cancellationToken)
     {
         var revokedSessionCollection = serviceScope.ServiceProvider.GetService<IMongoCollection<RevokedSession>>();
-        if (revokedSessionCollection == null) return Task.CompletedTask;
+        if (revokedSessionCollection == null)
+        {
+            return Task.CompletedTask;
+        }
 
         return IndexHelpers.CreateAsync(
             revokedSessionCollection,
