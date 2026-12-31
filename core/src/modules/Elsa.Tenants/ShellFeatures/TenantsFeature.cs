@@ -2,6 +2,7 @@ using CShells.Features;
 using Elsa.Common.Multitenancy;
 using Elsa.Tenants.Mediator.Tasks;
 using Elsa.Tenants.Options;
+using Elsa.Tenants.Services;
 using Elsa.Platform.PackageManifest.Generator.Hints;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
@@ -33,6 +34,7 @@ public class TenantsFeature : IShellFeature
     {
         // Matches the classic TenantsFeature: persistence reads this flag to apply tenant query filters and stamp tenant IDs.
         services.Configure<TenantsOptions>(options => options.IsEnabled = true);
+        services.AddSingleton<ITenancyStatus, OptionsTenancyStatus>();
 
         services
             .AddHostedService<SetupMediatorPipelines>()

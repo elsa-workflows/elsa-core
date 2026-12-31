@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Tenants.Options;
 using Elsa.Tenants.ShellFeatures;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,5 +21,6 @@ public class TenantsFeatureTests
         // Assert
         using var serviceProvider = services.BuildServiceProvider();
         Assert.True(serviceProvider.GetRequiredService<IOptions<TenantsOptions>>().Value.IsEnabled);
+        Assert.True(serviceProvider.GetRequiredService<ITenancyStatus>().IsEnabled);
     }
 }
