@@ -16,6 +16,7 @@ public sealed class UserTasksFeature(IModule module) : FeatureBase(module)
     {
         Module.AddFastEndpointsAssembly<UserTasksFeature>();
         Module.AddActivitiesFrom<UserTasksFeature>();
+        Module.AddVariableTypeAndAlias<UserTaskResult>(nameof(UserTaskResult), "User Tasks");
     }
 
     public override void Apply()
