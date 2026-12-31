@@ -928,7 +928,7 @@ Contracts/
 
 ## Resources
 
-- [Migrate Studio from Direct OpenID Connect to Brokered Authentication](../docs/migrations/external-authentication.md)
+- [Migrate Studio from Direct OpenID Connect to Brokered Authentication](docs/migrations/external-authentication.md)
 - [Elsa.Studio.ExternalAuthentication README](../src/modules/Elsa.Studio.ExternalAuthentication/README.md)
 - [Elsa.Studio.ExternalAuthentication.BlazorServer README](../src/modules/Elsa.Studio.ExternalAuthentication.BlazorServer/README.md)
 - [Elsa.Studio.ExternalAuthentication.BlazorWasm README](../src/modules/Elsa.Studio.ExternalAuthentication.BlazorWasm/README.md)

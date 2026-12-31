@@ -15,11 +15,11 @@ import time
 import xml.etree.ElementTree as ET
 
 from package_closure import parse_trx
+from source_frameworks import source_frameworks
 from run_current_import_affected_tests import assert_clean_source, classify
 
 
 ROOT = Path(__file__).resolve().parents[2]
-FRAMEWORKS = ("net8.0", "net9.0", "net10.0")
 BUILD_PROJECTS = tuple(f"core/src/modules/{name}/{name}.csproj" for name in (
     "Elsa.Workflows.Core", "Elsa.Workflows.Runtime", "Elsa.Alterations")) + (
     'extensions/src/runtimes/Elsa.Workflows.Runtime.ProtoActor/Elsa.Workflows.Runtime.ProtoActor.csproj',
@@ -159,7 +159,7 @@ def run(root: Path, output: Path, head: str) -> dict:
         if row["status"] != "passed":
             return receipt
     # Serial on one hosted runner: shared output directories never race.
-    for framework in FRAMEWORKS:
+    for framework in source_frameworks(root):
         for project in BUILD_PROJECTS:
             row = {"project": project, "framework": framework}
             row.update(execute(["dotnet", "build", project, "-c", "Release", "-f", framework,

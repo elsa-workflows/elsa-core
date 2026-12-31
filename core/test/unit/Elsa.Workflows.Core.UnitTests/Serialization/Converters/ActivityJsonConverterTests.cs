@@ -1,9 +1,11 @@
 ﻿using System.Text.Json;
 using Elsa.Common.Serialization;
+using Elsa.Expressions.Contracts;
 using Elsa.Expressions.Services;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Management.Activities.WorkflowDefinitionActivity;
+using Elsa.Workflows.Management.Providers;
 using Elsa.Workflows.Management.Services;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Serialization.Configurators;
@@ -134,6 +136,69 @@ public sealed class ActivityJsonConverterTests
         Assert.Same(WorkflowAsActivity, result);
     }
 
+    [Fact]
+    public void When_TheSameOptionsAreReusedForTwoRoundTrips_Then_TheOutputIsUnchanged()
+    {
+        // Arrange
+        var activityRegistry = CreateActivityRegistry(WriteLineActivityTypeName, WriteLineActivity);
+        var sut = CreateSut(activityRegistry);
+        var options = GetSerializerOptions(sut);
+
+        // Act
+        var activity = JsonSerializer.Deserialize<IActivity>(WriteLineActivityJson_WithoutVersion, options);
+        var firstWrite = JsonSerializer.Serialize(activity, options);
+        var secondWrite = JsonSerializer.Serialize(activity, options);
+
+        var readBack = JsonSerializer.Deserialize<IActivity>(firstWrite, options);
+        var thirdWrite = JsonSerializer.Serialize(readBack, options);
+
+        // Assert
+        Assert.Equal(firstWrite, secondWrite);
+        Assert.Equal(firstWrite, thirdWrite);
+    }
+
+    [Fact]
+    public void When_ADescriptorConfiguresSerializerOptions_Then_ItGetsItsOwnCopy_And_TheSharedOptionsStayUnchanged()
+    {
+        // Arrange
+        var configuredActivity = new WriteLine("Hello world!") { Version = 1 };
+        var plainActivity = new WriteLine("Hello world!") { Version = 2 };
+        var activityRegistry = Substitute.For<IActivityRegistry>();
+
+        // The configured descriptor switches the property naming policy, which the outer options leave at camelCase.
+        var configuredDescriptor = new ActivityDescriptor
+        {
+            Constructor = _ => new(configuredActivity),
+            ConfigureSerializerOptions = options =>
+            {
+                options.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+                return options;
+            }
+        };
+        var plainDescriptor = new ActivityDescriptor { Constructor = _ => new(plainActivity) };
+
+        activityRegistry.Find(WriteLineActivityTypeName, 1).Returns(configuredDescriptor);
+        activityRegistry.Find(WriteLineActivityTypeName, 2).Returns(plainDescriptor);
+
+        var sut = CreateSut(activityRegistry);
+        var options = GetSerializerOptions(sut);
+
+        // Act
+        var configuredJson = JsonSerializer.Serialize<IActivity>(configuredActivity, options);
+        var plainJson = JsonSerializer.Serialize<IActivity>(plainActivity, options);
+        var configuredJsonAgain = JsonSerializer.Serialize<IActivity>(configuredActivity, options);
+
+        // Assert
+        Assert.Contains("custom_properties", configuredJson);
+
+        // A plain descriptor's write never sees the configured naming policy: it keeps camelCase, so the
+        // configured copy did not leak into the options the cache shares.
+        Assert.Contains("customProperties", plainJson);
+        Assert.DoesNotContain("custom_properties", plainJson);
+
+        Assert.Contains("custom_properties", configuredJsonAgain);
+    }
+
     static IActivity? Execute(ActivityJsonConverter sut, string json) =>
         JsonSerializer.Deserialize<IActivity>(json, GetSerializerOptions(sut));
 
@@ -173,6 +238,7 @@ public sealed class ActivityJsonConverterTests
 
     static JsonSerializerOptions GetSerializerOptions(ActivityJsonConverter sut) => new()
     {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         Converters =
         {
             sut,
@@ -347,20 +413,35 @@ public sealed class ActivityJsonConverterTests
 
     private static ActivityJsonConverter CreateSut(IActivityRegistry activityRegistry)
     {
-        var expressionDescriptorRegistry = new ExpressionDescriptorRegistry([]);
+        var expressionDescriptorRegistry = new ExpressionDescriptorRegistry([new DefaultExpressionDescriptorProvider()]);
         var serviceProvider = Substitute.For<IServiceProvider>();
         serviceProvider
             .GetService(typeof(ILogger<ActivityJsonConverter>))!
             .Returns(CreateLogger<ActivityJsonConverter>());
 
+        // Serializing resolves the writer through the service provider (see GetClonedWriterOptions),
+        // so the mock must hand back the same writer the sut was constructed with.
+        var activityWriter = new ActivityWriter(
+            activityRegistry,
+            new(expressionDescriptorRegistry),
+            CreateLogger<ActivityWriter>()
+        );
+        serviceProvider
+            .GetService(typeof(ActivityWriter))!
+            .Returns(activityWriter);
+
+        // The Input/Output converter factories create their converters through the service provider too.
+        serviceProvider
+            .GetService(typeof(IExpressionDescriptorRegistry))!
+            .Returns(expressionDescriptorRegistry);
+        serviceProvider
+            .GetService(typeof(ISerializationTypeRegistry))!
+            .Returns(new SerializationTypeRegistry(Microsoft.Extensions.Options.Options.Create(new SerializationTypeOptions())));
+
         return new(
             activityRegistry,
             expressionDescriptorRegistry,
-            new(
-                activityRegistry,
-                new(expressionDescriptorRegistry),
-                CreateLogger<ActivityWriter>()
-            ),
+            activityWriter,
             serviceProvider
         );
     }

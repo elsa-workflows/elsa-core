@@ -41,6 +41,11 @@ public record ExceptionState(
             return backgroundActivityException.ExceptionState;
         }
 
+        if (ex is ReconstructedFaultException reconstructedFaultException)
+        {
+            return reconstructedFaultException.ExceptionState;
+        }
+
         var metadataProvider = ex as ISafeExceptionMetadataProvider;
         var metadata = metadataProvider?.GetSafeMetadata();
         var innerException = metadataProvider == null ? FromException(ex.InnerException) : null;

@@ -16,17 +16,23 @@
         <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
     </ItemGroup>
 
-    <!-- System.Linq.Async only for .NET 8 and 9 - .NET 10 has native async LINQ support -->
-    <ItemGroup Condition="'$(TargetFramework)' == 'net8.0' OR '$(TargetFramework)' == 'net9.0'">
+    <!-- System.Linq.Async only for .NET 9 - .NET 10 has native async LINQ support -->
+    <ItemGroup Condition="'$(TargetFramework)' == 'net9.0'">
         <PackageReference Include="System.Linq.Async" />
     </ItemGroup>
 
     <ItemGroup Label="Elsa" Condition="'$(UseProjectReferences)' != 'true'">
         <ProjectReference Include="../../../../core/src/modules/Elsa.Workflows.Runtime/Elsa.Workflows.Runtime.csproj" />
+        <ProjectReference Include="../../../../core/src/modules/Elsa.Tenants/Elsa.Tenants.csproj" />
     </ItemGroup>
 
     <ItemGroup Label="Elsa" Condition="'$(UseProjectReferences)' == 'true'">
         <ProjectReference Include="../../../../core/src/modules/Elsa.Workflows.Runtime/Elsa.Workflows.Runtime.csproj" />
+        <ProjectReference Include="../../../../core/src/modules/Elsa.Tenants/Elsa.Tenants.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="Elsa.ServiceBus.Kafka.UnitTests" />
     </ItemGroup>
 
 </Project>

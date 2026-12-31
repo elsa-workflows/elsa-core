@@ -17,6 +17,10 @@ using Elsa.Http.Services;
 using Elsa.Http.Tasks;
 using Elsa.Http.TriggerPayloadValidators;
 using Elsa.Http.UIHints;
+using Elsa.Expressions.JavaScript.Contracts;
+using Elsa.Expressions.Liquid.Contracts;
+using Elsa.Http.Scripting.JavaScript;
+using Elsa.Http.Scripting.Liquid;
 using Elsa.Resilience.Extensions;
 using Elsa.Resilience.Features;
 using Elsa.Workflows;
@@ -179,10 +183,13 @@ public class HttpFeature(IModule module) : FeatureBase(module)
 
             // Handlers.
             .AddNotificationHandler<UpdateRouteTable>()
+            .AddNotificationHandler<ConfigureLiquidHttpRequestSnapshot>()
+            .AddSingleton<IJavaScriptValueMapper, HttpRequestJavaScriptMapper>()
+            .AddSingleton<ILiquidValueMapper, HttpRequestLiquidMapper>()
             .AddSingleton<IWorkflowDiagnosticProvider, HttpEndpointPolicyDiagnostics>()
 
             // Graceful shutdown: register HTTP ingress for diagnostic visibility in the runtime's IIngressSourceRegistry.
-            // The middleware short-circuits to 503 when paused (FR-006).
+            // Default hosts 503 before lookup when paused; combined unmatched-handler hosts defer until after lookup (FR-006).
             .AddSingleton<Elsa.Workflows.Runtime.IIngressSource, Elsa.Http.IngressSources.HttpTriggerIngressSource>()
 
             // Content parsers.

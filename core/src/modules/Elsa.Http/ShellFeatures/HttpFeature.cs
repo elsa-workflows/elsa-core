@@ -17,6 +17,10 @@ using Elsa.Http.Services;
 using Elsa.Http.Tasks;
 using Elsa.Http.TriggerPayloadValidators;
 using Elsa.Http.UIHints;
+using Elsa.Expressions.JavaScript.Contracts;
+using Elsa.Expressions.Liquid.Contracts;
+using Elsa.Http.Scripting.JavaScript;
+using Elsa.Http.Scripting.Liquid;
 using Elsa.Resilience.Extensions;
 using Elsa.Resilience.ShellFeatures;
 using Elsa.Workflows.Management;
@@ -51,6 +55,15 @@ public class HttpFeature : IMiddlewareShellFeature
     /// The <see cref="HttpActivityOptions"/> to configure.
     /// </summary>
     public HttpActivityOptions HttpActivityOptions { get; set; } = new();
+
+    /// <summary>
+    /// The order of the HTTP workflows middleware in the shell pipeline.
+    /// </summary>
+    // Must stay above any shell authentication step (the modular server's runs at -1000) so HTTP endpoints see the user.
+    public const int MiddlewareOrder = 0;
+
+    /// <inheritdoc />
+    public int Order => MiddlewareOrder;
 
     /// <summary>
     /// A delegate to configure <see cref="HttpFileCacheOptions"/>.
@@ -159,6 +172,9 @@ public class HttpFeature : IMiddlewareShellFeature
 
             // Handlers.
             .AddNotificationHandler<UpdateRouteTable>()
+            .AddNotificationHandler<ConfigureLiquidHttpRequestSnapshot>()
+            .AddSingleton<IJavaScriptValueMapper, HttpRequestJavaScriptMapper>()
+            .AddSingleton<ILiquidValueMapper, HttpRequestLiquidMapper>()
             .AddSingleton<IWorkflowDiagnosticProvider, HttpEndpointPolicyDiagnostics>()
 
             // Content parsers.

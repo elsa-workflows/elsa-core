@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using Elsa.Common.Multitenancy;
 using Elsa.ServiceBus.AzureServiceBus.Contracts;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Elsa.ServiceBus.AzureServiceBus.Services;
 
@@ -26,8 +28,11 @@ public class WorkerManager(IServiceProvider serviceProvider) : IWorkerManager, I
         try
         {
             ObjectDisposedException.ThrowIf(_disposeCompletion != null, this);
-            if (FindWorkerFor(queueOrTopic, subscription) != null)
+            subscription = NormalizeSubscription(subscription);
+            var existing = FindWorkerFor(queueOrTopic, subscription);
+            if (existing != null)
             {
+                EnsureSameTenant(existing, queueOrTopic, subscription);
                 return;
             }
             await CreateWorkerAsync(queueOrTopic, subscription, cancellationToken);
@@ -39,7 +44,44 @@ public class WorkerManager(IServiceProvider serviceProvider) : IWorkerManager, I
     }
 
     /// <inheritdoc />
-    public Worker? FindWorkerFor(string queueOrTopic, string? subscription) => _workers.FirstOrDefault(x => x.QueueOrTopic == queueOrTopic && x.Subscription == subscription);
+    public Worker? FindWorkerFor(string queueOrTopic, string? subscription)
+    {
+        subscription = NormalizeSubscription(subscription);
+        return _workers.FirstOrDefault(x => x.QueueOrTopic == queueOrTopic && NormalizeSubscription(x.Subscription) == subscription);
+    }
+
+    private void EnsureSameTenant(Worker existing, string queueOrTopic, string? subscription)
+    {
+        var incomingTenantId = serviceProvider.GetService<ITenantAccessor>()?.TenantId;
+        if (TenantIdsEqual(existing.TenantId, incomingTenantId))
+            return;
+
+        serviceProvider.GetService<ILogger<WorkerManager>>()?.LogError(
+            "Did not start an Azure Service Bus worker for {QueueOrTopic}/{Subscription} because it is already bound to tenant {OwnerTenantId}; tenant {IncomingTenantId} was skipped",
+            queueOrTopic,
+            subscription ?? "",
+            existing.TenantId ?? "",
+            incomingTenantId ?? "");
+
+        throw new WorkerTenantConflictException();
+    }
+
+    internal static async Task StartWorkerOrSkipConflictAsync(IWorkerManager workerManager, string queueOrTopic, string? subscription, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await workerManager.StartWorkerAsync(queueOrTopic, subscription, cancellationToken);
+        }
+        catch (WorkerTenantConflictException)
+        {
+        }
+    }
+
+    private static string? NormalizeSubscription(string? subscription) =>
+        string.IsNullOrEmpty(subscription) ? null : subscription;
+
+    private static bool TenantIdsEqual(string? left, string? right) =>
+        string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.Ordinal);
 
     private async Task CreateWorkerAsync(string queueOrTopic, string? subscription, CancellationToken cancellationToken = default)
     {

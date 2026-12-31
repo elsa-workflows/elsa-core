@@ -6,7 +6,10 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-using var package = ZipFile.OpenRead(args.Single());
+if (args.Length != 2)
+    throw new ArgumentException("Usage: InspectResources.cs <package> <output>");
+
+using var package = ZipFile.OpenRead(args[0]);
 var result = new Dictionary<string, Dictionary<string, string>>();
 foreach (var entry in package.Entries.Where(entry => entry.FullName.StartsWith("lib/", StringComparison.Ordinal)
                                                      && entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)))
@@ -35,7 +38,8 @@ foreach (var entry in package.Entries.Where(entry => entry.FullName.StartsWith("
     }
     result.Add(entry.FullName, entries);
 }
-Console.WriteLine(JsonSerializer.Serialize(result, typeof(Dictionary<string, Dictionary<string, string>>), ResourceJson.Default));
+// Always write valid JSON, including an empty object when no assemblies match.
+File.WriteAllText(args[1], JsonSerializer.Serialize(result, typeof(Dictionary<string, Dictionary<string, string>>), ResourceJson.Default));
 
 [JsonSerializable(typeof(Dictionary<string, Dictionary<string, string>>))]
 internal partial class ResourceJson : JsonSerializerContext;

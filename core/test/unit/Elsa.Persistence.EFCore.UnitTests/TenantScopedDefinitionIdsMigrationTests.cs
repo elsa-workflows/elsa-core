@@ -1,8 +1,13 @@
+using Elsa.Common.Multitenancy;
+using Elsa.Persistence.EFCore;
+using Elsa.Persistence.EFCore.EntityHandlers;
 using Elsa.Persistence.EFCore.Extensions;
 using Elsa.Persistence.EFCore.Modules.Management;
 using Elsa.Persistence.EFCore.Sqlite;
 using Elsa.Workflows;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Tenants.Options;
+using Elsa.Testing.Shared.Multitenancy;
 using Elsa.Workflows.Management.Models;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -228,6 +233,63 @@ public class TenantScopedDefinitionIdsMigrationTests
         Assert.Equal("published", promoted.Id);
         Assert.True(promoted.IsLatest);
         Assert.False(promoted.IsPublished);
+    }
+
+    [Fact(DisplayName = "EF Core: publishing a tenant override compares and retires only the tenant's versions, so the shared * version stays published")]
+    public async Task TenantPublicationLeavesSharedVersionPublished()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var serializer = Substitute.For<IPayloadSerializer>();
+        serializer.Serialize(Arg.Any<object>()).Returns("{}");
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            // The tenant stamping and shared-write guard that the EF Core persistence feature registers.
+            .AddScoped<IEntitySavingHandler, ApplyTenantId>()
+            .AddSingleton<ITenantAccessor>(new TestTenantAccessor("tenant-a"))
+            .Configure<TenantsOptions>(options => options.IsEnabled = true)
+            .AddSqliteEntityModelCreatingHandlers()
+            .AddDbContextFactory<ManagementElsaDbContext>((_, builder) => builder.UseElsaSqlite(typeof(ManagementDbContextFactory).Assembly, connection.ConnectionString).UseSqlite(connection).EnableServiceProviderCaching(false))
+            .AddScoped<EntityStore<ManagementElsaDbContext, WorkflowDefinition>>()
+            .BuildServiceProvider();
+        var factory = services.GetRequiredService<IDbContextFactory<ManagementElsaDbContext>>();
+        await using (var dbContext = await factory.CreateDbContextAsync())
+            await dbContext.Database.EnsureCreatedAsync();
+
+        using var scope = services.CreateScope();
+        var store = new EFCoreWorkflowDefinitionStore(
+            scope.ServiceProvider.GetRequiredService<EntityStore<ManagementElsaDbContext, WorkflowDefinition>>(),
+            serializer,
+            NullLogger<EFCoreWorkflowDefinitionStore>.Instance);
+
+        // A tenant cannot write "*" rows, so save the shared version first and mark it "*" directly.
+        var shared = NewDefinition("shared");
+        shared.IsPublished = true;
+        await store.SaveAsync(shared);
+        await using (var dbContext = await factory.CreateDbContextAsync())
+            await dbContext.WorkflowDefinitions.IgnoreQueryFilters().Where(version => version.Id == shared.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(version => version.TenantId, Tenant.AgnosticTenantId));
+
+        var previous = NewDefinition("previous");
+        previous.IsPublished = true;
+        previous.IsLatest = false;
+        await store.SaveAsync(previous);
+        var draft = NewDefinition("draft");
+        draft.Version = 2;
+        await store.SaveAsync(draft);
+        var proposed = draft.ShallowClone();
+        proposed.IsPublished = true;
+
+        Assert.True(await store.TryPublishAsync(proposed, versions => versions.Count == 2 && versions.All(version => version.TenantId == "tenant-a")));
+
+        await using var verified = await factory.CreateDbContextAsync();
+        var saved = await verified.WorkflowDefinitions.IgnoreQueryFilters().ToDictionaryAsync(version => version.Id);
+        Assert.True(saved["shared"].IsPublished, "the shared * version must stay published");
+        Assert.True(saved["shared"].IsLatest, "the shared * version must stay the latest * version");
+        Assert.False(saved["previous"].IsPublished, "the tenant's previous version must be retired");
+        Assert.False(saved["previous"].IsLatest);
+        Assert.True(saved["draft"].IsPublished);
+        Assert.True(saved["draft"].IsLatest);
     }
 
     [Fact]

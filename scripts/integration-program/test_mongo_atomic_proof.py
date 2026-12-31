@@ -8,6 +8,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import run_mongo_atomic_proof as proof
+from test_source_frameworks import write_product_props
 
 
 class MongoAtomicProofTests(unittest.TestCase):
@@ -106,6 +107,7 @@ class MongoAtomicProofTests(unittest.TestCase):
     def test_full_orchestration_requires_negative_control_and_all_candidate_phases(self):
         checkout = self.directory / "repo"
         checkout.mkdir()
+        write_product_props(checkout, "net8.0;net9.0;net10.0")
         subprocess.run(["git", "init", "-q", str(checkout)], check=True)
         proof.git(checkout, "config", "user.email", "proof@example.invalid")
         proof.git(checkout, "config", "user.name", "Proof fixture")

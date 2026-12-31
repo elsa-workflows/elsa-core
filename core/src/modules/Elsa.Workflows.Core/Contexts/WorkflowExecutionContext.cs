@@ -293,6 +293,16 @@ public partial class WorkflowExecutionContext : IExecutionContext
     /// The ID of the workflow instance that triggered this instance.
     public string? ParentWorkflowInstanceId { get; set; }
 
+    /// <summary>
+    /// The ID of the tenant that owns the workflow instance.
+    /// </summary>
+    /// <remarks>
+    /// The workflow definition can be tenant-agnostic (<c>*</c>) while the instance belongs to a concrete tenant.
+    /// The runtime restores this value from the workflow instance so instance-scoped records, such as bookmarks,
+    /// are stamped with the owner tenant instead of the definition identity or the resuming caller's tenant.
+    /// </remarks>
+    public string? TenantId { get; set; }
+
     /// The date and time the workflow execution context was created.
     public DateTimeOffset CreatedAt { get; set; }
 
@@ -564,11 +574,11 @@ public partial class WorkflowExecutionContext : IExecutionContext
     /// Returns true if the <see cref="Properties"/> dictionary contains the specified key.
     public bool HasProperty(string name) => Properties.ContainsKey(name);
 
-    internal bool CanTransitionTo(WorkflowSubStatus targetSubStatus) => ValidateStatusTransition();
+    internal bool CanTransitionTo(WorkflowSubStatus targetSubStatus) => ValidateStatusTransition(targetSubStatus);
 
     internal void TransitionTo(WorkflowSubStatus subStatus)
     {
-        if (!ValidateStatusTransition())
+        if (!ValidateStatusTransition(subStatus))
             throw new($"Cannot transition from {SubStatus} to {subStatus}");
 
         SubStatus = subStatus;
@@ -576,6 +586,8 @@ public partial class WorkflowExecutionContext : IExecutionContext
 
         if (Status == WorkflowStatus.Finished)
             FinishedAt = UpdatedAt;
+        else
+            FinishedAt = null;
 
         if (Status == WorkflowStatus.Finished || SubStatus == WorkflowSubStatus.Suspended)
         {
@@ -716,11 +728,15 @@ public partial class WorkflowExecutionContext : IExecutionContext
             _ => throw new ArgumentOutOfRangeException(nameof(subStatus), subStatus, null)
         };
 
-    // TODO: Check if we should not use the target subStatus here instead.
-    private bool ValidateStatusTransition()
+    private bool ValidateStatusTransition(WorkflowSubStatus targetSubStatus)
     {
         var currentMainStatus = GetMainStatus(SubStatus);
-        return currentMainStatus != WorkflowStatus.Finished;
+
+        if (currentMainStatus != WorkflowStatus.Finished)
+            return true;
+
+        // A faulted instance can be returned to Executing so that retried work runs again (see ScheduleActivityHandler).
+        return SubStatus == WorkflowSubStatus.Faulted && targetSubStatus == WorkflowSubStatus.Executing;
     }
 
     public Task CommitAsync()

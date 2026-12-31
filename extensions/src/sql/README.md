@@ -229,7 +229,17 @@ To access the previous key values you will need to update your expressions.
 The `SqlQuery` activity returns results as a DataSet to give developers the option to transpose the results into whatever format they need. 
 However, DataSet can **not** be serialized by `System.Text.Json.JsonSerializer` and therefore the activities `Results` attribute is set to `IsSerializable = false`.
 
-If the DataSet needs to be used by another activity it can be stored in a variable of type `object`, provided the Storage type is changed from (the default) `'Workflow Instance'` to `'Memory'`. This prevents Elsa trying to serialize it into the database after execution, which would cause the Workflow to crash. 
+If the DataSet needs to be used by another activity it can be stored in a variable of type `object`, provided the Storage type is changed from (the default) `'Workflow Instance'` to `'Memory'`. This prevents Elsa trying to serialize it into the database after execution, which would cause the Workflow to crash.
+
+JavaScript expressions that read that DataSet receive a read-only view by default. The view includes `DataSetName`, `Tables` (count, integer and name indexers, `Contains`, enumeration), table `Rows` / `Columns` / `Select` / `Compute` / `DefaultView`, row cells (`[name]`, `[index]`, `ItemArray`, `IsNull`, `Table`), column `ColumnName` / `Ordinal` / `DataType` (as a string), and `GetXml` / `GetXmlSchema`. File and stream I/O (`WriteXml`, `ReadXml`, and similar), mutation, relations, `GetChanges`, and `DataType` as a `System.Type` are not on the view.
+
+C# activity code and C# or Python scripts still receive the live DataSet. To give JavaScript the live object:
+
+```csharp
+elsa.UseJavaScript(options => options.AllowLiveDataSetAccess = true);
+```
+
+Or set `JavaScript:AllowLiveDataSetAccess` (env `JavaScript__AllowLiveDataSetAccess`). `AllowClrAccess=true` also keeps the live object. `AllowLiveHttpRequestAccess` and `AllowConfigurationAccess` do not.
 
 There is a future development idea would add a “VariableStorageDriver” feature what would enable you to store the result of a variable externally from the serialized data, but this is not implemented yet.
 

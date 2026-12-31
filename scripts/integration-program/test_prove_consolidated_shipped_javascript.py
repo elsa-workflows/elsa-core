@@ -1,6 +1,7 @@
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -42,8 +43,7 @@ class ShippedJavaScriptTests(unittest.TestCase):
             symbol = "Elsa.Expressions.JavaScript.Libraries.ClientLib.dist.lodash.js"
             row = {"id":"Elsa.Expressions.JavaScript.Libraries", "assemblies":[{"assembly":assembly}]}
             for digest in (shipped.sha(content), shipped.sha(b"changed")):
-                response = json.dumps({assembly:{symbol:digest}}).encode()
-                with patch.object(shipped.subprocess, "check_output", return_value=response):
+                with patch.object(shipped, "inspected_resources", return_value={assembly: {symbol: digest}}):
                     if digest != shipped.sha(content):
                         with self.assertRaisesRegex(ValueError, "Packed CLR resource differs"):
                             shipped.embedded_libraries(client / "p.nupkg", row, client)
@@ -69,3 +69,47 @@ class ShippedJavaScriptTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, "CLR resource differs"):
                             shipped.react_libraries(root / "Host.nupkg", row, root, root)
+
+    def _fake_inspector(self, payload, *, stdout="Welcome to .NET\n", stderr="", returncode=0, write=True):
+        def run(argv, **kwargs):
+            output = Path(argv[argv.index("--") + 2])
+            if write is True:
+                output.write_text(payload)
+            elif write is not False:
+                output.write_text(write)
+            return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
+        return run
+
+    def test_inspector_reads_the_output_file_and_ignores_stdout(self):
+        payload = {"lib/Host.dll": {"ReactStudio/app.js": "a" * 64}}
+        nupkg = Path("Elsa.Expressions.JavaScript.Libraries.1.nupkg")
+        with patch.object(shipped.subprocess, "run", side_effect=self._fake_inspector(json.dumps(payload))) as run:
+            self.assertEqual(shipped.inspected_resources(nupkg), payload)
+        # `dotnet run --file` passes any flag after the file to the script, so only the two script args may follow it.
+        argv = run.call_args.args[0]
+        out = argv[-1]
+        self.assertEqual(argv[:3], ["dotnet", "run", "--file"])
+        self.assertEqual(argv[4:-2], ["--"])
+        self.assertEqual(argv[-2:], [str(nupkg), out])
+
+    def test_inspector_missing_or_invalid_output_names_the_package(self):
+        package = Path("/tmp/Elsa.ReactStudio.Host.1.nupkg")
+        with patch.object(shipped.subprocess, "run", side_effect=self._fake_inspector("", write=False, stdout="junk", stderr="warn")):
+            with self.assertRaisesRegex(ValueError, r"InspectResources failed for Elsa.ReactStudio.Host.1.nupkg: missing or empty output file; stdout='junk'; stderr='warn'"):
+                shipped.inspected_resources(package)
+        with patch.object(shipped.subprocess, "run", side_effect=self._fake_inspector("", write=True, stdout="junk", stderr="")):
+            with self.assertRaisesRegex(ValueError, r"InspectResources failed for Elsa.ReactStudio.Host.1.nupkg: missing or empty output file"):
+                shipped.inspected_resources(package)
+        with patch.object(shipped.subprocess, "run", side_effect=self._fake_inspector("{", write=True, stdout="ok", stderr="err")):
+            with self.assertRaisesRegex(ValueError, r"InspectResources failed for Elsa.ReactStudio.Host.1.nupkg: invalid JSON; stdout='ok'; stderr='err'"):
+                shipped.inspected_resources(package)
+        with patch.object(shipped.subprocess, "run", side_effect=self._fake_inspector("{}", write=True, returncode=1, stdout="", stderr="build failed")):
+            with self.assertRaisesRegex(ValueError, r"InspectResources failed for Elsa.ReactStudio.Host.1.nupkg: exit 1; stdout=''; stderr='build failed'"):
+                shipped.inspected_resources(package)
+
+    def test_vite_ledger_names_the_bad_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "react-vite-assets.jsonl").write_text('{"file": "dist/ok.js"}\nnot-json\n')
+            with self.assertRaisesRegex(ValueError, r"Invalid Vite ledger line 2 in .*/react-vite-assets.jsonl"):
+                shipped.react_libraries(root / "Host.nupkg", {"id": "Elsa.ReactStudio.Host"}, root, root)

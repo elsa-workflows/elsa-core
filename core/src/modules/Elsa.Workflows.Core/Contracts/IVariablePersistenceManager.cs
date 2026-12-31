@@ -19,6 +19,14 @@ public interface IVariablePersistenceManager
     Task SaveVariablesAsync(WorkflowExecutionContext context);
 
     /// <summary>
+    /// Persists all persistable variables from the specified <see cref="WorkflowExecutionContext"/> using the given cancellation token.
+    /// </summary>
+    /// <remarks>
+    /// The default implementation calls <see cref="SaveVariablesAsync(WorkflowExecutionContext)"/>, which uses the context's token.
+    /// </remarks>
+    Task SaveVariablesAsync(WorkflowExecutionContext context, CancellationToken cancellationToken) => SaveVariablesAsync(context);
+
+    /// <summary>
     /// Deletes the specified variables from the <see cref="ActivityExecutionContext"/>.
     /// </summary>
     /// <param name="context"></param>

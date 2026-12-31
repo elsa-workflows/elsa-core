@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 
 from run_execution_cycle_proof import digest, execute, test_summary, tracked_input
 from run_current_import_affected_tests import assert_clean_source
+from source_frameworks import source_frameworks
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -256,7 +257,7 @@ def run(root: Path, output: Path, head: str) -> dict:
         require_case_coverage(receipt["tests"][1], BPMN_PREFIX, BPMN_CASES)
         receipt["mongoService"] = service_identity(output)
         save()
-        for framework in ("net8.0", "net9.0", "net10.0"):
+        for framework in source_frameworks(root):
             row = compile_project(root, MONGO, framework, f"production-{framework}")
             receipt["builds"].append(row)
             save()

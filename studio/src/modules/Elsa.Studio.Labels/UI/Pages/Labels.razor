@@ -32,7 +32,7 @@
             @if (CanDelete)
             {
                 <MudMenu EndIcon="@Icons.Material.Filled.KeyboardArrowDown" Label="@Localizer["Bulk actions"]" Color="Color.Default" Variant="Variant.Filled">
-                    <MudMenuItem OnClick="@OnBulkDeleteClicked">@Localizer["Delete"]</MudMenuItem>
+                    <MudMenuItem Icon="@Icons.Material.Outlined.Delete" Disabled="@(!_selectedRows.Any())" OnClick="@OnBulkDeleteClicked">@Localizer["Delete"]</MudMenuItem>
                 </MudMenu>
             }
             <MudSpacer/>

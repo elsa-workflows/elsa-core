@@ -200,7 +200,12 @@ internal class DapperWorkflowDefinitionStore(Store<WorkflowDefinitionRecord> sto
         var visibleQuery = connectionProvider.CreateQuery().From(store.TableName);
         ApplyFilter(visibleQuery, targets);
         store.ApplyTenantVisibility(visibleQuery);
-        var current = (await connection.QueryAsync<WorkflowDefinitionRecord>(Command(visibleQuery))).ToList();
+        // Compare and retire only the versions of the tenant that owns the proposed version. The tenant view also
+        // shows the "*" versions that share the definition ID; a tenant override must leave them published.
+        var ownerTenantId = definition.TenantId.NormalizeTenantId();
+        var current = (await connection.QueryAsync<WorkflowDefinitionRecord>(Command(visibleQuery)))
+            .Where(version => TenantVisibility.CanReplace(version.TenantId, ownerTenantId))
+            .ToList();
         if (promoteDraft)
         {
             var draftQuery = connectionProvider.CreateQuery().From(store.TableName);
@@ -223,6 +228,7 @@ internal class DapperWorkflowDefinitionStore(Store<WorkflowDefinitionRecord> sto
 
         var writeScopeQuery = connectionProvider.CreateQuery().Count(store.TableName);
         ApplyFilter(writeScopeQuery, targets);
+        ApplyOwnerTenant(writeScopeQuery, ownerTenantId);
         store.ApplyWriteTenantScope(writeScopeQuery);
         if (await connection.ExecuteScalarAsync<long>(Command(writeScopeQuery)) != (promoteDraft ? 1 : current.Count))
             return false;
@@ -533,6 +539,19 @@ internal class DapperWorkflowDefinitionStore(Store<WorkflowDefinitionRecord> sto
             .Is(nameof(WorkflowDefinition.IsSystem), filter.IsSystem)
             .Is(nameof(WorkflowDefinition.IsReadonly), filter.IsReadonly)
             .WorkflowDefinitionSearchTerm(filter.SearchTerm);
+    }
+
+    /// <summary>
+    /// SQL form of <see cref="TenantVisibility.CanReplace"/>: the rows owned by <paramref name="ownerTenantId"/>,
+    /// including legacy null rows for the default tenant.
+    /// </summary>
+    private static void ApplyOwnerTenant(ParameterizedQuery query, string ownerTenantId)
+    {
+        var ident = query.Dialect.QuoteIdentifier(nameof(WorkflowDefinitionRecord.TenantId));
+        query.Sql.AppendLine(ownerTenantId == Tenant.DefaultTenantId
+            ? $"and ({ident} is null or {ident} = @OwnerTenantId)"
+            : $"and {ident} = @OwnerTenantId");
+        query.Parameters.Add("@OwnerTenantId", ownerTenantId);
     }
 
     private Page<WorkflowDefinition> Map(Page<WorkflowDefinitionRecord> source) => new(Map(source.Items).ToList(), source.TotalCount);

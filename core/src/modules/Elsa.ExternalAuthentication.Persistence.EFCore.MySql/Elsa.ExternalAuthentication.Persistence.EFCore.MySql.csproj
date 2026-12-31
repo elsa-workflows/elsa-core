@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <!-- Pomelo targets EF Core up to 9.x, so exclude MySQL provider for net10.0. -->
-        <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
+        <!-- Pomelo has no EF Core 10 build yet, so the MySQL providers ship net9.0 only (see build/MySqlNet10Guard.targets). -->
+        <TargetFrameworks>net9.0</TargetFrameworks>
         <Description>
             Provides MySQL EF Core migrations for Elsa external authentication.
         </Description>
@@ -13,6 +13,11 @@
         <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
         <ProjectReference Include="..\Elsa.Persistence.EFCore.MySql\Elsa.Persistence.EFCore.MySql.csproj" />
         <ProjectReference Include="..\Elsa.ExternalAuthentication.Persistence.EFCore\Elsa.ExternalAuthentication.Persistence.EFCore.csproj" />
+    </ItemGroup>
+
+    <!-- net10.0 consumers get a build error instead of a net9.0 asset; see build/MySqlNet10Guard.targets. -->
+    <ItemGroup>
+        <None Include="$(MSBuildThisFileDirectory)../../../../build/MySqlNet10Guard.targets" Pack="true" PackagePath="buildTransitive/net10.0/$(MSBuildProjectName).targets" Visible="false" />
     </ItemGroup>
 
 </Project>

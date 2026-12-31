@@ -14,8 +14,12 @@ import tempfile
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
+from source_frameworks import source_frameworks
 
-FRAMEWORKS = ("net8.0", "net9.0", "net10.0")
+
+ROOT = Path(__file__).resolve().parents[2]
+# The proof package is packed from this checkout, so its frameworks are the checkout's product frameworks.
+FRAMEWORKS = source_frameworks(ROOT)
 NUGET_ORG = "https://api.nuget.org/v3/index.json"
 
 
@@ -27,7 +31,7 @@ def main() -> None:
     parser.add_argument("--slacknet-version", required=True)
     args = parser.parse_args()
 
-    manifest = json.loads((Path(__file__).resolve().parents[2] / 'docs/integration-program/release-units.json')
+    manifest = json.loads((ROOT / 'docs/integration-program/release-units.json')
                           .read_text(encoding="utf-8"))
     units = [unit for unit in manifest["release_units"] if unit["package_id"] == "Elsa.Slack"]
     if len(units) != 1:

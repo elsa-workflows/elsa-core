@@ -43,46 +43,58 @@ class SlackSourceLinkArtifactTests(unittest.TestCase):
             )
             cls.binaries[variant] = (output / "Elsa.Slack.dll", output / "Elsa.Slack.pdb")
 
-    def package_pair(self, *, mismatched_framework: str | None = None) -> Path:
+    def package_pair(self, frameworks: tuple[str, ...], *, mismatched_framework: str | None = None) -> Path:
         artifacts = self.root / f"artifacts-{self._testMethodName}"
         artifacts.mkdir()
         assembly, symbols = self.binaries["first"]
         with ZipFile(artifacts / f"Elsa.Slack.{VERSION}.nupkg", "w") as package:
-            for framework in proof.TFMS:
+            for framework in frameworks:
                 package.write(assembly, f"lib/{framework}/Elsa.Slack.dll")
         with ZipFile(artifacts / f"Elsa.Slack.{VERSION}.snupkg", "w") as symbol_package:
-            for framework in proof.TFMS:
+            for framework in frameworks:
                 selected = self.binaries["second"][1] if framework == mismatched_framework else symbols
                 symbol_package.write(selected, f"lib/{framework}/Elsa.Slack.pdb")
         return artifacts
 
-    def call_verifier(self, artifacts: Path) -> dict[str, object]:
-        frameworks = [{"framework": framework, "sourceDocumentCount": 1} for framework in proof.TFMS]
-        with patch.object(proof, "require_sourcelink_tool", return_value=(Path("source-link.dll"), "3.1.1", "a" * 64)):
-            with patch.object(proof, "verify_imported_source_link", return_value=frameworks) as source_check:
-                result = proof.verify(artifacts, VERSION, COMMIT, Path("sourcelink"))
+    def call_verifier(self, artifacts: Path, frameworks: tuple[str, ...]) -> dict[str, object]:
+        rows = [{"framework": framework, "sourceDocumentCount": 1} for framework in frameworks]
+        with patch.object(proof, "source_frameworks", return_value=frameworks):
+            with patch.object(proof, "require_sourcelink_tool", return_value=(Path("source-link.dll"), "3.1.1", "a" * 64)):
+                with patch.object(proof, "verify_imported_source_link", return_value=rows) as source_check:
+                    result = proof.verify(artifacts, VERSION, COMMIT, Path("sourcelink"))
         source_check.assert_called_once()
         self.assertTrue(source_check.call_args.kwargs["require_url_fetch"])
+        self.assertEqual(tuple(source_check.call_args.kwargs["frameworks"]), frameworks)
         return result
 
     def test_matching_package_and_symbols_are_verified_for_each_framework(self) -> None:
-        result = self.call_verifier(self.package_pair())
-        self.assertEqual([row["assemblySymbolPair"] for row in result["frameworks"]], ["passed"] * len(proof.TFMS))
+        frameworks = proof.source_frameworks(proof.ROOT)
+        result = self.call_verifier(self.package_pair(frameworks), frameworks)
+        self.assertEqual([row["assemblySymbolPair"] for row in result["frameworks"]], ["passed"] * len(frameworks))
         self.assertFalse(result["published"])
 
     def test_mixed_package_and_symbols_are_rejected_before_source_link_check(self) -> None:
-        artifacts = self.package_pair(mismatched_framework="net9.0")
-        with patch.object(proof, "require_sourcelink_tool", return_value=(Path("source-link.dll"), "3.1.1", "a" * 64)):
-            with patch.object(proof, "verify_imported_source_link") as source_check:
-                with self.assertRaisesRegex(ValueError, "external symbols do not match for net9.0"):
-                    proof.verify(artifacts, VERSION, COMMIT, Path("sourcelink"))
+        frameworks = proof.source_frameworks(proof.ROOT)
+        artifacts = self.package_pair(frameworks, mismatched_framework="net9.0")
+        with patch.object(proof, "source_frameworks", return_value=frameworks):
+            with patch.object(proof, "require_sourcelink_tool", return_value=(Path("source-link.dll"), "3.1.1", "a" * 64)):
+                with patch.object(proof, "verify_imported_source_link") as source_check:
+                    with self.assertRaisesRegex(ValueError, "external symbols do not match for net9.0"):
+                        proof.verify(artifacts, VERSION, COMMIT, Path("sourcelink"))
         source_check.assert_not_called()
 
     def test_extra_artifact_is_rejected(self) -> None:
-        artifacts = self.package_pair()
+        artifacts = self.package_pair(proof.source_frameworks(proof.ROOT))
         (artifacts / "unrelated.nupkg").write_bytes(b"")
         with self.assertRaisesRegex(ValueError, "Expected only the Elsa.Slack package and symbols"):
             proof.verify(artifacts, VERSION, COMMIT, Path("sourcelink"))
+
+    def test_frameworks_come_from_the_source_checkout_not_the_pinned_release_unit(self) -> None:
+        # A checkout that dropped net8 ships only net10 in this fixture; the pinned unit list still has net8.0.
+        only = ("net10.0",)
+        result = self.call_verifier(self.package_pair(only), only)
+        self.assertEqual([row["framework"] for row in result["frameworks"]], ["net10.0"])
+        self.assertEqual([row["assemblySymbolPair"] for row in result["frameworks"]], ["passed"])
 
 
 if __name__ == "__main__":

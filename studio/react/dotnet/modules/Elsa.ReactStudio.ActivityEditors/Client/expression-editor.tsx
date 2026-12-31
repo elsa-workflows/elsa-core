@@ -2,7 +2,7 @@
 import { message, useTranslation } from "@elsa-workflows/react-studio-sdk/localization";
 
 
-import { Braces, Code2 } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import type { ReactNode } from "react";
 import { ExpressionCodeEditor } from "./expression-code-editor";
 import { Button } from "@elsa-workflows/react-studio-ui/button";
@@ -45,6 +45,9 @@ export function ExpressionEditor({
   const current = syntaxOf(value, descriptor);
   const language = languageForSyntax(current);
   const isLiteral = current === LITERAL || current === OBJECT || current === "Json";
+  // Matches the item checked in the menu.
+  const selectedSyntax = isLiteral ? literalSyntax : current;
+  const syntaxLabel = _t(SYNTAX_LABELS[selectedSyntax] ?? selectedSyntax);
   // Variable / Input bind to a workflow member and are edited with a picker, never as text.
   const isBinding = isBindingSyntax(current);
   const options = syntaxes.includes(literalSyntax) ? syntaxes : [literalSyntax, ...syntaxes.filter((s) => s !== LITERAL)];
@@ -78,20 +81,21 @@ export function ExpressionEditor({
             readOnly={readOnly}
             context={context}
             propertyName={descriptor.name}
-            placeholder={_t("{{value0}} expression", { value0: _t(SYNTAX_LABELS[current] ?? current) })}
+            placeholder={_t("{{value0}} expression", { value0: syntaxLabel })}
           />
         )}
       </div>
       {options.length > 1 && (
         <DropdownMenu>
           <Tooltip>
-            <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="outline" size="icon-sm" disabled={readOnly} aria-label={_t("Syntax")} />} />}>
-              {isBinding ? <Braces /> : isLiteral ? <span className="text-[10px] font-semibold">{literalSyntax === OBJECT ? "{}" : _t("Aa")}</span> : <Code2 />}
+            <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="outline" size="sm" className="max-w-28 shrink-0 gap-0.5 px-1.5 text-xs font-normal text-muted-foreground" disabled={readOnly} aria-label={`${_t("Syntax:")} ${syntaxLabel}`} />} />}>
+              <span className="truncate">{syntaxLabel}</span>
+              <ChevronDown className="size-3" />
             </TooltipTrigger>
-            <TooltipContent>{_t("Syntax:")}{" "}{_t(SYNTAX_LABELS[current] ?? current)}</TooltipContent>
+            <TooltipContent>{_t("Syntax:")}{" "}{syntaxLabel}</TooltipContent>
           </Tooltip>
           <DropdownMenuContent align="end">
-            <DropdownMenuRadioGroup value={isLiteral ? literalSyntax : current} onValueChange={(v) => setSyntax(String(v))}>
+            <DropdownMenuRadioGroup value={selectedSyntax} onValueChange={(v) => setSyntax(String(v))}>
               {options.map((s) => (
                 <DropdownMenuRadioItem key={s} value={s}>
                   {_t(SYNTAX_LABELS[s] ?? s)}

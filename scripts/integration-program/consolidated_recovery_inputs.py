@@ -33,6 +33,10 @@ PLANNER_SOURCE_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 SHA512_PATTERN = re.compile(r"[0-9a-f]{128}\Z")
 
+# The recovered candidate is the immutable original 3.10.0 artifact; its frameworks are pinned rather than read from a
+# source checkout, which this planner run does not hold.
+ORIGINAL_FRAMEWORKS = ("net8.0", "net9.0", "net10.0")
+
 
 def _require(condition: bool, message: str) -> None:
     if not condition:
@@ -174,7 +178,7 @@ def _validate_inventory(manifest: dict) -> str:
              "Verified package manifest is missing candidate build identity")
 
     # Reuse the consumer-side schema checks before inspecting package rows.
-    consumers._validated_manifest(manifest)
+    consumers._validated_manifest(manifest, pinned_frameworks=ORIGINAL_FRAMEWORKS)
     rows = manifest.get("packages")
     exclusions = manifest.get("exclusions")
     _require(isinstance(rows, list) and len(rows) == EXPECTED_PACKAGE_COUNT,
@@ -316,7 +320,8 @@ def prepare_recovery_inputs(inputs: Path, destination: Path, *, planner_source: 
         inventory_sha256 = _validate_inventory(manifest)
 
         _preflight_leaf_archives(destination / "artifacts")
-        checked_manifest = packages.verify_artifacts(destination / "artifacts", copy.deepcopy(manifest))
+        checked_manifest = packages.verify_artifacts(destination / "artifacts", copy.deepcopy(manifest),
+                                                    pinned_frameworks=ORIGINAL_FRAMEWORKS)
         _compare_retained_archive_hashes(manifest, checked_manifest)
         _require(_file_sha256(manifest_path) == manifest_sha256,
                  "Verified artifact manifest changed during package verification")
