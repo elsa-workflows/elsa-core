@@ -137,7 +137,7 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
     /// EF owns that via <c>SetTenantIdFilter</c>; Memory must compensate.
     /// </remarks>
     private IQueryable<ActivityExecutionRecord> Filter(IQueryable<ActivityExecutionRecord> query, ActivityExecutionRecordFilter filter) =>
-        filter.Apply(query.WhereVisibleToTenant(CurrentTenantId));
+        filter.Apply(_tenantAccessor is null ? query : query.WhereVisibleToTenant(CurrentTenantId));
 
     private string CurrentTenantId => _tenantAccessor?.TenantId ?? Tenant.DefaultTenantId;
 
@@ -157,7 +157,7 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
             return;
         }
 
-        var existing = _store.Find(x => x.Id == record.Id);
+        var existing = _store.FindById(record.Id);
 
         if (existing is null)
         {

@@ -242,6 +242,26 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
         Assert.All(found, record => Assert.Null(record.TenantId));
     }
 
+    [Fact(DisplayName = "With no accessor, a named TenantId stays findable, countable and deletable")]
+    public async Task NoAccessor_NamedTenantId_RemainsVisible()
+    {
+        // Arrange
+        var store = new MemoryActivityExecutionStore(new MemoryStore<ActivityExecutionRecord>());
+        await store.SaveAsync(Record("ae-named", "tenant-a"));
+
+        // Act
+        var found = await store.FindAsync(new ActivityExecutionRecordFilter { Id = "ae-named" });
+        var count = await store.CountAsync(new ActivityExecutionRecordFilter());
+        var deleted = await store.DeleteManyAsync(new ActivityExecutionRecordFilter { Id = "ae-named" });
+
+        // Assert
+        Assert.NotNull(found);
+        Assert.Equal("tenant-a", found.TenantId);
+        Assert.Equal(1, count);
+        Assert.Equal(1, deleted);
+        Assert.Null(await store.FindAsync(new ActivityExecutionRecordFilter { Id = "ae-named" }));
+    }
+
     private static MemoryActivityExecutionStore CreateStore(string tenantId) =>
         new(new MemoryStore<ActivityExecutionRecord>(), new TestTenantAccessor(tenantId));
 

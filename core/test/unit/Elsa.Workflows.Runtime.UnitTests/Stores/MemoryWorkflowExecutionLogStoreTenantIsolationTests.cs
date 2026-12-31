@@ -230,6 +230,26 @@ public class MemoryWorkflowExecutionLogStoreTenantIsolationTests
         Assert.All(page.Items, record => Assert.Null(record.TenantId));
     }
 
+    [Fact(DisplayName = "With no accessor, a named TenantId stays findable, countable and deletable")]
+    public async Task NoAccessor_NamedTenantId_RemainsVisible()
+    {
+        // Arrange
+        var store = new MemoryWorkflowExecutionLogStore(new MemoryStore<WorkflowExecutionLogRecord>());
+        await store.SaveAsync(Record("el-named", "tenant-a"));
+
+        // Act
+        var found = await store.FindAsync(new WorkflowExecutionLogRecordFilter { Id = "el-named" });
+        var page = await store.FindManyAsync(new WorkflowExecutionLogRecordFilter(), PageArgs.All);
+        var deleted = await store.DeleteManyAsync(new WorkflowExecutionLogRecordFilter { Id = "el-named" });
+
+        // Assert
+        Assert.NotNull(found);
+        Assert.Equal("tenant-a", found.TenantId);
+        Assert.Equal(1, page.TotalCount);
+        Assert.Equal(1, deleted);
+        Assert.Null(await store.FindAsync(new WorkflowExecutionLogRecordFilter { Id = "el-named" }));
+    }
+
     private static MemoryWorkflowExecutionLogStore CreateStore(string tenantId) =>
         new(new MemoryStore<WorkflowExecutionLogRecord>(), new TestTenantAccessor(tenantId));
 
