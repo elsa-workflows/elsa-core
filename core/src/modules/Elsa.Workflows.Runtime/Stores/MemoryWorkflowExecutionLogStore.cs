@@ -111,18 +111,26 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
         lock (_store.Sync)
         {
             foreach (var record in list)
+            {
                 ApplyCurrentTenant(record);
+            }
 
             var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
             foreach (var record in list)
+            {
                 EnsureIdAvailable(record, tenantIdsById);
+            }
 
             var copies = list.Select(record => record.Copy()).ToList();
 
             if (insertOnly)
+            {
                 _store.AddMany(copies, record => record.Id);
+            }
             else
+            {
                 _store.SaveMany(copies, record => record.Id);
+            }
         }
     }
 
@@ -138,12 +146,16 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
     private void EnsureIdAvailable(WorkflowExecutionLogRecord record, IDictionary<string, string?> tenantIdsById)
     {
         if (_tenantAccessor is null)
+        {
             return;
+        }
 
         if (tenantIdsById.TryGetValue(record.Id, out var stagedTenantId))
         {
             if (!CanReplace(stagedTenantId, record.TenantId))
+            {
                 throw HiddenId(record.Id);
+            }
 
             // A repeated ID in one batch is an update of the row established by the
             // earlier item, even when that row was absent before the batch started.
@@ -160,7 +172,9 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
         }
 
         if (!CanReplace(existing.TenantId, record.TenantId))
+        {
             throw HiddenId(record.Id);
+        }
 
         // An accepted update may change the payload, but it must not rehome the row.
         record.TenantId = existing.TenantId;
@@ -177,7 +191,9 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
     private void ApplyCurrentTenant(Entity entity)
     {
         if (entity.TenantId == Tenant.AgnosticTenantId || _tenantAccessor is null)
+        {
             return;
+        }
 
         entity.TenantId ??= _tenantAccessor.TenantId;
     }
