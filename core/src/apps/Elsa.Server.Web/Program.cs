@@ -271,9 +271,23 @@ app.UseRouting();
 
 app.UseWorkflowsApiRateLimiting(routePrefix, apiEndpointOptions.RateLimitingPolicyName);
 
-// Elsa HTTP Endpoint activities.
+// Elsa HTTP Endpoint activities. Tenant prefixes are matched here because UseTenants()
+// strips them after UseRateLimiter(), so /{prefix}/workflows/... would otherwise bypass the policy.
 var httpActivityOptions = app.Services.GetRequiredService<IOptions<HttpActivityOptions>>().Value;
-app.UseWorkflowsRateLimiting(httpActivityOptions.BasePath, httpActivityOptions.RateLimitingPolicyName);
+var workflowRateLimitingPolicy = httpActivityOptions.RateLimitingPolicyName;
+app.UseWorkflowsRateLimiting(httpActivityOptions.BasePath, workflowRateLimitingPolicy);
+if (useMultitenancy)
+{
+    var workflowBasePath = httpActivityOptions.BasePath?.ToString()?.Trim('/');
+    if (!string.IsNullOrWhiteSpace(workflowBasePath))
+    {
+        foreach (var prefix in configuration.GetSection("Multitenancy:Tenants")
+                     .GetChildren()
+                     .Select(tenant => tenant["Configuration:Http:Prefix"]?.Trim('/'))
+                     .Where(prefix => !string.IsNullOrWhiteSpace(prefix)))
+            app.UseWorkflowsRateLimiting($"/{prefix}/{workflowBasePath}", workflowRateLimitingPolicy);
+    }
+}
 if (useIngressRateLimiting ||
     !string.IsNullOrWhiteSpace(apiEndpointOptions.RateLimitingPolicyName) ||
     !string.IsNullOrWhiteSpace(httpActivityOptions.RateLimitingPolicyName))
