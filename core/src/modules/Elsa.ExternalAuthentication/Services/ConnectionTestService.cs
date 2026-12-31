@@ -20,6 +20,10 @@ public sealed class ConnectionTestService(
 
     public async ValueTask<ConnectionTestOperationResult> TestAsync(string connectionId, long expectedRevision, string tenantId, ClaimsPrincipal actor, CancellationToken cancellationToken = default)
     {
+        if (!management.CanManageHostConnections(actor))
+        {
+            return new ConnectionTestOperationResult.Forbidden();
+        }
         var lookup = await management.FindAsync(connectionId, tenantId, cancellationToken);
         if (lookup is not ManagementConnectionLookupResult.Found(var connection))
             return new ConnectionTestOperationResult.NotFound();
@@ -110,5 +114,6 @@ public abstract record ConnectionTestOperationResult
     public sealed record Completed(ConnectionObservation Observation) : ConnectionTestOperationResult;
     public sealed record NotFound : ConnectionTestOperationResult;
     public sealed record PreconditionFailed(long CurrentRevision) : ConnectionTestOperationResult;
+    public sealed record Forbidden : ConnectionTestOperationResult;
     public sealed record Unavailable : ConnectionTestOperationResult;
 }

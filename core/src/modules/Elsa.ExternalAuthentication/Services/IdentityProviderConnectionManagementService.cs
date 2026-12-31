@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using Elsa.Common;
+using Elsa.Common.Multitenancy;
 using Elsa.Authorization;
 using Elsa.ExternalAuthentication.Contracts;
 using Elsa.ExternalAuthentication.Models;
@@ -84,8 +85,10 @@ public sealed partial class IdentityProviderConnectionManagementService(
     public async ValueTask<ManagementConnectionMutationResult> CreateAsync(IdentityProviderConnection connection, ClaimsPrincipal actor, string targetTenantId, bool confirmUnsafeSettings, CancellationToken cancellationToken = default)
     {
         NormalizeForCreate(connection, targetTenantId);
-        if (!CanMutate(connection.TenantId, targetTenantId))
+        if (!CanMutate(connection.TenantId, targetTenantId, actor))
+        {
             return new ManagementConnectionMutationResult.Forbidden();
+        }
         var validation = await ValidateAsync(connection, actor, targetTenantId, requireCompleteConfiguration: false, confirmUnsafeSettings, requireUnsafeConfirmation: true, allowIncompleteDraft: true, cancellationToken: cancellationToken);
         if (!validation.IsValid)
             return new ManagementConnectionMutationResult.ValidationFailed(validation);
@@ -99,19 +102,27 @@ public sealed partial class IdentityProviderConnectionManagementService(
 
     public async ValueTask<ManagementConnectionMutationResult> UpdateAsync(string id, IdentityProviderConnection candidate, long expectedRevision, ClaimsPrincipal actor, string targetTenantId, bool confirmUnsafeSettings, bool confirmFinalLoginPathOverride = false, CancellationToken cancellationToken = default)
     {
+        if (!CanMutate(ConnectionScope.HostTenantId, targetTenantId, actor))
+        {
+            return new ManagementConnectionMutationResult.Forbidden();
+        }
         var existing = await store.FindByIdAsync(id, cancellationToken);
         if (existing is null || existing.TenantId != ConnectionScope.HostTenantId)
             return new ManagementConnectionMutationResult.NotFound();
-        if (!CanMutate(existing.TenantId, targetTenantId))
+        if (!CanMutate(existing.TenantId, targetTenantId, actor))
+        {
             return new ManagementConnectionMutationResult.Forbidden();
+        }
 
         candidate.Id = existing.Id;
         candidate.CreatedAt = existing.CreatedAt;
         candidate.Revision = existing.Revision;
         candidate.ArchivedAt = existing.ArchivedAt;
         NormalizeForUpdate(candidate, existing);
-        if (!CanMutate(candidate.TenantId, targetTenantId))
+        if (!CanMutate(candidate.TenantId, targetTenantId, actor))
+        {
             return new ManagementConnectionMutationResult.Forbidden();
+        }
         if (!string.Equals(existing.Key, candidate.Key, StringComparison.Ordinal))
             return new ManagementConnectionMutationResult.Conflict("connection_key_immutable");
         var validation = await ValidateAsync(candidate, actor, targetTenantId, requireCompleteConfiguration: candidate.IsEnabled, confirmUnsafeSettings, allowIncompleteDraft: !candidate.IsEnabled, cancellationToken: cancellationToken);
@@ -130,11 +141,17 @@ public sealed partial class IdentityProviderConnectionManagementService(
 
     public async ValueTask<ManagementConnectionMutationResult> ChangeLifecycleAsync(string id, ConnectionLifecycle action, long expectedRevision, ClaimsPrincipal actor, string targetTenantId, bool confirmFinalLoginPathOverride = false, bool revokeActiveSessions = false, CancellationToken cancellationToken = default)
     {
+        if (!CanMutate(ConnectionScope.HostTenantId, targetTenantId, actor))
+        {
+            return new ManagementConnectionMutationResult.Forbidden();
+        }
         var existing = await store.FindByIdAsync(id, cancellationToken);
         if (existing is null || existing.TenantId != ConnectionScope.HostTenantId)
             return new ManagementConnectionMutationResult.NotFound();
-        if (!CanMutate(existing.TenantId, targetTenantId))
+        if (!CanMutate(existing.TenantId, targetTenantId, actor))
+        {
             return new ManagementConnectionMutationResult.Forbidden();
+        }
 
         var previousLifecycle = GetLifecycle(existing);
         var candidate = IdentityProviderConnectionCloner.Clone(existing);
@@ -680,7 +697,17 @@ public sealed partial class IdentityProviderConnectionManagementService(
 
     private static EffectiveIdentityProviderConnection ToEffective(IdentityProviderConnection connection) => new(connection, ConnectionSourceOwnership.Database, ToScope(connection.TenantId), ConnectionValidity.Unknown, false, DatabaseIdentityProviderConnectionSource.SourceName);
     private static ConnectionScope ToScope(string tenantId) => tenantId == ConnectionScope.HostTenantId ? ConnectionScope.Host : tenantId.Length == 0 ? ConnectionScope.DefaultTenant : new(ConnectionScopeKind.Tenant, tenantId);
-    private static bool CanMutate(string connectionTenantId, string targetTenantId) => connectionTenantId == ConnectionScope.HostTenantId || string.Equals(connectionTenantId, targetTenantId, StringComparison.Ordinal);
+    internal bool CanManageHostConnections(ClaimsPrincipal actor) =>
+        HostConnectionAuthority.CanManageHostConnections(
+            actor,
+            services.GetService<ITenancyStatus>()?.IsEnabled == true,
+            options.Value.HostAdministratorTenantIds,
+            logger);
+
+    private bool CanMutate(string connectionTenantId, string targetTenantId, ClaimsPrincipal actor) =>
+        connectionTenantId == ConnectionScope.HostTenantId
+            ? CanManageHostConnections(actor)
+            : string.Equals(connectionTenantId, targetTenantId, StringComparison.Ordinal);
     private static bool IsValidScope(string tenantId) => tenantId == ConnectionScope.HostTenantId;
     private static string NormalizeScopeTenantId(string requestedTenantId, string fallback) => requestedTenantId is null ? fallback : requestedTenantId.Trim();
     private static bool IsAllowed(ICollection<string> allowedTypes, string type) => allowedTypes.Count == 0 || allowedTypes.Contains(type, StringComparer.Ordinal);
