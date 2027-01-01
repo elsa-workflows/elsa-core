@@ -18,6 +18,11 @@ import refresh_canonical_dependency_graph as graph_reader
 from release_unit_manifest import DEFAULT_UNIT_ID, get_unit, load_manifest
 from product_layout import map_path
 
+_CI = Path(__file__).resolve().parents[1] / "ci"
+if str(_CI) not in sys.path:
+    sys.path.insert(0, str(_CI))
+from select_affected_projects import decide
+
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / 'docs/integration-program/release-units.json'
@@ -127,14 +132,16 @@ def restored_test_projects(root: Path, asset_documents: dict[str, dict[str, Any]
 
 
 def selected_tests(
-    graph: Any, asset_documents: dict[str, dict[str, Any]], project_path: str
+    graph: Any, asset_documents: dict[str, dict[str, Any]], *project_paths: str
 ) -> list[dict[str, str]]:
-    if project_path not in asset_documents:
-        raise ValueError(f"Release-unit project is absent from restored solution: {project_path}")
-    frameworks = asset_documents[project_path]["project"]["restore"]["frameworks"]
-    if not frameworks:
-        raise ValueError(f"Release-unit project has no restored frameworks: {project_path}")
-    roots = [("elsa-core", f"{project_path}@@{framework}") for framework in frameworks]
+    roots = []
+    for project_path in project_paths:
+        if project_path not in asset_documents:
+            raise ValueError(f"Selected project is absent from restored solution: {project_path}")
+        frameworks = asset_documents[project_path]["project"]["restore"]["frameworks"]
+        if not frameworks:
+            raise ValueError(f"Selected project has no restored frameworks: {project_path}")
+        roots.extend(("elsa-core", f"{project_path}@@{framework}") for framework in frameworks)
     selected = graph.affected_tests(roots)
     return [
         {"project": path, "framework": framework}
@@ -143,39 +150,56 @@ def selected_tests(
     ]
 
 
-def changed_files(root: Path, base: str, head: str) -> list[str]:
-    """List files changed since the merge base, with both paths of a rename."""
-    merge_base = git_output(root, "merge-base", base, head)
-    output = git_output(root, "diff", "--name-only", "--no-renames", "-z", merge_base, head)
-    return sorted(path for path in output.split("\0") if path)
+def changed_files(root: Path, base: str, head: str) -> list[tuple[str, str]] | None:
+    """List (status, path) pairs changed since the merge base, a rename as a deletion and an addition.
+
+    Returns None when there is no base to compare with: it is empty or cannot be resolved, or the
+    merge base is the head itself, as on the default branch.
+    """
+    if not base:
+        return None
+    try:
+        merge_base = git_output(root, "merge-base", base, head)
+    except ValueError as error:
+        print(f"Cannot find the merge base of {base!r}: {error}", file=sys.stderr)
+        return None
+    if merge_base == head:
+        return None
+    output = git_output(root, "diff", "--name-status", "--no-renames", "-z", merge_base, head).split("\0")
+    return sorted(zip(output[0::2], output[1::2]), key=lambda change: change[1])
 
 
 def select_changed_source(
-    graph: Any, asset_documents: dict[str, dict[str, Any]], files: list[str]
+    graph: Any, asset_documents: dict[str, dict[str, Any]], tests: set[str],
+    changes: list[tuple[str, str]] | None,
 ) -> dict[str, Any]:
-    """Select the tests affected by the projects that own the changed files."""
+    """Select the tests affected by the projects that own the changed files.
+
+    Selects every test when the changes are unknown, or when the PR checks would build everything.
+    """
+    if changes is None:
+        build, reason = "all", "no base commit to compare with"
+    else:
+        build, reason = decide(changes, lambda: 0)
+
     projects_by_directory: dict[PurePosixPath, list[str]] = {}
     for path in asset_documents:
         projects_by_directory.setdefault(PurePosixPath(path).parent, []).append(path)
 
     changed_projects: set[str] = set()
     without_project = []
-    for path in files:
+    for _, path in changes or []:
         owner = next((parent for parent in PurePosixPath(path).parents if parent in projects_by_directory), None)
         if owner is None:
             without_project.append(path)
         else:
             changed_projects.update(projects_by_directory[owner])
 
-    tests = {
-        (row["project"], row["framework"])
-        for project in changed_projects
-        for row in selected_tests(graph, asset_documents, project)
-    }
     return {
+        "allTestsReason": reason if build == "all" else None,
         "changedProjects": sorted(changed_projects),
         "changedFilesWithoutProject": without_project,
-        "tests": [{"project": path, "framework": framework} for path, framework in sorted(tests)],
+        "tests": selected_tests(graph, asset_documents, *(tests if build == "all" else changed_projects)),
     }
 
 
@@ -266,8 +290,8 @@ def receipt(root: Path, manifest_path: Path, expected_head: str | None, base: st
     graph, _, _ = graph_reader._framework_graph(root, project_names, assets, tests)
     unit = get_unit(load_manifest(manifest_path), DEFAULT_UNIT_ID)
     scenarios = select_scenarios(graph, assets, unit)
-    if base:
-        scenarios["changedSource"] = select_changed_source(graph, assets, changed_files(root, base, head))
+    if base is not None:
+        scenarios["changedSource"] = select_changed_source(graph, assets, tests, changed_files(root, base, head))
 
     final_status = git_output(root, "status", "--porcelain", "--untracked-files=normal")
     if git_output(root, "rev-parse", "HEAD") != head or initial_status != final_status:
@@ -329,7 +353,8 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--expected-head")
-    parser.add_argument("--base", help="Also select the tests affected by the changes since the merge base with this revision")
+    parser.add_argument("--base", help="Also select the tests affected by the changes since the merge base with this "
+                                       "revision, or every test when there is nothing to compare with")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -340,6 +365,8 @@ def main() -> int:
         if changed_source:
             print(f"Selected {len(changed_source['tests'])} test/TFM nodes for "
                   f"{len(changed_source['changedProjects'])} changed projects")
+            if changed_source["allTestsReason"]:
+                print(f"Selected every test: {changed_source['allTestsReason']}")
         print(
             f"Selected {len(result['scenarios']['slackOnly']['tests'])} Slack and "
             f"{len(result['scenarios']['sharedCore']['tests'])} shared-Core test/TFM nodes "

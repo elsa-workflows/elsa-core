@@ -248,8 +248,11 @@ class ChangedSourceImpactTests(unittest.TestCase):
         }
         self.assets = {path: self.asset_document(targets) for path, targets in references.items()}
         names = {path: Path(path).stem for path in references}
-        self.graph, _, _ = graph_reader._framework_graph(
-            self.root, names, self.assets, {CORE_TEST, self.SECRETS_TEST})
+        self.tests = {CORE_TEST, self.SECRETS_TEST}
+        self.graph, _, _ = graph_reader._framework_graph(self.root, names, self.assets, self.tests)
+
+    def select(self, changes):
+        return select_changed_source(self.graph, self.assets, self.tests, changes)
 
     def asset_document(self, targets):
         libraries = {f"{Path(target).stem}/1.0.0": {"type": "project", "msbuildProject": str(self.root / target)}
@@ -268,14 +271,34 @@ class ChangedSourceImpactTests(unittest.TestCase):
                 (self.SECRETS, "core/src/modules/Elsa.Secrets/Stores/ConfigurationSecretStore.cs"),
                 (self.SECRETS_TEST, "core/test/unit/Elsa.Secrets.UnitTests/SecretStoreTests.cs")):
             with self.subTest(file=file):
-                selection = select_changed_source(self.graph, self.assets, [file])
+                selection = self.select([("M", file)])
+                self.assertIsNone(selection["allTestsReason"])
                 self.assertEqual([project], selection["changedProjects"])
                 self.assertEqual(expected, selection["tests"])
 
+    def test_changes_in_several_projects_select_the_tests_of_each(self):
+        selection = self.select([("M", "core/src/modules/Elsa.Secrets/Secret.cs"),
+                                 ("M", "core/src/modules/Elsa/Module.cs")])
+        self.assertEqual([self.SECRETS, CORE_PROJECT], selection["changedProjects"])
+        self.assertEqual([self.SECRETS_TEST, CORE_TEST], [row["project"] for row in selection["tests"]])
+
     def test_change_outside_every_project_is_reported(self):
-        selection = select_changed_source(self.graph, self.assets, ["core/docs/migrations/secrets-tenancy.md"])
-        self.assertEqual({"changedProjects": [], "tests": [],
+        selection = self.select([("M", "core/docs/migrations/secrets-tenancy.md")])
+        self.assertEqual({"allTestsReason": None, "changedProjects": [], "tests": [],
                           "changedFilesWithoutProject": ["core/docs/migrations/secrets-tenancy.md"]}, selection)
+
+    def test_every_test_is_selected_when_the_affected_projects_are_unknown(self):
+        deleted_project = "core/src/modules/Elsa.Removed/Elsa.Removed.csproj"
+        for changes, reason in (
+                (None, "no base commit"),
+                ([("M", ".github/workflows/pr.yml")], ".github/workflows/pr.yml"),
+                ([("M", "Directory.Packages.props")], "Directory.Packages.props"),
+                ([("M", "core/src/modules/Directory.Build.props")], "core/src/modules/Directory.Build.props"),
+                ([("D", deleted_project)], deleted_project)):
+            with self.subTest(changes=changes):
+                selection = self.select(changes)
+                self.assertIn(reason, selection["allTestsReason"])
+                self.assertEqual([self.SECRETS_TEST, CORE_TEST], [row["project"] for row in selection["tests"]])
 
     def test_changed_files_are_compared_with_the_merge_base_and_include_both_rename_paths(self):
         git(self.root, "init", "-q")
@@ -294,8 +317,10 @@ class ChangedSourceImpactTests(unittest.TestCase):
         (self.root / "Old.cs").rename(self.root / "New.cs")
         head = commit("rename")
 
-        self.assertEqual(["New.cs", "Old.cs"], changed_files(self.root, base, head))
-        self.assertEqual([], changed_files(self.root, head, head))
+        self.assertEqual([("A", "New.cs"), ("D", "Old.cs")], changed_files(self.root, base, head))
+        for missing in ("", "origin/missing", head):
+            with self.subTest(base=missing), patch("sys.stderr"):
+                self.assertIsNone(changed_files(self.root, missing, head))
 
 
 class IndependentAppsImpactTests(unittest.TestCase):
