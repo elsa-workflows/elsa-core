@@ -153,6 +153,43 @@ public class TenantVisibilityTests
     }
 
     [Fact]
+    public void IsOwnershipEnforced_WhenTenancyOff_IsFalseEvenWithAccessor()
+    {
+        Assert.False(TenantVisibility.IsOwnershipEnforced(tenancyEnabled: false, new TestTenantAccessor("tenant-a")));
+        Assert.False(TenantVisibility.IsOwnershipEnforced(tenancyEnabled: true, tenantAccessor: null));
+        Assert.True(TenantVisibility.IsOwnershipEnforced(tenancyEnabled: true, new TestTenantAccessor("tenant-a")));
+    }
+
+    [Fact]
+    public void CanWrite_WhenTenancyOff_AllowsAgnosticAndNamedRows()
+    {
+        var accessor = new TestTenantAccessor(Tenant.DefaultTenantId);
+
+        Assert.True(TenantVisibility.CanWrite(Tenant.AgnosticTenantId, accessor, typeof(TestEntity), tenancyEnabled: false));
+        Assert.True(TenantVisibility.CanWrite("tenant-a", accessor, typeof(TestEntity), tenancyEnabled: false));
+        Assert.False(TenantVisibility.CanWrite(Tenant.AgnosticTenantId, accessor, typeof(TestEntity), tenancyEnabled: true));
+        Assert.False(TenantVisibility.CanWrite("tenant-a", accessor, typeof(TestEntity), tenancyEnabled: true));
+    }
+
+    [Fact]
+    public void WhereOwnedByTenant_WhenTenancyOff_ReturnsEveryRow()
+    {
+        var queryable = new[]
+        {
+            Entity("tenant-a"),
+            Entity(Tenant.AgnosticTenantId)
+        }.AsQueryable();
+
+        var owned = queryable.WhereOwnedByTenant(new TestTenantAccessor(Tenant.DefaultTenantId), tenancyEnabled: false)
+            .Select(x => x.TenantId)
+            .ToList();
+
+        Assert.Equal(2, owned.Count);
+        Assert.Contains("tenant-a", owned);
+        Assert.Contains(Tenant.AgnosticTenantId, owned);
+    }
+
+    [Fact]
     public void GetWriteTenant_WhenNamedTenantWritesAgnostic_Throws()
     {
         var record = Entity(Tenant.AgnosticTenantId);

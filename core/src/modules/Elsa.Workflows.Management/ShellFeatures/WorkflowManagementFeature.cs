@@ -22,6 +22,7 @@ using Elsa.Workflows.Management.Options;
 using Elsa.Workflows.Management.Providers;
 using Elsa.Workflows.Management.Services;
 using Elsa.Workflows.Management.Stores;
+using Elsa.Tenants.Options;
 using Elsa.Workflows.Options;
 using Elsa.Workflows.Serialization.Serializers;
 using Elsa.Platform.PackageManifest.Generator.Hints;
@@ -86,6 +87,7 @@ public class WorkflowManagementFeature : IShellFeature
 
     public void ConfigureServices(IServiceCollection services)
     {
+        services.AddOptions<TenantsOptions>();
         services
             .AddMemoryStore<WorkflowDefinition, MemoryWorkflowDefinitionStore>()
             .AddMemoryStore<WorkflowInstance, MemoryWorkflowInstanceStore>()

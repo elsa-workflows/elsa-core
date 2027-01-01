@@ -1,6 +1,7 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Mediator.Contracts;
+using Elsa.Tenants.Options;
 using Elsa.Testing.Shared.Multitenancy;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
@@ -8,6 +9,7 @@ using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Management.Notifications;
 using Elsa.Workflows.Management.Services;
 using Elsa.Workflows.Management.Stores;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Elsa.Workflows.Management.UnitTests.Services;
@@ -21,7 +23,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         store.FindManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IEnumerable<WorkflowInstance>>([new WorkflowInstance { Id = "i-t1" }]));
         store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(1));
-        var manager = new WorkflowInstanceManager(store, null!, Substitute.For<INotificationSender>(), null!, null!, null!, TestTenantAccessor.Default);
+        var manager = new WorkflowInstanceManager(store, null!, Substitute.For<INotificationSender>(), null!, null!, null!, TestTenantAccessor.Default, TenancyOn);
 
         await manager.DeleteAsync(new() { Id = "i-t1", TenantAgnostic = true });
 
@@ -35,7 +37,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         var store = Substitute.For<IWorkflowInstanceStore>();
         store.SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<IEnumerable<WorkflowInstanceSummary>>([]));
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default, TenancyOn);
 
         var deleted = await manager.BulkDeleteAsync(new() { TenantAgnostic = true });
 
@@ -53,7 +55,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         store.FindManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IEnumerable<WorkflowInstance>>([new WorkflowInstance { Id = "i-star", TenantId = Tenant.AgnosticTenantId }]));
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, new TestTenantAccessor("tenant-a"));
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, new TestTenantAccessor("tenant-a"), TenancyOn);
 
         var deleted = await manager.DeleteAsync(new() { Id = "i-star" });
 
@@ -92,7 +94,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         var tenantAccessor = new TestTenantAccessor("tenant-a");
         var store = new MemoryWorkflowInstanceStore(backing, tenantAccessor);
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor, TenancyOn);
 
         var deleted = await manager.DeleteAsync(new WorkflowInstanceFilter());
 
@@ -115,7 +117,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         var tenantAccessor = new TestTenantAccessor("tenant-a");
         var store = new MemoryWorkflowInstanceStore(backing, tenantAccessor);
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor, TenancyOn);
 
         bool deleted;
         using (SharedTenantWriteScope.Enter<WorkflowInstance>())
@@ -141,7 +143,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         var tenantAccessor = new TestTenantAccessor("tenant-a");
         var store = new MemoryWorkflowInstanceStore(backing, tenantAccessor);
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor, TenancyOn);
 
         var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
 
@@ -160,7 +162,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         var tenantAccessor = new TestTenantAccessor("tenant-a");
         var store = new MemoryWorkflowInstanceStore(backing, tenantAccessor);
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor, TenancyOn);
 
         var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
 
@@ -206,7 +208,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
             .Returns(new ValueTask<IEnumerable<WorkflowInstance>>([new WorkflowInstance { Id = "i-t1" }]));
         store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(1));
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default, TenancyOn);
 
         var deleted = await manager.DeleteAsync(new() { Id = "i-t1" });
 
@@ -227,7 +229,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
             .Returns(new ValueTask<IEnumerable<WorkflowInstanceSummary>>([new WorkflowInstanceSummary { Id = "i-t1" }]));
         store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(1));
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default, TenancyOn);
 
         var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
 
@@ -248,7 +250,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
             .Returns(new ValueTask<IEnumerable<WorkflowInstance>>([new WorkflowInstance { Id = "i-t1" }]));
         store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(0));
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default, TenancyOn);
 
         var deleted = await manager.DeleteAsync(new() { Id = "i-t1" });
 
@@ -274,7 +276,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => new ValueTask<long>(callInfo.Arg<WorkflowInstanceFilter>().Ids!.Count));
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default, TenancyOn);
 
         var deleted = await manager.BulkDeleteAsync(new() { TenantAgnostic = true });
 
@@ -293,7 +295,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
             .Returns(new ValueTask<IEnumerable<WorkflowInstanceSummary>>([new WorkflowInstanceSummary { Id = "i-t1" }]));
         store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(0));
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default, TenancyOn);
 
         var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
 
@@ -305,4 +307,6 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         });
         await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
     }
+
+    private static IOptions<TenantsOptions> TenancyOn { get; } = Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true });
 }

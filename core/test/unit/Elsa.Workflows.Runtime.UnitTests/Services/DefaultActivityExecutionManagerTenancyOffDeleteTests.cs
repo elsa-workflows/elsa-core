@@ -2,12 +2,14 @@ using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
+using Elsa.Tenants.Options;
 using Elsa.Workflows;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Stores;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Elsa.Workflows.Runtime.UnitTests.Services;
@@ -18,8 +20,8 @@ namespace Elsa.Workflows.Runtime.UnitTests.Services;
 /// </summary>
 public class DefaultActivityExecutionManagerTenancyOffDeleteTests
 {
-    [Fact(DisplayName = "With tenancy off, DeleteManyAsync deletes empty and null-tenant rows and returns the count")]
-    public async Task DeleteManyAsync_WhenTenancyOff_DeletesEmptyAndNullTenantRows()
+    [Fact(DisplayName = "With tenancy off, DeleteManyAsync deletes empty, null, and * rows and leaves named rows hidden at find time")]
+    public async Task DeleteManyAsync_WhenTenancyOff_DeletesEmptyNullAndAgnosticRowsAndLeavesNamedHidden()
     {
         // Arrange
         await using var services = BuildServices();
@@ -27,21 +29,25 @@ public class DefaultActivityExecutionManagerTenancyOffDeleteTests
         var backing = services.GetRequiredService<MemoryStore<ActivityExecutionRecord>>();
         backing.Save(Record("ae-empty", ""), x => x.Id);
         backing.Save(Record("ae-null", null), x => x.Id);
+        backing.Save(Record("ae-star", Tenant.AgnosticTenantId), x => x.Id);
+        backing.Save(Record("ae-named", "tenant-a"), x => x.Id);
         using var scope = services.CreateScope();
         var manager = scope.ServiceProvider.GetRequiredService<IActivityExecutionManager>();
         var store = scope.ServiceProvider.GetRequiredService<IActivityExecutionStore>();
 
         var visible = (await store.FindManyAsync(new ActivityExecutionRecordFilter())).Select(x => x.Id).Order().ToArray();
-        Assert.Equal(["ae-empty", "ae-null"], visible);
+        Assert.Equal(["ae-empty", "ae-null", "ae-star"], visible);
 
         // Act
         var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
 
         // Assert
-        Assert.Equal(2, deleted);
+        Assert.Equal(3, deleted);
         Assert.Empty(await store.FindManyAsync(new ActivityExecutionRecordFilter()));
         Assert.Null(backing.FindById("ae-empty"));
         Assert.Null(backing.FindById("ae-null"));
+        Assert.Null(backing.FindById("ae-star"));
+        Assert.NotNull(backing.FindById("ae-named"));
     }
 
     [Fact(DisplayName = "With tenancy off, DeleteManyAsync deletes only the empty-tenant rows matched by filter")]
@@ -65,10 +71,32 @@ public class DefaultActivityExecutionManagerTenancyOffDeleteTests
         Assert.NotNull(backing.FindById("ae-keep"));
     }
 
+    [Fact(DisplayName = "With tenancy off, DeleteManyAsync deletes a * row matched by filter")]
+    public async Task DeleteManyAsync_WhenTenancyOff_DeletesAgnosticRowMatchedByFilter()
+    {
+        // Arrange
+        await using var services = BuildServices();
+        AssertTenancyOffAccessor(services);
+        var backing = services.GetRequiredService<MemoryStore<ActivityExecutionRecord>>();
+        backing.Save(Record("ae-keep", ""), x => x.Id);
+        backing.Save(Record("ae-star", Tenant.AgnosticTenantId), x => x.Id);
+        using var scope = services.CreateScope();
+        var manager = scope.ServiceProvider.GetRequiredService<IActivityExecutionManager>();
+
+        // Act
+        var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter { Id = "ae-star" });
+
+        // Assert
+        Assert.Equal(1, deleted);
+        Assert.Null(backing.FindById("ae-star"));
+        Assert.NotNull(backing.FindById("ae-keep"));
+    }
+
     private static ServiceProvider BuildServices()
     {
         var services = new ServiceCollection();
         services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
+        services.Configure<TenantsOptions>(options => options.IsEnabled = false);
         services.AddMemoryStore<ActivityExecutionRecord, MemoryActivityExecutionStore>();
         services.AddScoped<IActivityExecutionStore>(sp => sp.GetRequiredService<MemoryActivityExecutionStore>());
         services.AddScoped<IActivityExecutionManager, DefaultActivityExecutionManager>();
@@ -82,6 +110,7 @@ public class DefaultActivityExecutionManagerTenancyOffDeleteTests
         Assert.IsType<DefaultTenantAccessor>(accessor);
         Assert.Null(accessor.Tenant);
         Assert.Equal(Tenant.DefaultTenantId, accessor.TenantId);
+        Assert.False(services.GetRequiredService<IOptions<TenantsOptions>>().Value.IsEnabled);
     }
 
     private static ActivityExecutionRecord Record(string id, string? tenantId) =>

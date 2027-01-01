@@ -1,6 +1,7 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
+using Elsa.Tenants.Options;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Management.Contracts;
 using Elsa.Workflows.Management.Entities;
@@ -10,6 +11,7 @@ using Elsa.Workflows.Management.Notifications;
 using Elsa.Workflows.Management.Options;
 using Elsa.Workflows.State;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Elsa.Workflows.Management.Services;
 
@@ -23,6 +25,7 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     private readonly IWorkflowStateExtractor workflowStateExtractor;
     private readonly IWorkflowStateSerializer workflowStateSerializer;
     private readonly ITenantAccessor? tenantAccessor;
+    private readonly bool tenancyEnabled;
 
     // SQL providers bind each ID as a parameter; stay under the ~2,100 parameter limit.
     private const int BatchSize = 500;
@@ -38,12 +41,14 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
         WorkflowStateMapper workflowStateMapper,
         IWorkflowStateExtractor workflowStateExtractor,
         IWorkflowStateSerializer workflowStateSerializer)
-        : this(store, workflowInstanceFactory, notificationSender, workflowStateMapper, workflowStateExtractor, workflowStateSerializer, null!)
+        : this(store, workflowInstanceFactory, notificationSender, workflowStateMapper, workflowStateExtractor, workflowStateSerializer, null!, Microsoft.Extensions.Options.Options.Create(new TenantsOptions()))
     {
     }
 
     /// <summary>
-    /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership.
+    /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership
+    /// and <paramref name="tenantsOptions"/> for whether ownership is enforced.
+    /// This constructor is not in a released package; adding <paramref name="tenantsOptions"/> is an in-place change.
     /// </summary>
     [ActivatorUtilitiesConstructor]
     public WorkflowInstanceManager(
@@ -53,7 +58,8 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
         WorkflowStateMapper workflowStateMapper,
         IWorkflowStateExtractor workflowStateExtractor,
         IWorkflowStateSerializer workflowStateSerializer,
-        ITenantAccessor tenantAccessor)
+        ITenantAccessor tenantAccessor,
+        IOptions<TenantsOptions> tenantsOptions)
     {
         this.store = store;
         this.workflowInstanceFactory = workflowInstanceFactory;
@@ -62,6 +68,7 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
         this.workflowStateExtractor = workflowStateExtractor;
         this.workflowStateSerializer = workflowStateSerializer;
         this.tenantAccessor = tenantAccessor;
+        tenancyEnabled = tenantsOptions.Value.IsEnabled;
     }
 
     /// <inheritdoc />
@@ -221,5 +228,5 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     }
 
     private bool Owns(string? tenantId) =>
-        TenantVisibility.CanWrite(tenantId, tenantAccessor, typeof(WorkflowInstance));
+        TenantVisibility.CanWrite(tenantId, tenantAccessor, typeof(WorkflowInstance), tenancyEnabled);
 }

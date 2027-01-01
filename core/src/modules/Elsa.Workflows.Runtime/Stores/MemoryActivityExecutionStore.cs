@@ -1,9 +1,12 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
+using Elsa.Tenants.Options;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.OrderDefinitions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Elsa.Workflows.Runtime.Stores;
 
@@ -19,11 +22,12 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
 {
     private readonly MemoryStore<ActivityExecutionRecord> _store;
     private readonly ITenantAccessor? _tenantAccessor;
+    private readonly bool _tenancyEnabled;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MemoryActivityExecutionStore"/> class.
     /// </summary>
-    public MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store) : this(store, null)
+    public MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store) : this(store, null, tenancyEnabled: true)
     {
     }
 
@@ -31,9 +35,28 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
     /// Initializes the store with ambient tenant isolation.
     /// </summary>
     public MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store, ITenantAccessor? tenantAccessor)
+        : this(store, tenantAccessor, tenancyEnabled: true)
+    {
+    }
+
+    /// <summary>
+    /// Initializes the store with ambient tenant isolation and the host tenancy switch.
+    /// This constructor is not in a released package; adding <paramref name="tenantsOptions"/> is an in-place DI ctor.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MemoryActivityExecutionStore(
+        MemoryStore<ActivityExecutionRecord> store,
+        ITenantAccessor tenantAccessor,
+        IOptions<TenantsOptions> tenantsOptions)
+        : this(store, tenantAccessor, tenantsOptions.Value.IsEnabled)
+    {
+    }
+
+    private MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store, ITenantAccessor? tenantAccessor, bool tenancyEnabled)
     {
         _store = store;
         _tenantAccessor = tenantAccessor;
+        _tenancyEnabled = tenancyEnabled;
     }
 
     /// <inheritdoc />
@@ -104,7 +127,7 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
     {
         lock (_store.Sync)
         {
-            var ids = _store.Query(query => filter.Apply(query.WhereOwnedByTenant(_tenantAccessor)))
+            var ids = _store.Query(query => filter.Apply(query.WhereOwnedByTenant(_tenantAccessor, _tenancyEnabled)))
                 .Select(record => record.Id).ToList();
             return Task.FromResult(_store.DeleteMany(ids));
         }
