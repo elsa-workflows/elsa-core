@@ -49,6 +49,18 @@ it("retains server problem details for caller error handling", async () => {
   await expect(client.post("workflow-definitions", {})).rejects.toMatchObject({ status: 400, problem: { errors: { name: ["Required"] } } });
 });
 
+it("keeps the activity each publish diagnostic belongs to", async () => {
+  const validationErrors = [
+    { message: "Trigger should have a payload", activityId: "timer", code: null },
+    { message: "Names must be unique", activityId: null, code: "name-collision" },
+  ];
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    statusCode: 400, message: "One or more errors occurred!", errors: { generalErrors: validationErrors.map((e) => e.message) }, validationErrors,
+  }, { status: 400 })));
+  const client = createHttpClient({ baseUrl: "/api", getAuthHeaders: () => ({}) });
+  await expect(client.post("workflow-definitions", {})).rejects.toMatchObject({ status: 400, problem: { validationErrors } });
+});
+
 it("leaves multipart content boundaries to the browser and handles no-content responses", async () => {
   const request = vi.fn(async () => new Response(null, { status: 204 }));
   vi.stubGlobal("fetch", request);

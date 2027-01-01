@@ -37,7 +37,8 @@ a sequence or another state machine, opened from the breadcrumb.
 ## Live checks
 
 Disconnected steps and dangling connections are flagged on the canvas and summarised in the header.
-Clicking a finding selects the offending step. Server-side validation still runs on save and publish.
+Clicking a finding selects the offending step. Server-side validation still runs on save and publish;
+when it rejects a publish, the first step it names is selected and its properties are opened.
 
 ## Data flow
 
