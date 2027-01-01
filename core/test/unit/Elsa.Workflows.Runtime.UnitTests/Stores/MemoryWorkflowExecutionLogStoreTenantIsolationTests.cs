@@ -107,6 +107,23 @@ public class MemoryWorkflowExecutionLogStoreTenantIsolationTests
         Assert.Null(first.TenantId);
     }
 
+    [Fact(DisplayName = "SaveManyAsync treats a repeated Id that did not exist before the batch as an update")]
+    public async Task SaveManyAsync_WhenRepeatedIdDidNotExistBeforeBatch_UpdatesPayloadAndKeepsFirstTenantId()
+    {
+        var backing = new MemoryStore<WorkflowExecutionLogRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var first = Record("el-new", tenantId: null, eventName: "Started");
+        var second = Record("el-new", tenantId: null, eventName: "Completed");
+
+        await store.SaveManyAsync([first, second]);
+        var stored = backing.FindById("el-new");
+
+        Assert.NotNull(stored);
+        Assert.Equal("Completed", stored.EventName);
+        Assert.Equal("tenant-a", stored.TenantId);
+        Assert.Equal("tenant-a", first.TenantId);
+    }
+
     [Fact(DisplayName = "SaveManyAsync rejects a repeated new Id whose second TenantId belongs to another tenant")]
     public async Task SaveManyAsync_WhenRepeatedNewIdHasForeignTenantId_ThrowsAndWritesNothing()
     {

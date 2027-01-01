@@ -111,6 +111,23 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
         Assert.Null(first.TenantId);
     }
 
+    [Fact(DisplayName = "SaveManyAsync treats a repeated Id that did not exist before the batch as an update")]
+    public async Task SaveManyAsync_WhenRepeatedIdDidNotExistBeforeBatch_UpdatesPayloadAndKeepsFirstTenantId()
+    {
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var first = Record("ae-new", tenantId: null, activityName: "first");
+        var second = Record("ae-new", tenantId: null, activityName: "second");
+
+        await store.SaveManyAsync([first, second]);
+        var stored = backing.FindById("ae-new");
+
+        Assert.NotNull(stored);
+        Assert.Equal("second", stored.ActivityName);
+        Assert.Equal("tenant-a", stored.TenantId);
+        Assert.Equal("tenant-a", first.TenantId);
+    }
+
     [Fact(DisplayName = "SaveManyAsync rejects a repeated new Id whose second TenantId belongs to another tenant")]
     public async Task SaveManyAsync_WhenRepeatedNewIdHasForeignTenantId_ThrowsAndWritesNothing()
     {

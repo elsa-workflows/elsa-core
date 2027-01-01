@@ -59,6 +59,29 @@ public class DefaultActivityExecutionManagerTests
             Arg.Any<CancellationToken>());
     }
 
+    [Fact(DisplayName = "DeleteManyAsync treats * as owned while SharedTenantWriteScope is active")]
+    public async Task DeleteManyAsync_WhenSharedTenantWriteScope_DeletesAgnosticRecord()
+    {
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        backing.Save(Record("ae-star", Tenant.AgnosticTenantId), x => x.Id);
+        var tenantAccessor = new TestTenantAccessor("tenant-a");
+        var store = new MemoryActivityExecutionStore(backing, tenantAccessor);
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new DefaultActivityExecutionManager(store, notifications, tenantAccessor);
+
+        long deleted;
+        using (SharedTenantWriteScope.Enter<ActivityExecutionRecord>())
+        {
+            deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
+        }
+
+        Assert.Equal(1, deleted);
+        Assert.Null(backing.FindById("ae-star"));
+        await notifications.Received(1).SendAsync(
+            Arg.Is<ActivityExecutionRecordDeleted>(notification => notification.Record.Id == "ae-star"),
+            Arg.Any<CancellationToken>());
+    }
+
     private static ActivityExecutionRecord Record(string id, string? tenantId) =>
         new()
         {

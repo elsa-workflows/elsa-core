@@ -38,7 +38,7 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
     public async Task<long> DeleteManyAsync(ActivityExecutionRecordFilter filter, CancellationToken cancellationToken = default)
     {
         var records = (await store.FindManyAsync(filter, cancellationToken)).ToList();
-        var owned = records.Where(record => tenantAccessor == null || TenantVisibility.CanReplace(record.TenantId, tenantAccessor.TenantId)).ToList();
+        var owned = records.Where(record => TenantVisibility.CanWrite(record.TenantId, tenantAccessor, typeof(ActivityExecutionRecord))).ToList();
         if (owned.Count == 0)
         {
             return 0;
@@ -48,6 +48,11 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
         {
             Ids = owned.Select(record => record.Id).ToList()
         }, cancellationToken);
+
+        if (deleted == 0)
+        {
+            return 0;
+        }
 
         foreach (var record in owned)
         {

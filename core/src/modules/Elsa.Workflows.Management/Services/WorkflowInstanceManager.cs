@@ -142,19 +142,23 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     public async Task<bool> DeleteAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
         var scopedFilter = filter.AsTenantScoped();
-        var instance = await store.FindAsync(scopedFilter, cancellationToken);
+        var owned = (await store.FindManyAsync(scopedFilter, cancellationToken))
+            .Where(instance => Owns(instance.TenantId))
+            .ToList();
 
-        if (instance == null || !Owns(instance.TenantId))
+        if (owned.Count == 0)
         {
             return false;
         }
 
-        var ids = new[]
-        {
-            instance.Id
-        };
+        var ids = owned.Select(instance => instance.Id).ToList();
         await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
-        await store.DeleteAsync(scopedFilter, cancellationToken);
+        var count = await store.DeleteAsync(scopedFilter, cancellationToken);
+        if (count == 0)
+        {
+            return false;
+        }
+
         await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
         return true;
     }
@@ -206,5 +210,5 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     }
 
     private bool Owns(string? tenantId) =>
-        tenantAccessor == null || TenantVisibility.CanReplace(tenantId, tenantAccessor.TenantId);
+        TenantVisibility.CanWrite(tenantId, tenantAccessor, typeof(WorkflowInstance));
 }
