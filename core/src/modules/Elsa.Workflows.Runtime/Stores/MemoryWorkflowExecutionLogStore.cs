@@ -1,4 +1,3 @@
-using Elsa.Common.Entities;
 using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
@@ -99,7 +98,8 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
     {
         lock (_store.Sync)
         {
-            var ids = _store.Query(query => Filter(query, filter)).Select(record => record.Id).ToList();
+            var ids = _store.Query(query => filter.Apply(query.WhereOwnedByTenant(_tenantAccessor)))
+                .Select(record => record.Id).ToList();
             return Task.FromResult(_store.DeleteMany(ids));
         }
     }
@@ -110,15 +110,15 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
 
         lock (_store.Sync)
         {
-            foreach (var record in list)
-            {
-                ApplyCurrentTenant(record);
-            }
-
             var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
             foreach (var record in list)
             {
-                EnsureIdAvailable(record, tenantIdsById);
+                TenantVisibility.ClaimWrite(
+                    record,
+                    _store.FindById(record.Id),
+                    _tenantAccessor,
+                    tenantIdsById,
+                    HiddenId);
             }
 
             var copies = list.Select(record => record.Copy()).ToList();
@@ -139,64 +139,7 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
     /// EF owns that via <c>SetTenantIdFilter</c>; Memory must compensate.
     /// </remarks>
     private IQueryable<WorkflowExecutionLogRecord> Filter(IQueryable<WorkflowExecutionLogRecord> query, WorkflowExecutionLogRecordFilter filter) =>
-        filter.Apply(_tenantAccessor is null ? query : query.WhereVisibleToTenant(CurrentTenantId));
-
-    private string CurrentTenantId => _tenantAccessor?.TenantId ?? Tenant.DefaultTenantId;
-
-    private void EnsureIdAvailable(WorkflowExecutionLogRecord record, IDictionary<string, string?> tenantIdsById)
-    {
-        if (_tenantAccessor is null)
-        {
-            return;
-        }
-
-        if (tenantIdsById.TryGetValue(record.Id, out var stagedTenantId))
-        {
-            if (!CanReplace(stagedTenantId, record.TenantId))
-            {
-                throw HiddenId(record.Id);
-            }
-
-            // A repeated ID in one batch is an update of the row established by the
-            // earlier item, even when that row was absent before the batch started.
-            record.TenantId = stagedTenantId;
-            return;
-        }
-
-        var existing = _store.FindById(record.Id);
-
-        if (existing is null)
-        {
-            tenantIdsById.Add(record.Id, record.TenantId);
-            return;
-        }
-
-        if (!CanReplace(existing.TenantId, record.TenantId))
-        {
-            throw HiddenId(record.Id);
-        }
-
-        // An accepted update may change the payload, but it must not rehome the row.
-        record.TenantId = existing.TenantId;
-        tenantIdsById.Add(record.Id, existing.TenantId);
-    }
-
-    /// <summary>
-    /// <c>*</c> is visible to every tenant, but only an agnostic writer may replace it.
-    /// Named tenants may upsert their own visible rows.
-    /// </summary>
-    private bool CanReplace(string? existingTenantId, string? incomingTenantId) =>
-        TenantVisibility.CanReplaceOwnedRow(existingTenantId, incomingTenantId, CurrentTenantId);
-
-    private void ApplyCurrentTenant(Entity entity)
-    {
-        if (entity.TenantId == Tenant.AgnosticTenantId || _tenantAccessor is null)
-        {
-            return;
-        }
-
-        entity.TenantId ??= _tenantAccessor.TenantId;
-    }
+        filter.Apply(query.WhereVisibleToTenant(_tenantAccessor));
 
     private static InvalidOperationException HiddenId(string id) =>
         new($"A workflow execution log record with ID '{id}' already exists and is owned by another tenant or is tenant-agnostic.");

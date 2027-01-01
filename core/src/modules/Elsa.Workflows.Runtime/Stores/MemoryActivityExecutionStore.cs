@@ -1,10 +1,10 @@
-using Elsa.Common.Entities;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.OrderDefinitions;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Workflows.Runtime.Stores;
 
@@ -20,11 +20,12 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
 {
     private readonly MemoryStore<ActivityExecutionRecord> _store;
     private readonly ITenantAccessor? _tenantAccessor;
+    private readonly bool _tenancyEnabled;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MemoryActivityExecutionStore"/> class.
     /// </summary>
-    public MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store) : this(store, null)
+    public MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store) : this(store, null, tenancyEnabled: true)
     {
     }
 
@@ -32,9 +33,28 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
     /// Initializes the store with ambient tenant isolation.
     /// </summary>
     public MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store, ITenantAccessor? tenantAccessor)
+        : this(store, tenantAccessor, tenancyEnabled: true)
+    {
+    }
+
+    /// <summary>
+    /// Initializes the store with ambient tenant isolation and the host tenancy switch.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and delete ownership is not enforced.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MemoryActivityExecutionStore(
+        MemoryStore<ActivityExecutionRecord> store,
+        ITenantAccessor tenantAccessor,
+        ITenancyStatus? tenancyStatus = null)
+        : this(store, tenantAccessor, tenancyStatus?.IsEnabled == true)
+    {
+    }
+
+    private MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store, ITenantAccessor? tenantAccessor, bool tenancyEnabled)
     {
         _store = store;
         _tenantAccessor = tenantAccessor;
+        _tenancyEnabled = tenancyEnabled;
     }
 
     /// <inheritdoc />
@@ -105,7 +125,8 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
     {
         lock (_store.Sync)
         {
-            var ids = _store.Query(query => Filter(query, filter)).Select(record => record.Id).ToList();
+            var ids = _store.Query(query => filter.Apply(query.WhereOwnedByTenant(_tenantAccessor, _tenancyEnabled)))
+                .Select(record => record.Id).ToList();
             return Task.FromResult(_store.DeleteMany(ids));
         }
     }
@@ -116,15 +137,15 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
 
         lock (_store.Sync)
         {
-            foreach (var record in list)
-            {
-                ApplyCurrentTenant(record);
-            }
-
             var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
             foreach (var record in list)
             {
-                EnsureIdAvailable(record, tenantIdsById);
+                TenantVisibility.ClaimWrite(
+                    record,
+                    _store.FindById(record.Id),
+                    _tenantAccessor,
+                    tenantIdsById,
+                    HiddenId);
             }
 
             var copies = list.Select(record => record.Copy()).ToList();
@@ -145,64 +166,7 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
     /// EF owns that via <c>SetTenantIdFilter</c>; Memory must compensate.
     /// </remarks>
     private IQueryable<ActivityExecutionRecord> Filter(IQueryable<ActivityExecutionRecord> query, ActivityExecutionRecordFilter filter) =>
-        filter.Apply(_tenantAccessor is null ? query : query.WhereVisibleToTenant(CurrentTenantId));
-
-    private string CurrentTenantId => _tenantAccessor?.TenantId ?? Tenant.DefaultTenantId;
-
-    private void EnsureIdAvailable(ActivityExecutionRecord record, IDictionary<string, string?> tenantIdsById)
-    {
-        if (_tenantAccessor is null)
-        {
-            return;
-        }
-
-        if (tenantIdsById.TryGetValue(record.Id, out var stagedTenantId))
-        {
-            if (!CanReplace(stagedTenantId, record.TenantId))
-            {
-                throw HiddenId(record.Id);
-            }
-
-            // A repeated ID in one batch is an update of the row established by the
-            // earlier item, even when that row was absent before the batch started.
-            record.TenantId = stagedTenantId;
-            return;
-        }
-
-        var existing = _store.FindById(record.Id);
-
-        if (existing is null)
-        {
-            tenantIdsById.Add(record.Id, record.TenantId);
-            return;
-        }
-
-        if (!CanReplace(existing.TenantId, record.TenantId))
-        {
-            throw HiddenId(record.Id);
-        }
-
-        // An accepted update may change the payload, but it must not rehome the row.
-        record.TenantId = existing.TenantId;
-        tenantIdsById.Add(record.Id, existing.TenantId);
-    }
-
-    /// <summary>
-    /// <c>*</c> is visible to every tenant, but only an agnostic writer may replace it.
-    /// Named tenants may upsert their own visible rows.
-    /// </summary>
-    private bool CanReplace(string? existingTenantId, string? incomingTenantId) =>
-        TenantVisibility.CanReplaceOwnedRow(existingTenantId, incomingTenantId, CurrentTenantId);
-
-    private void ApplyCurrentTenant(Entity entity)
-    {
-        if (entity.TenantId == Tenant.AgnosticTenantId || _tenantAccessor is null)
-        {
-            return;
-        }
-
-        entity.TenantId ??= _tenantAccessor.TenantId;
-    }
+        filter.Apply(query.WhereVisibleToTenant(_tenantAccessor));
 
     private static InvalidOperationException HiddenId(string id) =>
         new($"An activity execution record with ID '{id}' already exists and is owned by another tenant or is tenant-agnostic.");

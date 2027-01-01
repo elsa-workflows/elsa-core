@@ -1,5 +1,7 @@
+using Elsa.Common;
 using Elsa.Dashboard.Abstractions.Contracts;
 using Elsa.Dashboard.Abstractions.Models;
+using Elsa.Dashboard.Api.Extensions;
 using Elsa.Dashboard.Api.Services;
 using Elsa.Diagnostics.ConsoleLogs.Dashboard;
 using Elsa.Diagnostics.ConsoleLogs.Dashboard.Extensions;
@@ -13,6 +15,8 @@ using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Dashboard;
 using Elsa.Workflows.Runtime.Dashboard.Extensions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using static Elsa.Dashboard.Api.UnitTests.TestContributor;
 
@@ -203,6 +207,23 @@ public class DefaultDashboardProviderTests
         Assert.Equal(DashboardCapabilityStatus.Unauthorized.Status, overview.Runtime.Capability.Status);
         Assert.Equal(DashboardCapabilityStatus.Unauthorized.Status, overview.WorkflowInstances.Capability.Status);
         Assert.Equal(DashboardCapabilityStatus.Unauthorized.Status, overview.Diagnostics.StructuredLogs.Capability.Status);
+    }
+
+    [Fact]
+    public async Task GetOverviewAsync_WithThrowingContributor_LogsAWarning()
+    {
+        var logger = new CapturingLogger<DefaultDashboardProvider>();
+        var provider = new DefaultDashboardProvider(
+            [new ThrowingContributor("broken", 1)],
+            new(new TestClock(_now)),
+            new TestHostEnvironment(),
+            logger);
+
+        await provider.GetOverviewAsync(new(DashboardRangeKeys.TwentyFourHours));
+
+        var warning = Assert.Single(logger.Entries, x => x.Level == LogLevel.Warning);
+        Assert.Contains("broken", warning.Message);
+        Assert.IsType<InvalidOperationException>(warning.Exception);
     }
 
     [Fact]
@@ -726,6 +747,44 @@ public class DefaultDashboardProviderTests
         AssertRegisteredContributor<StructuredLogsDashboardContributor>(services);
         AssertRegisteredContributor<ConsoleLogsDashboardContributor>(services);
         Assert.Equal(3, services.Count(x => x.ServiceType == typeof(IDashboardContributor)));
+    }
+
+    [Fact]
+    public async Task FeatureRegistrations_ResolveTheLoggerConstructors()
+    {
+        var providerLogger = new CapturingLogger<DefaultDashboardProvider>();
+        var contributorLogger = new CapturingLogger<WorkflowDashboardContributor>();
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.CountAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns<long>(_ => throw new InvalidOperationException("Store down"));
+        store.SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns<IEnumerable<WorkflowInstanceSummary>>(_ => throw new InvalidOperationException("Store down"));
+        var runtime = Substitute.For<IWorkflowRuntimeAdminService>();
+        runtime.GetStatus().Returns(new RuntimeAdminStatus(QuiescenceState.Initial("generation"), [], 0));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<ILogger<DefaultDashboardProvider>>(providerLogger);
+        services.AddSingleton<ILogger<WorkflowDashboardContributor>>(contributorLogger);
+        services.AddSingleton<ISystemClock>(new TestClock(_now));
+        services.AddSingleton<IHostEnvironment>(new TestHostEnvironment());
+        services.AddSingleton(store);
+        services.AddSingleton(runtime);
+        services.AddDashboardApiServices();
+        services.AddWorkflowRuntimeDashboard();
+        services.AddSingleton<IDashboardContributor>(new ThrowingContributor("broken", 1));
+
+        using var serviceProvider = services.BuildServiceProvider();
+        using var scope = serviceProvider.CreateScope();
+        var resolved = scope.ServiceProvider;
+        var dashboard = Assert.IsType<DefaultDashboardProvider>(resolved.GetRequiredService<IDashboardProvider>());
+        Assert.IsType<WorkflowDashboardContributor>(
+            Assert.Single(resolved.GetServices<IDashboardContributor>().OfType<WorkflowDashboardContributor>()));
+
+        await dashboard.GetOverviewAsync(new(DashboardRangeKeys.TwentyFourHours));
+
+        Assert.Contains(providerLogger.Entries, x => x.Level == LogLevel.Warning);
+        Assert.Contains(contributorLogger.Entries, x => x.Level == LogLevel.Warning);
     }
 
     private DefaultDashboardProvider CreateProvider(params IDashboardContributor[] contributors) =>

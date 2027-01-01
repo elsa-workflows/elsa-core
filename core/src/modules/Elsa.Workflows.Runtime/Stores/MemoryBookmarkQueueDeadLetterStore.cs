@@ -26,7 +26,7 @@ public class MemoryBookmarkQueueDeadLetterStore(MemoryStore<BookmarkQueueDeadLet
     {
         lock (store.Sync)
         {
-            var owned = PrepareWrite(record);
+            var owned = PrepareWrite(record, NewTenantIdsById());
             var existing = FindOriginal(owned);
             if (existing != null && existing.Id != record.Id)
                 throw new InvalidOperationException($"A bookmark queue dead-letter item for original queue item '{record.OriginalQueueItemId}' already exists.");
@@ -48,7 +48,7 @@ public class MemoryBookmarkQueueDeadLetterStore(MemoryStore<BookmarkQueueDeadLet
     {
         lock (store.Sync)
         {
-            var owned = PrepareWrite(record);
+            var owned = PrepareWrite(record, NewTenantIdsById());
             var existing = FindOriginal(owned);
             if (existing != null)
                 return Task.FromResult(Clone(existing));
@@ -65,7 +65,8 @@ public class MemoryBookmarkQueueDeadLetterStore(MemoryStore<BookmarkQueueDeadLet
         {
             var results = new List<BookmarkQueueDeadLetterItem>();
 
-            foreach (var record in records.Select(PrepareWrite).ToList())
+            var tenantIdsById = NewTenantIdsById();
+            foreach (var record in records.Select(item => PrepareWrite(item, tenantIdsById)).ToList())
             {
                 var existing = FindOriginal(record);
                 if (existing != null)
@@ -87,7 +88,7 @@ public class MemoryBookmarkQueueDeadLetterStore(MemoryStore<BookmarkQueueDeadLet
     {
         lock (store.Sync)
         {
-            var entity = MemoryRuntimeRecordOwnership.Owned(store.Queryable, tenantAccessor).FirstOrDefault(x => x.Id == id);
+            var entity = store.Queryable.WhereOwnedByTenant(tenantAccessor).FirstOrDefault(x => x.Id == id);
             if (entity == null || !entity.CanReplay || entity.ReplayedAt != null)
                 return Task.FromResult<BookmarkQueueDeadLetterItem?>(null);
 
@@ -117,7 +118,7 @@ public class MemoryBookmarkQueueDeadLetterStore(MemoryStore<BookmarkQueueDeadLet
         Page<BookmarkQueueDeadLetterItem> entities;
         lock (store.Sync)
         {
-            var page = store.Query(query => MemoryRuntimeRecordOwnership.Visible(query, tenantAccessor).OrderBy(orderBy)).Paginate(pageArgs);
+            var page = store.Query(query => query.WhereVisibleToTenant(tenantAccessor).OrderBy(orderBy)).Paginate(pageArgs);
             entities = page with { Items = page.Items.Select(Clone).ToList() };
         }
 
@@ -166,24 +167,30 @@ public class MemoryBookmarkQueueDeadLetterStore(MemoryStore<BookmarkQueueDeadLet
     {
         lock (store.Sync)
         {
-            var ids = store.Query(query => filter.Apply(MemoryRuntimeRecordOwnership.Owned(query, tenantAccessor))).Select(x => x.Id).ToList();
+            var ids = store.Query(query => filter.Apply(query.WhereOwnedByTenant(tenantAccessor))).Select(x => x.Id).ToList();
             return Task.FromResult(store.DeleteMany(ids));
         }
     }
 
     private IQueryable<BookmarkQueueDeadLetterItem> Filter(IQueryable<BookmarkQueueDeadLetterItem> query, BookmarkQueueDeadLetterFilter filter) =>
-        filter.Apply(MemoryRuntimeRecordOwnership.Visible(query, tenantAccessor, filter.TenantAgnostic));
+        filter.Apply(query.WhereVisibleToTenant(tenantAccessor, filter.TenantAgnostic));
 
-    private BookmarkQueueDeadLetterItem PrepareWrite(BookmarkQueueDeadLetterItem record)
+    private BookmarkQueueDeadLetterItem PrepareWrite(BookmarkQueueDeadLetterItem record, IDictionary<string, string?> tenantIdsById)
     {
         var copy = Clone(record);
-        copy.TenantId = MemoryRuntimeRecordOwnership.GetWriteTenant(record, tenantAccessor);
-        MemoryRuntimeRecordOwnership.DemandOwner(store.FindById(record.Id), tenantAccessor);
+        // ClaimWrite stamps the write tenant, then keeps the stored owner on an accepted replace
+        // (same rule as the other runtime memory stores; EF ApplyTenantId also rejects rehomes).
+        TenantVisibility.ClaimWrite(copy, store.FindById(record.Id), tenantAccessor, tenantIdsById, HiddenId);
         return copy;
     }
 
+    private static Dictionary<string, string?> NewTenantIdsById() => new(StringComparer.Ordinal);
+
+    private static InvalidOperationException HiddenId(string id) =>
+        new($"A bookmark queue dead-letter item with ID '{id}' already exists and is owned by another tenant or is tenant-agnostic.");
+
     private BookmarkQueueDeadLetterItem? FindOriginal(BookmarkQueueDeadLetterItem record) =>
-        MemoryRuntimeRecordOwnership.Owned(store.Queryable, tenantAccessor)
+        store.Queryable.WhereOwnedByTenant(tenantAccessor)
             .FirstOrDefault(existing => existing.OriginalQueueItemId == record.OriginalQueueItemId);
 
     private static BookmarkQueueDeadLetterItem Clone(BookmarkQueueDeadLetterItem item)

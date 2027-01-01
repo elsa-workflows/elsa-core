@@ -9,13 +9,29 @@ using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Enums;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Elsa.Workflows.Runtime.Dashboard;
 
+[method: ActivatorUtilitiesConstructor]
 public class WorkflowDashboardContributor(
     IWorkflowInstanceStore workflowInstanceStore,
-    IWorkflowRuntimeAdminService runtimeAdminService) : IDashboardContributor
+    IWorkflowRuntimeAdminService runtimeAdminService,
+    ILogger<WorkflowDashboardContributor> logger) : IDashboardContributor
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="WorkflowDashboardContributor"/> class without a logger.
+    /// </summary>
+    [Obsolete("Use the constructor that takes an ILogger instead. Removed in the next major version.")]
+    public WorkflowDashboardContributor(
+        IWorkflowInstanceStore workflowInstanceStore,
+        IWorkflowRuntimeAdminService runtimeAdminService)
+        : this(workflowInstanceStore, runtimeAdminService, NullLogger<WorkflowDashboardContributor>.Instance)
+    {
+    }
+
     private static readonly DashboardPermission RuntimeView = new(WorkflowPermissions.Runtime, CoreVerbs.View);
     private static readonly DashboardPermission InstancesView = new(WorkflowPermissions.Instances, CoreVerbs.View);
 
@@ -46,6 +62,7 @@ public class WorkflowDashboardContributor(
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
+            logger.LogWarning(e, "Failed to load workflow instance metrics.");
             return new()
             {
                 Runtime = runtime,
@@ -103,6 +120,7 @@ public class WorkflowDashboardContributor(
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
+            logger.LogWarning(e, "Failed to load workflow instance metrics.");
             return null;
         }
     }
@@ -230,6 +248,7 @@ public class WorkflowDashboardContributor(
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
+            logger.LogWarning(e, "Failed to load runtime status.");
             return new()
             {
                 Status = DashboardRuntimeStatusKeys.Unavailable,

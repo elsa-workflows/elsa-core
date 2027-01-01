@@ -20,8 +20,9 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
     public async Task FindAndCount_HideOtherTenants_AndKeepAgnosticVisible()
     {
         // Arrange
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        SeedMixedTenants(backing);
+        var store = CreateStore("tenant-a", backing);
 
         // Act
         var own = await store.FindAsync(new ActivityExecutionRecordFilter { Id = "ae-a" });
@@ -46,25 +47,102 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
         Assert.Equal(0, await store.CountAsync(new ActivityExecutionRecordFilter { Id = "ae-b" }));
     }
 
-    [Fact(DisplayName = "DeleteManyAsync does not remove another tenant's rows")]
-    public async Task DeleteManyAsync_DoesNotDeleteOtherTenantRows()
+    [Fact(DisplayName = "DeleteManyAsync removes only owned rows and leaves * rows")]
+    public async Task DeleteManyAsync_RemovesOnlyOwnedRows_AndLeavesAgnosticRows()
     {
         // Arrange
         var backing = new MemoryStore<ActivityExecutionRecord>();
-        var tenantA = new MemoryActivityExecutionStore(backing, new TestTenantAccessor("tenant-a"));
-        var tenantB = new MemoryActivityExecutionStore(backing, new TestTenantAccessor("tenant-b"));
-        await SeedMixedTenantsAsync(tenantA);
+        SeedMixedTenants(backing);
+        var tenantA = CreateStore("tenant-a", backing);
+        var tenantB = CreateStore("tenant-b", backing);
 
         // Act
         var deleted = await tenantA.DeleteManyAsync(new ActivityExecutionRecordFilter());
         var remainingForB = (await tenantB.FindManyAsync(new ActivityExecutionRecordFilter())).ToList();
         var remainingForA = (await tenantA.FindManyAsync(new ActivityExecutionRecordFilter())).ToList();
+        var remainingStar = backing.FindById("ae-star");
 
         // Assert
-        Assert.Equal(2, deleted);
-        Assert.Empty(remainingForA);
-        Assert.Single(remainingForB);
-        Assert.Equal("ae-b", remainingForB[0].Id);
+        Assert.Equal(1, deleted);
+        Assert.Equal("ae-star", Assert.Single(remainingForA).Id);
+        Assert.NotNull(remainingStar);
+        Assert.Equal(Tenant.AgnosticTenantId, remainingStar.TenantId);
+        Assert.Equal(2, remainingForB.Count);
+        Assert.Contains(remainingForB, x => x.Id == "ae-b");
+        Assert.Contains(remainingForB, x => x.Id == "ae-star");
+        Assert.DoesNotContain(remainingForB, x => x.Id == "ae-a");
+        Assert.Null(backing.FindById("ae-a"));
+    }
+
+    [Fact(DisplayName = "SaveAsync rejects a record whose TenantId belongs to another tenant")]
+    public async Task SaveAsync_WhenTenantIdBelongsToAnotherTenant_ThrowsAndWritesNothing()
+    {
+        // Arrange
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var record = Record("ae-foreign", "tenant-b");
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(record));
+
+        // Assert
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("ae-foreign"));
+    }
+
+    [Fact(DisplayName = "SaveManyAsync treats a repeated new Id as an update and keeps the first TenantId")]
+    public async Task SaveManyAsync_WhenRepeatedNewId_UpdatesPayloadAndKeepsFirstTenantId()
+    {
+        // Arrange
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        backing.Save(Record("ae-new", tenantId: null, activityName: "seed"), x => x.Id);
+        var store = CreateStore(Tenant.DefaultTenantId, backing);
+        var first = Record("ae-new", tenantId: null, activityName: "first");
+        var second = Record("ae-new", tenantId: null, activityName: "second");
+
+        // Act
+        await store.SaveManyAsync([first, second]);
+        var stored = backing.FindById("ae-new");
+
+        // Assert
+        Assert.NotNull(stored);
+        Assert.Equal("second", stored.ActivityName);
+        Assert.Null(stored.TenantId);
+        Assert.Null(first.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveManyAsync treats a repeated Id that did not exist before the batch as an update")]
+    public async Task SaveManyAsync_WhenRepeatedIdDidNotExistBeforeBatch_UpdatesPayloadAndKeepsFirstTenantId()
+    {
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var first = Record("ae-new", tenantId: null, activityName: "first");
+        var second = Record("ae-new", tenantId: null, activityName: "second");
+
+        await store.SaveManyAsync([first, second]);
+        var stored = backing.FindById("ae-new");
+
+        Assert.NotNull(stored);
+        Assert.Equal("second", stored.ActivityName);
+        Assert.Equal("tenant-a", stored.TenantId);
+        Assert.Equal("tenant-a", first.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveManyAsync rejects a repeated new Id whose second TenantId belongs to another tenant")]
+    public async Task SaveManyAsync_WhenRepeatedNewIdHasForeignTenantId_ThrowsAndWritesNothing()
+    {
+        // Arrange
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var first = Record("ae-new", tenantId: null, activityName: "first");
+        var second = Record("ae-new", "tenant-b", activityName: "stolen");
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveManyAsync([first, second]));
+
+        // Assert
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("ae-new"));
     }
 
     [Fact(DisplayName = "SaveAsync refuses to overwrite another tenant's row by Id")]
@@ -129,25 +207,38 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
         Assert.Equal("tenant-a", found.TenantId);
     }
 
-    [Fact(DisplayName = "SaveAsync stamps the ambient tenant when TenantId is unset and does not overwrite *")]
-    public async Task SaveAsync_StampsAmbientTenant_AndDoesNotOverwriteAgnostic()
+    [Fact(DisplayName = "SaveAsync stamps the ambient tenant when TenantId is unset and keeps an explicit TenantId")]
+    public async Task SaveAsync_StampsAmbientTenant_AndKeepsExplicitTenantId()
     {
         // Arrange
         var store = CreateStore("tenant-a");
         var unset = Record("ae-new", tenantId: null);
-        var agnostic = Record("ae-star", Tenant.AgnosticTenantId);
         var explicitTenant = Record("ae-a", "tenant-a");
 
         // Act
         await store.SaveAsync(unset);
-        await store.SaveAsync(agnostic);
         await store.SaveAsync(explicitTenant);
 
         // Assert
         Assert.Equal("tenant-a", unset.TenantId);
         Assert.Equal("tenant-a", (await store.FindAsync(new ActivityExecutionRecordFilter { Id = "ae-new" }))!.TenantId);
-        Assert.Equal(Tenant.AgnosticTenantId, agnostic.TenantId);
         Assert.Equal("tenant-a", explicitTenant.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveAsync rejects an explicit * TenantId from a named tenant")]
+    public async Task SaveAsync_WhenNamedTenantWritesAgnosticTenantId_ThrowsAndWritesNothing()
+    {
+        // Arrange
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var record = Record("ae-star", Tenant.AgnosticTenantId);
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(record));
+
+        // Assert
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("ae-star"));
     }
 
     [Fact(DisplayName = "Named tenant cannot replace a * row")]
@@ -199,11 +290,12 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
     public async Task FindManyAsync_AppliesOrderAfterTenantFilter()
     {
         // Arrange
-        var store = CreateStore("tenant-a");
+        var backing = new MemoryStore<ActivityExecutionRecord>();
         var started = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        await store.SaveAsync(Record("ae-b", "tenant-b", startedAt: started));
+        backing.Save(Record("ae-b", "tenant-b", startedAt: started), x => x.Id);
+        var store = CreateStore("tenant-a", backing);
         await store.SaveAsync(Record("ae-late", "tenant-a", startedAt: started.AddMinutes(2)));
-        await store.SaveAsync(Record("ae-star", Tenant.AgnosticTenantId, startedAt: started.AddMinutes(1)));
+        backing.Save(Record("ae-star", Tenant.AgnosticTenantId, startedAt: started.AddMinutes(1)), x => x.Id);
         await store.SaveAsync(Record("ae-early", "tenant-a", startedAt: started));
         var order = new ActivityExecutionRecordOrder<DateTimeOffset>(x => x.StartedAt, OrderDirection.Ascending);
 
@@ -262,22 +354,22 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
         Assert.Null(await store.FindAsync(new ActivityExecutionRecordFilter { Id = "ae-named" }));
     }
 
-    private static MemoryActivityExecutionStore CreateStore(string tenantId) =>
-        new(new MemoryStore<ActivityExecutionRecord>(), new TestTenantAccessor(tenantId));
+    private static MemoryActivityExecutionStore CreateStore(string tenantId, MemoryStore<ActivityExecutionRecord>? backing = null) =>
+        new(backing ?? new MemoryStore<ActivityExecutionRecord>(), new TestTenantAccessor(tenantId));
 
     private static MemoryActivityExecutionStore StoreWithPreassignedRows(string ambientTenantId)
     {
         var backing = new MemoryStore<ActivityExecutionRecord>();
         backing.Save(Record("ae-null", tenantId: null), x => x.Id);
         backing.Save(Record("ae-a", "tenant-a"), x => x.Id);
-        return new MemoryActivityExecutionStore(backing, new TestTenantAccessor(ambientTenantId));
+        return CreateStore(ambientTenantId, backing);
     }
 
-    private static async Task SeedMixedTenantsAsync(MemoryActivityExecutionStore store)
+    private static void SeedMixedTenants(MemoryStore<ActivityExecutionRecord> backing)
     {
-        await store.SaveAsync(Record("ae-a", "tenant-a"));
-        await store.SaveAsync(Record("ae-b", "tenant-b"));
-        await store.SaveAsync(Record("ae-star", Tenant.AgnosticTenantId));
+        backing.Save(Record("ae-a", "tenant-a"), x => x.Id);
+        backing.Save(Record("ae-b", "tenant-b"), x => x.Id);
+        backing.Save(Record("ae-star", Tenant.AgnosticTenantId), x => x.Id);
     }
 
     private static ActivityExecutionRecord Record(

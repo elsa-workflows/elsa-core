@@ -1,5 +1,6 @@
 using Elsa.Common.Entities;
 using Elsa.Common.Multitenancy;
+using Elsa.Testing.Shared.Multitenancy;
 
 namespace Elsa.Common.UnitTests.Multitenancy;
 
@@ -101,6 +102,147 @@ public class TenantVisibilityTests
 
         Assert.Single(visible);
         Assert.Null(visible[0].TenantId);
+    }
+
+    [Fact]
+    public void WhereOwnedByTenant_WhenNamed_ExcludesAgnosticRows()
+    {
+        var queryable = new[]
+        {
+            Entity("tenant-a"),
+            Entity("tenant-b"),
+            Entity(Tenant.AgnosticTenantId),
+            Entity(null)
+        }.AsQueryable();
+
+        var owned = queryable.WhereOwnedByTenant(new TestTenantAccessor("tenant-a")).Select(x => x.TenantId).ToList();
+
+        Assert.Equal("tenant-a", Assert.Single(owned));
+    }
+
+    [Fact]
+    public void WhereOwnedByTenant_WhenSharedTenantWriteScope_IncludesAgnosticRows()
+    {
+        var queryable = new[]
+        {
+            Entity("tenant-a"),
+            Entity(Tenant.AgnosticTenantId)
+        }.AsQueryable();
+
+        using (SharedTenantWriteScope.Enter<TestEntity>())
+        {
+            var owned = queryable.WhereOwnedByTenant(new TestTenantAccessor("tenant-a")).Select(x => x.TenantId).ToList();
+
+            Assert.Equal(2, owned.Count);
+            Assert.Contains("tenant-a", owned);
+            Assert.Contains(Tenant.AgnosticTenantId, owned);
+        }
+    }
+
+    [Fact]
+    public void CanWrite_WhenSharedTenantWriteScope_AllowsAgnosticRow()
+    {
+        var accessor = new TestTenantAccessor("tenant-a");
+
+        using (SharedTenantWriteScope.Enter<TestEntity>())
+        {
+            Assert.True(TenantVisibility.CanWrite(Tenant.AgnosticTenantId, accessor, typeof(TestEntity)));
+        }
+
+        Assert.False(TenantVisibility.CanWrite(Tenant.AgnosticTenantId, accessor, typeof(TestEntity)));
+    }
+
+    [Fact]
+    public void IsOwnershipEnforced_WhenTenancyOff_IsFalseEvenWithAccessor()
+    {
+        Assert.False(TenantVisibility.IsOwnershipEnforced(tenancyEnabled: false, new TestTenantAccessor("tenant-a")));
+        Assert.False(TenantVisibility.IsOwnershipEnforced(tenancyEnabled: true, tenantAccessor: null));
+        Assert.True(TenantVisibility.IsOwnershipEnforced(tenancyEnabled: true, new TestTenantAccessor("tenant-a")));
+    }
+
+    [Fact]
+    public void CanWrite_WhenTenancyOff_AllowsAgnosticAndNamedRows()
+    {
+        var accessor = new TestTenantAccessor(Tenant.DefaultTenantId);
+
+        Assert.True(TenantVisibility.CanWrite(Tenant.AgnosticTenantId, accessor, typeof(TestEntity), tenancyEnabled: false));
+        Assert.True(TenantVisibility.CanWrite("tenant-a", accessor, typeof(TestEntity), tenancyEnabled: false));
+        Assert.False(TenantVisibility.CanWrite(Tenant.AgnosticTenantId, accessor, typeof(TestEntity), tenancyEnabled: true));
+        Assert.False(TenantVisibility.CanWrite("tenant-a", accessor, typeof(TestEntity), tenancyEnabled: true));
+    }
+
+    [Fact]
+    public void WhereOwnedByTenant_WhenTenancyOff_ReturnsEveryRow()
+    {
+        var queryable = new[]
+        {
+            Entity("tenant-a"),
+            Entity(Tenant.AgnosticTenantId)
+        }.AsQueryable();
+
+        var owned = queryable.WhereOwnedByTenant(new TestTenantAccessor(Tenant.DefaultTenantId), tenancyEnabled: false)
+            .Select(x => x.TenantId)
+            .ToList();
+
+        Assert.Equal(2, owned.Count);
+        Assert.Contains("tenant-a", owned);
+        Assert.Contains(Tenant.AgnosticTenantId, owned);
+    }
+
+    [Fact]
+    public void GetWriteTenant_WhenNamedTenantWritesAgnostic_Throws()
+    {
+        var record = Entity(Tenant.AgnosticTenantId);
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            TenantVisibility.GetWriteTenant(record, new TestTenantAccessor("tenant-a")));
+
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+    }
+
+    [Fact]
+    public void GetWriteTenant_WhenSharedTenantWriteScope_AllowsAgnostic()
+    {
+        var record = Entity(Tenant.AgnosticTenantId);
+
+        using (SharedTenantWriteScope.Enter<TestEntity>())
+        {
+            Assert.Equal(Tenant.AgnosticTenantId, TenantVisibility.GetWriteTenant(record, new TestTenantAccessor("tenant-a")));
+        }
+    }
+
+    [Fact]
+    public void GetWriteTenant_WhenAmbientIsAgnostic_AllowsAgnosticWithoutScope()
+    {
+        var record = Entity(Tenant.AgnosticTenantId);
+
+        Assert.Equal(
+            Tenant.AgnosticTenantId,
+            TenantVisibility.GetWriteTenant(record, new TestTenantAccessor(Tenant.AgnosticTenantId)));
+    }
+
+    [Fact]
+    public void ClaimWrite_WhenTenancyOff_KeepsIncomingTenant()
+    {
+        var existing = new TestEntity { Id = "row", TenantId = null };
+        var record = new TestEntity { Id = "row", TenantId = "tenant-a" };
+        var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        TenantVisibility.ClaimWrite(record, existing, tenantAccessor: null, tenantIdsById, _ => new InvalidOperationException("conflict"));
+
+        Assert.Equal("tenant-a", record.TenantId);
+    }
+
+    [Fact]
+    public void ClaimWriteKeepingStoredTenant_WhenTenancyOff_KeepsExistingTenant()
+    {
+        var existing = new TestEntity { Id = "row", TenantId = null };
+        var record = new TestEntity { Id = "row", TenantId = "tenant-a" };
+        var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        TenantVisibility.ClaimWriteKeepingStoredTenant(record, existing, tenantAccessor: null, tenantIdsById, _ => new InvalidOperationException("conflict"));
+
+        Assert.Null(record.TenantId);
     }
 
     private static TestEntity Entity(string? tenantId) => new()

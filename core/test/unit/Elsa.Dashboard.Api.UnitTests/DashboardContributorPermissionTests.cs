@@ -10,6 +10,7 @@ using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Dashboard;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using static Elsa.Dashboard.Api.UnitTests.TestContributor;
 
@@ -107,6 +108,23 @@ public class DashboardContributorPermissionTests
         await store.DidNotReceive().SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
         Assert.Equal(DashboardRuntimeStatusKeys.AcceptingWork, overview!.Runtime!.Status);
         Assert.Equal(0, overview.WorkflowInstances!.Running);
+    }
+
+    [Fact]
+    public async Task WorkflowContributor_WithFailingInstanceStore_LogsAWarning()
+    {
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.CountAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns<long>(_ => throw new InvalidOperationException("Store down"));
+        store.SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns<IEnumerable<WorkflowInstanceSummary>>(_ => throw new InvalidOperationException("Store down"));
+        var runtime = Substitute.For<IWorkflowRuntimeAdminService>();
+        runtime.GetStatus().Returns(new RuntimeAdminStatus(QuiescenceState.Initial("generation"), [], 0));
+        var logger = new CapturingLogger<WorkflowDashboardContributor>();
+
+        var overview = await new WorkflowDashboardContributor(store, runtime, logger).GetOverviewAsync(_context);
+
+        Assert.Equal(DashboardCapabilityStatus.Unavailable.Status, overview!.WorkflowInstances!.Capability.Status);
+        var warning = Assert.Single(logger.Entries, x => x.Level == LogLevel.Warning);
+        Assert.IsType<InvalidOperationException>(warning.Exception);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Activities;
@@ -8,19 +9,66 @@ using Elsa.Workflows.Management.Mappers;
 using Elsa.Workflows.Management.Notifications;
 using Elsa.Workflows.Management.Options;
 using Elsa.Workflows.State;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Workflows.Management.Services;
 
 /// <inheritdoc />
-public class WorkflowInstanceManager(
-    IWorkflowInstanceStore store,
-    IWorkflowInstanceFactory workflowInstanceFactory,
-    INotificationSender notificationSender,
-    WorkflowStateMapper workflowStateMapper,
-    IWorkflowStateExtractor workflowStateExtractor,
-    IWorkflowStateSerializer workflowStateSerializer)
-    : IWorkflowInstanceManager
+public class WorkflowInstanceManager : IWorkflowInstanceManager
 {
+    private readonly IWorkflowInstanceStore store;
+    private readonly IWorkflowInstanceFactory workflowInstanceFactory;
+    private readonly INotificationSender notificationSender;
+    private readonly WorkflowStateMapper workflowStateMapper;
+    private readonly IWorkflowStateExtractor workflowStateExtractor;
+    private readonly IWorkflowStateSerializer workflowStateSerializer;
+    private readonly ITenantAccessor? tenantAccessor;
+    private readonly bool tenancyEnabled;
+
+    // SQL providers bind each ID as a parameter; stay under the ~2,100 parameter limit.
+    private const int BatchSize = 500;
+
+    /// <summary>
+    /// Initializes a manager that does not consult an ambient tenant. Ownership checks then pass for every instance.
+    /// </summary>
+    [Obsolete("Use the constructor that accepts an ITenantAccessor. Removed in the next major version.")]
+    public WorkflowInstanceManager(
+        IWorkflowInstanceStore store,
+        IWorkflowInstanceFactory workflowInstanceFactory,
+        INotificationSender notificationSender,
+        WorkflowStateMapper workflowStateMapper,
+        IWorkflowStateExtractor workflowStateExtractor,
+        IWorkflowStateSerializer workflowStateSerializer)
+        : this(store, workflowInstanceFactory, notificationSender, workflowStateMapper, workflowStateExtractor, workflowStateSerializer, null!)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership
+    /// and <paramref name="tenancyStatus"/> for whether ownership is enforced.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and ownership checks pass for every instance.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public WorkflowInstanceManager(
+        IWorkflowInstanceStore store,
+        IWorkflowInstanceFactory workflowInstanceFactory,
+        INotificationSender notificationSender,
+        WorkflowStateMapper workflowStateMapper,
+        IWorkflowStateExtractor workflowStateExtractor,
+        IWorkflowStateSerializer workflowStateSerializer,
+        ITenantAccessor tenantAccessor,
+        ITenancyStatus? tenancyStatus = null)
+    {
+        this.store = store;
+        this.workflowInstanceFactory = workflowInstanceFactory;
+        this.notificationSender = notificationSender;
+        this.workflowStateMapper = workflowStateMapper;
+        this.workflowStateExtractor = workflowStateExtractor;
+        this.workflowStateSerializer = workflowStateSerializer;
+        this.tenantAccessor = tenantAccessor;
+        tenancyEnabled = tenancyStatus?.IsEnabled == true;
+    }
+
     /// <inheritdoc />
     public async Task<WorkflowInstance?> FindByIdAsync(string instanceId, CancellationToken cancellationToken = default)
     {
@@ -102,31 +150,35 @@ public class WorkflowInstanceManager(
     public async Task<bool> DeleteAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
         var scopedFilter = filter.AsTenantScoped();
-        var instance = await store.FindAsync(scopedFilter, cancellationToken);
+        var owned = (await store.FindManyAsync(scopedFilter, cancellationToken))
+            .Where(instance => Owns(instance.TenantId))
+            .ToList();
 
-        if (instance == null)
-            return false;
-
-        var ids = new[]
+        if (owned.Count == 0)
         {
-            instance.Id
-        };
-        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
-        await store.DeleteAsync(scopedFilter, cancellationToken);
-        await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
-        return true;
+            return false;
+        }
+
+        var ids = owned.Select(instance => instance.Id).ToList();
+        var total = await DeleteOwnedIdsAsync(ids, cancellationToken);
+        return total > 0;
     }
 
     /// <inheritdoc />
     public async Task<long> BulkDeleteAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
         var scopedFilter = filter.AsTenantScoped();
-        var summaries = (await store.SummarizeManyAsync(scopedFilter, cancellationToken)).ToList();
-        var ids = summaries.Select(x => x.Id).ToList();
-        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
-        var count = await store.DeleteAsync(scopedFilter, cancellationToken);
-        await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
-        return count;
+        var ids = (await store.SummarizeManyAsync(scopedFilter, cancellationToken))
+            .Where(summary => Owns(summary.TenantId))
+            .Select(summary => summary.Id)
+            .ToList();
+
+        if (ids.Count == 0)
+        {
+            return 0;
+        }
+
+        return await DeleteOwnedIdsAsync(ids, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -154,4 +206,25 @@ public class WorkflowInstanceManager(
     {
         return workflowInstanceFactory.CreateWorkflowInstance(workflow, options);
     }
+
+    private async Task<long> DeleteOwnedIdsAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        var total = 0L;
+        foreach (var batch in ids.Chunk(BatchSize))
+        {
+            await notificationSender.SendAsync(new WorkflowInstancesDeleting([..batch]), cancellationToken);
+            var count = await store.DeleteAsync(new WorkflowInstanceFilter { Ids = [..batch] }, cancellationToken);
+            if (count > 0)
+            {
+                await notificationSender.SendAsync(new WorkflowInstancesDeleted([..batch]), cancellationToken);
+            }
+
+            total += count;
+        }
+
+        return total;
+    }
+
+    private bool Owns(string? tenantId) =>
+        TenantVisibility.CanWrite(tenantId, tenantAccessor, typeof(WorkflowInstance), tenancyEnabled);
 }

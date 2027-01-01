@@ -47,9 +47,23 @@ switch off; the switch is per language, so C# and Python can be decided separate
 
 ## Revocation
 
-The default access-token lifetime drops from 1 hour to **15 minutes**. This is the revocation bound: permission claims are issued at sign-in, and refreshing re-reads the user's roles, so removing a role takes effect at most one access-token lifetime later. Refresh already rotates both tokens, so no client change is required. User resolution on refresh is a separate break: see [refresh-token user resolution](refresh-token-user-resolution.md).
+The default access-token lifetime drops from 1 hour to **15 minutes**. Permission claims are issued at sign-in, and refreshing re-reads the user's roles, so a role change takes effect at most one access-token lifetime later. Refresh already rotates both tokens, so no client change is required. User resolution on refresh is a separate break: see [refresh-token user resolution](refresh-token-user-resolution.md).
 
-Elsa role and permission changes take effect on the next token refresh or expiry. Changes to grants from an external identity provider take effect only after a fresh sign-in. Stamp-based revalidation (`Identity:PermissionStamp:IsEnabled` and a ~30 second `CacheLifetime`) is planned for 3.10; it is not available in 3.9.
+Elsa role and permission changes take effect on the next token refresh or expiry. Changes to grants from an external identity provider take effect only after a fresh sign-in.
+
+To re-check an access token's grants before it expires, bind `Identity:PermissionStamp`:
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `IsEnabled` | `false` | When `true`, each access-token request compares the token's stamp to the user's current grants. |
+| `CacheLifetime` | 30 seconds | How long each node reuses a computed stamp. |
+| `RequireStamp` | `false` | When `true` (and `IsEnabled` is `true`), an access token that does not carry a stamp is rejected. |
+
+Access tokens already carry a permission stamp, so turning `IsEnabled` on applies to tokens already in use; it does not wait for the next refresh or for one access-token lifetime. While enabled, a node does at most one user read plus a roles read per user per `CacheLifetime`. The cache is per node. Leave the section unset, or `IsEnabled` false, to keep the previous behaviour.
+
+External sign-in tokens carry no stamp. They skip the check while `RequireStamp` is off. Do not enable `RequireStamp` on hosts that use external sign-in: those tokens are all rejected when it is on.
+
+A tenant created after a cached miss stays rejected for up to `CacheLifetime` (default 30 seconds). `DefaultTenantService` adds the default tenant (`""`) only when the provider returns no tenants. A host whose provider lists tenants but not `""` must list the default tenant if it still issues default-tenant tokens, or those stamped tokens are rejected once the check is on. The Dapper user store ignores `UserFilter.TenantId`, so tenant isolation there relies on the tenant scope.
 
 ## Signing out revokes the session
 

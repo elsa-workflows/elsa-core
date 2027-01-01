@@ -15,11 +15,22 @@ public class EFCoreRevokedSessionStore(EntityStore<IdentityElsaDbContext, Revoke
     {
         // Each write is conditional in the database, so a concurrent revocation of the same session can never replace
         // a later expiry with an earlier one. An insert that loses to a concurrent one goes back to extending it.
-        while (!await TryExtendAsync(revokedSession, cancellationToken))
+        // Cap the loop: a row that exists but is invisible to the filtered update (another tenant, a custom query
+        // filter) would otherwise keep failing the insert on the duplicate key and the update on matching nothing.
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            if (await TryAddAsync(revokedSession, cancellationToken))
+            if (await TryExtendAsync(revokedSession, cancellationToken))
+            {
                 return;
+            }
+
+            if (await TryAddAsync(revokedSession, cancellationToken))
+            {
+                return;
+            }
         }
+
+        throw new InvalidOperationException($"Unable to save revoked session '{revokedSession.Id}' after 3 attempts.");
     }
 
     /// <inheritdoc />
