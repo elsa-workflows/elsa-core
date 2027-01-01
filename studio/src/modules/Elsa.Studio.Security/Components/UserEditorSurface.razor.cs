@@ -87,6 +87,7 @@ public partial class UserEditorSurface : IAsyncDisposable
         if (!CanSave || _form == null)
             return;
 
+        var startedOn = BackendBoundWrite.CaptureUrl(ApiClientProvider);
         var operationVersion = _loadVersion;
         var operationId = Id;
         var isNew = string.IsNullOrWhiteSpace(operationId);
@@ -106,7 +107,7 @@ public partial class UserEditorSurface : IAsyncDisposable
         try
         {
             var api = await ApiClientProvider.GetApiAsync<IUsersApi>(_lifetime.Token);
-            if (!IsCurrentLoad(operationVersion))
+            if (!IsCurrentLoad(operationVersion) || BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
                 return;
 
             if (isNew)
@@ -163,6 +164,7 @@ public partial class UserEditorSurface : IAsyncDisposable
         if (!CanDelete || _deleting || _saving)
             return;
 
+        var startedOn = BackendBoundWrite.CaptureUrl(ApiClientProvider);
         var operationVersion = _loadVersion;
         var operationId = Id!;
         var confirmed = await DialogService.ShowMessageBoxAsync(
@@ -179,7 +181,7 @@ public partial class UserEditorSurface : IAsyncDisposable
         try
         {
             var api = await ApiClientProvider.GetApiAsync<IUsersApi>(_lifetime.Token);
-            if (!IsCurrentLoad(operationVersion))
+            if (!IsCurrentLoad(operationVersion) || BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
                 return;
             await api.DeleteAsync(operationId, _lifetime.Token);
             if (!IsCurrentLoad(operationVersion))

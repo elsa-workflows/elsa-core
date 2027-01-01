@@ -373,6 +373,166 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
         Assert.NotEqual("Draft From A", rolesB.LastUpdate.Name);
     }
 
+    [Fact]
+    public async Task RoleEditor_SaveWithPendingAdvancedGrantEdit_DoesNotWriteAfterAnEnvironmentSwitchDuringTheAwait()
+    {
+        // Arrange
+        var rolesA = new RecordingRolesApi
+        {
+            Roles =
+            [
+                new RoleSummary
+                {
+                    Id = "auditors",
+                    Name = "Auditors-A",
+                    Permissions = ["workflows/*:view"]
+                }
+            ]
+        };
+        var rolesB = new RecordingRolesApi
+        {
+            Roles =
+            [
+                new RoleSummary
+                {
+                    Id = "auditors",
+                    Name = "Auditors-B",
+                    Permissions = ["workflows/*:view"]
+                }
+            ]
+        };
+        var permissionsA = new RecordingPermissionsApi();
+        var backend = new SwitchableBackendApiClientProvider();
+        backend.Map(BackendA, rolesA, permissionsA);
+        backend.Map(BackendB, rolesB, EmptyPermissions());
+        var access = new ControllableRoleAccessService(ReadyRoles);
+        var cache = new TestPermissionSnapshotCache();
+        RegisterRoleServices(access, backend, cache);
+
+        var cut = Render<RoleAdministrationAccessBoundary>(parameters =>
+            parameters.Add(component => component.ChildContent, RoleEditor("auditors")));
+
+        cut.WaitForAssertion(() => Assert.Equal("Auditors-A", cut.Find("input[aria-label='Role name']").GetAttribute("value")));
+        cut.FindAll("[role='tab']").Single(tab => tab.TextContent.Contains("Advanced grants", StringComparison.OrdinalIgnoreCase)).Click();
+        cut.Find("button[aria-label='Edit advanced grant workflows/*:view']").Click();
+        cut.Find("input[aria-label='Edit advanced grant workflows/*:view']").Input("secrets/*:view");
+        Assert.Equal(1, permissionsA.ReachCalls);
+
+        permissionsA.ReachBlock = new TaskCompletionSource<PermissionReachResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Act: start Save so the pending grant edit awaits reach, then switch while that call is pending.
+        var save = cut.FindAll("button").Single(button => button.TextContent.Contains("Save changes", StringComparison.Ordinal)).ClickAsync();
+        cut.WaitForAssertion(() => Assert.Equal(2, permissionsA.ReachCalls));
+
+        access.Block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Url = BackendB;
+        cache.Invalidate();
+        await access.WaitForCallAsync(2);
+
+        permissionsA.ReachBlock.SetResult(new PermissionReachResponse { Resource = "secrets", Count = 0 });
+        await save;
+
+        // Assert
+        Assert.Equal(0, rolesA.UpdateCalls);
+        Assert.Equal(0, rolesB.UpdateCalls);
+    }
+
+    [Fact]
+    public async Task UserEditor_DeleteAfterEnvironmentSwitchDuringConfirm_DoesNotDeleteOnEitherBackend()
+    {
+        // Arrange
+        var usersA = new RecordingUsersApi
+        {
+            Users = [new UserSummary { Id = "user-1", Name = "Alice-A" }]
+        };
+        var usersB = new RecordingUsersApi
+        {
+            Users = [new UserSummary { Id = "user-1", Name = "Bob-B" }]
+        };
+        var backend = new SwitchableBackendApiClientProvider();
+        backend.Map(BackendA, usersA, EmptyRoles());
+        backend.Map(BackendB, usersB, EmptyRoles());
+        var access = new ControllableUserAccessService(ReadyUsers);
+        var cache = new TestPermissionSnapshotCache();
+        RegisterUserServices(access, backend, cache);
+        var dialogs = Render<MudDialogProvider>();
+
+        var cut = Render<UserAdministrationAccessBoundary>(parameters =>
+            parameters.Add(component => component.ChildContent, UserEditor("user-1")));
+
+        cut.WaitForAssertion(() => Assert.Contains("Alice-A", cut.Markup));
+        cut.FindAll("button").Single(button => button.TextContent.Trim() == "Delete user").Click();
+        dialogs.WaitForAssertion(() => Assert.Contains("Delete Alice-A?", dialogs.Markup));
+
+        // Act: switch between the confirm dialog and the delete.
+        access.Block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Url = BackendB;
+        cache.Invalidate();
+        await access.WaitForCallAsync(2);
+
+        await dialogs.InvokeAsync(() =>
+            dialogs.FindAll("button").Single(button => button.TextContent.Trim() == "Delete").Click());
+
+        // Assert
+        Assert.Equal(0, usersA.DeleteCalls);
+        Assert.Equal(0, usersB.DeleteCalls);
+    }
+
+    [Fact]
+    public async Task UserEditor_UpdateAfterEnvironmentSwitch_DoesNotSendThePreviousDraftToTheNewBackend()
+    {
+        // Arrange
+        var usersA = new RecordingUsersApi
+        {
+            Users = [new UserSummary { Id = "user-1", Name = "Alice-A" }]
+        };
+        var usersB = new RecordingUsersApi
+        {
+            Users = [new UserSummary { Id = "user-1", Name = "Bob-B" }]
+        };
+        var backend = new SwitchableBackendApiClientProvider();
+        backend.Map(BackendA, usersA, EmptyRoles());
+        backend.Map(BackendB, usersB, EmptyRoles());
+        var access = new ControllableUserAccessService(ReadyUsers);
+        var cache = new TestPermissionSnapshotCache();
+        RegisterUserServices(access, backend, cache);
+
+        var cut = Render<UserAdministrationAccessBoundary>(parameters =>
+            parameters.Add(component => component.ChildContent, UserEditor("user-1")));
+
+        cut.WaitForAssertion(() => Assert.Contains("Alice-A", cut.Markup));
+        cut.FindAll("input[type='password']")[0].Change("from-a");
+
+        // Act: switch while the access re-check is in flight.
+        access.Block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Url = BackendB;
+        cache.Invalidate();
+        await access.WaitForCallAsync(2);
+
+        // Assert: mutations stay disabled, so the previous draft cannot be saved to B.
+        Assert.DoesNotContain(cut.FindAll("button"), button => button.TextContent.Contains("Save changes", StringComparison.Ordinal));
+        Assert.Equal(0, usersA.UpdateCalls);
+        Assert.Equal(0, usersB.UpdateCalls);
+
+        // Act: finish the re-check so the editor remounts against B, then Save.
+        access.Block.SetResult();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Bob-B", cut.Markup);
+            Assert.DoesNotContain("Alice-A", cut.Markup);
+        });
+
+        cut.FindAll("button").Single(button => button.TextContent.Contains("Save changes", StringComparison.Ordinal)).Click();
+
+        // Assert
+        cut.WaitForAssertion(() => Assert.Equal(1, usersB.UpdateCalls));
+        Assert.NotEqual("from-a", usersB.LastUpdate!.Password);
+        Assert.Equal(0, usersA.UpdateCalls);
+        Assert.Equal(0, usersA.CreateCalls);
+        Assert.Equal(0, usersB.CreateCalls);
+    }
+
     private void RegisterUserServices(
         IUserAdministrationAccessService access,
         IBackendApiClientProvider backend,
@@ -496,8 +656,15 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
             return Task.FromResult(new UserSummary { Id = id, Name = "updated" });
         }
 
-        public Task DeleteAsync(string id, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+        public int DeleteCalls { get; private set; }
+        public string? LastDeletedId { get; private set; }
+
+        public Task DeleteAsync(string id, CancellationToken cancellationToken = default)
+        {
+            DeleteCalls++;
+            LastDeletedId = id;
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class RecordingRolesApi : IRolesApi
@@ -536,11 +703,20 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
 
     private sealed class RecordingPermissionsApi : IPermissionsApi
     {
+        public TaskCompletionSource<PermissionReachResponse>? ReachBlock { get; set; }
+        public int ReachCalls { get; private set; }
+
         public Task<PermissionCatalogResponse> ListAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new PermissionCatalogResponse());
 
-        public Task<PermissionReachResponse> GetReachAsync(string resource, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new PermissionReachResponse { Resource = resource, Count = 0 });
+        public async Task<PermissionReachResponse> GetReachAsync(string resource, CancellationToken cancellationToken = default)
+        {
+            ReachCalls++;
+            if (ReachBlock != null)
+                return await ReachBlock.Task.WaitAsync(cancellationToken);
+
+            return new PermissionReachResponse { Resource = resource, Count = 0 };
+        }
     }
 
     private sealed class HarnessClipboard : IClipboard

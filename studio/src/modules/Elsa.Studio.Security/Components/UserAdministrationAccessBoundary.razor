@@ -1,4 +1,5 @@
 @using Elsa.Studio.Contracts
+@using Elsa.Studio.Security.Services
 @using Microsoft.Extensions.DependencyInjection
 @inject IUserAdministrationAccessService AccessService
 @inject IBackendApiClientProvider BackendApiClientProvider
@@ -87,10 +88,18 @@ else
             if (_access != null)
                 await InvokeAsync(StateHasChanged);
 
+            var backendUrl = BackendBoundWrite.CaptureUrl(BackendApiClientProvider);
             try
             {
-                _access = await AccessService.GetAsync(cancellationToken);
-                _checkedBackendUrl = BackendApiClientProvider.Url.AbsoluteUri;
+                var access = await AccessService.GetAsync(cancellationToken);
+                if (!BackendBoundWrite.StillOnCapturedBackend(BackendApiClientProvider, backendUrl))
+                {
+                    _reloadRequested = true;
+                    continue;
+                }
+
+                _access = access;
+                _checkedBackendUrl = backendUrl;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -98,8 +107,14 @@ else
             }
             catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
+                if (!BackendBoundWrite.StillOnCapturedBackend(BackendApiClientProvider, backendUrl))
+                {
+                    _reloadRequested = true;
+                    continue;
+                }
+
                 _access = UserAdministrationAccess.Unavailable;
-                _checkedBackendUrl = BackendApiClientProvider.Url.AbsoluteUri;
+                _checkedBackendUrl = backendUrl;
             }
             finally
             {

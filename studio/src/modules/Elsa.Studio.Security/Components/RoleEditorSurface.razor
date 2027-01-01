@@ -771,6 +771,7 @@ else
         if (!CanSave || _form == null || _saving)
             return;
 
+        var startedOn = BackendBoundWrite.CaptureUrl(ApiClientProvider);
         _saving = true;
         _saveError = null;
         try
@@ -788,6 +789,9 @@ else
 
             var permissions = RolePermissionAuthoring.NormalizePermissions(_direct.Concat(_advanced).Concat(_unresolved));
             var api = await ApiClientProvider.GetApiAsync<IRolesApi>(_lifetime.Token);
+            if (BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
+                return;
+
             if (_isCreate)
             {
                 var created = await api.CreateAsync(new CreateRoleRequest { Name = _name.Trim(), Permissions = permissions.ToArray() }, _lifetime.Token);
