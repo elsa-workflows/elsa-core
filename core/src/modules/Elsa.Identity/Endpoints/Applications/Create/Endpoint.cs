@@ -22,7 +22,8 @@ internal class Create(
     IApiKeyGenerator apiKeyGenerator,
     ISecretHasher secretHasher,
     IApplicationStore applicationStore,
-    IRoleAuthorizationService roleAuthorizationService)
+    IRoleAuthorizationService roleAuthorizationService,
+    ITenantAccessor tenantAccessor)
     : ElsaEndpoint<Request, Response>
 {
     /// <inheritdoc />
@@ -98,16 +99,17 @@ internal class Create(
     }
 
     /// <summary>
-    /// Finds an application owned by the current tenant whose name matches <paramref name="name"/> exactly.
-    /// Tenant-agnostic applications are visible to the tenant but owned by none, and the stores' per-tenant name
-    /// uniqueness lets a tenant hold its own application of the same name, so they do not count. <see cref="IApplicationStore.FindAsync"/>
-    /// returns one unordered row, which can be the <c>*</c> application and hide a real same-tenant duplicate.
+    /// Finds an application whose name matches <paramref name="name"/> exactly and would collide with the
+    /// application being created. A named tenant sees its own rows and <c>*</c> rows. Creating a <c>*</c>
+    /// application looks across every tenant.
     /// </summary>
     private async Task<Application?> FindSameNamedApplicationAsync(string name, CancellationToken cancellationToken)
     {
-        var applications = await applicationStore.FindManyAsync(new ApplicationFilter { Name = name }, cancellationToken);
-        return applications
-            .Where(x => x.TenantId != Tenant.AgnosticTenantId)
-            .FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
+        var applications = await applicationStore.FindManyAsync(new ApplicationFilter
+        {
+            Name = name,
+            TenantAgnostic = tenantAccessor.TenantId == Tenant.AgnosticTenantId
+        }, cancellationToken);
+        return applications.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
     }
 }

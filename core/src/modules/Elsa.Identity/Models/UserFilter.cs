@@ -21,6 +21,11 @@ public class UserFilter
     /// Gets or sets the tenant ID to filter for.
     /// </summary>
     public string? TenantId { get; set; }
+
+    /// <summary>
+    /// When set, the store ignores the ambient tenant filter so the query can see rows of every tenant.
+    /// </summary>
+    public bool TenantAgnostic { get; set; }
     
     /// <summary>
     /// Applies the filter to the specified queryable.

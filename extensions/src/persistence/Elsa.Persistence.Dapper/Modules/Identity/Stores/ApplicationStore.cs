@@ -5,6 +5,7 @@ using Elsa.Persistence.Dapper.Services;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
 using Elsa.Identity.Models;
+using Open.Linq.AsyncExtensions;
 
 namespace Elsa.Persistence.Dapper.Modules.Identity.Stores;
 
@@ -29,14 +30,14 @@ internal class DapperApplicationStore(Store<ApplicationRecord> store) : IApplica
     /// <inheritdoc />
     public async Task<Application?> FindAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
     {
-        var record = await store.FindAsync(query => ApplyFilter(query, filter), cancellationToken);
+        var record = await store.FindAsync(query => ApplyFilter(query, filter), filter.TenantAgnostic, cancellationToken);
         return record == null ? null : Map(record);
     }
 
     /// <inheritdoc />
     public async Task<IEnumerable<Application>> FindManyAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
     {
-        var records = await store.FindManyAsync(query => ApplyFilter(query, filter), cancellationToken).ToList();
+        var records = await store.FindManyAsync(query => ApplyFilter(query, filter), filter.TenantAgnostic, cancellationToken).ToList();
         return records.Select(Map);
     }
     

@@ -13,7 +13,7 @@ namespace Elsa.Identity.Services;
 /// <remarks>
 /// Ambient tenant is applied here rather than in callers.
 /// EF owns that via <c>SetTenantIdFilter</c> / <c>ApplyTenantId</c>; Memory must compensate.
-/// Application contracts have no TenantAgnostic flag, so isolation always applies (EF query filter).
+/// Isolation always applies unless <see cref="ApplicationFilter.TenantAgnostic"/> is set (EF <c>IgnoreQueryFilters</c>).
 /// </remarks>
 public class MemoryApplicationStore : IApplicationStore
 {
@@ -70,7 +70,7 @@ public class MemoryApplicationStore : IApplicationStore
     }
 
     private IQueryable<Application> Filter(IQueryable<Application> queryable, ApplicationFilter filter) =>
-        filter.Apply(queryable.WhereVisibleToTenant(_tenantAccessor.TenantId));
+        filter.Apply(queryable.WhereVisibleToTenant(_tenantAccessor.TenantId, filter.TenantAgnostic));
 
     private bool IsVisible(Entity entity) => TenantVisibility.IsVisible(entity.TenantId, _tenantAccessor.TenantId);
 

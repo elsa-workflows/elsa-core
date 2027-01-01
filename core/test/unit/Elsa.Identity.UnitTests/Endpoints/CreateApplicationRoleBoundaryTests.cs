@@ -101,9 +101,9 @@ public class CreateApplicationRoleBoundaryTests
     }
 
     [Fact]
-    public async Task ATenantAgnosticApplicationWithTheSameNameDoesNotBlockCreate()
+    public async Task CreateRejectsANameASharedApplicationAlreadyUses()
     {
-        // Arrange: FindManyAsync can return the * row first. It must not count as a same-tenant duplicate.
+        // Arrange
         _applicationStore.FindManyAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
             .Returns([new Application { Id = "shared", Name = "Application", TenantId = Tenant.AgnosticTenantId }]);
         var endpoint = CreateEndpoint();
@@ -112,8 +112,28 @@ public class CreateApplicationRoleBoundaryTests
         await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
 
         // Assert
-        Assert.Equal(StatusCodes.Status200OK, endpoint.HttpContext.Response.StatusCode);
-        await _applicationStore.Received(1).SaveAsync(Arg.Any<Application>(), Arg.Any<CancellationToken>());
+        Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
+        _identityGenerator.DidNotReceiveWithAnyArgs().GenerateId();
+        await _applicationStore.DidNotReceiveWithAnyArgs().SaveAsync(default!);
+    }
+
+    [Fact]
+    public async Task CreateRejectsANameAnyTenantAlreadyUsesWhenCreatingASharedApplication()
+    {
+        // Arrange
+        _applicationStore.FindManyAsync(
+                Arg.Is<ApplicationFilter>(filter => filter.Name == "Application" && filter.TenantAgnostic),
+                Arg.Any<CancellationToken>())
+            .Returns([new Application { Id = "existing", Name = "Application", TenantId = "tenant-a" }]);
+        var endpoint = CreateEndpoint(new TestTenantAccessor(Tenant.AgnosticTenantId));
+
+        // Act
+        await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
+        _identityGenerator.DidNotReceiveWithAnyArgs().GenerateId();
+        await _applicationStore.DidNotReceiveWithAnyArgs().SaveAsync(default!);
     }
 
     [Fact]
@@ -139,7 +159,12 @@ public class CreateApplicationRoleBoundaryTests
 
     private Create CreateEndpoint(params string[] callerPermissions)
     {
-        var roleStore = new MemoryRoleStore(_roles, new TestTenantAccessor("tenant-a"));
+        return CreateEndpoint(new TestTenantAccessor("tenant-a"), callerPermissions);
+    }
+
+    private Create CreateEndpoint(ITenantAccessor tenantAccessor, params string[] callerPermissions)
+    {
+        var roleStore = new MemoryRoleStore(_roles, tenantAccessor);
         var roleAuthorization = new RoleAuthorizationService(new StoreBasedRoleProvider(roleStore), new PermissionEvaluator());
         var claims = callerPermissions.Prepend(CreateApplicationPermission).Select(x => new Claim(PermissionNames.ClaimType, x));
         var user = new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
@@ -152,6 +177,7 @@ public class CreateApplicationRoleBoundaryTests
             _apiKeyGenerator,
             _secretHasher,
             _applicationStore,
-            roleAuthorization);
+            roleAuthorization,
+            tenantAccessor);
     }
 }

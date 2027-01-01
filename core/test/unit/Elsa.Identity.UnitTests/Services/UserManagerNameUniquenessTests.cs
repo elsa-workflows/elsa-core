@@ -67,14 +67,35 @@ public class UserManagerNameUniquenessTests
     }
 
     [Fact]
-    public async Task ATenantCanCreateItsOwnUserNamedLikeATenantAgnosticOne()
+    public async Task CreateUserRejectsANameASharedUserAlreadyUses()
     {
+        // Arrange
         await _userStore.SaveAsync(new User { Id = "platform-alice", Name = "alice", TenantId = Tenant.AgnosticTenantId });
 
-        var result = await _manager.CreateUserAsync("alice", "secret");
+        // Act
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateUserAsync("alice", "secret"));
 
-        Assert.Equal("tenant-a", result.User.TenantId);
-        Assert.Equal(2, (await _userStore.FindManyAsync(new() { Name = "alice" })).Count());
+        // Assert
+        Assert.Contains("already exists", exception.Message);
+        Assert.Equal("platform-alice", Assert.Single(await _userStore.FindManyAsync(new() { Name = "alice" })).Id);
+    }
+
+    [Fact]
+    public async Task CreateUserRejectsANameAnyTenantAlreadyUsesWhenCreatingASharedUser()
+    {
+        // Arrange
+        await _manager.CreateUserAsync("alice", "secret-a");
+
+        using (_tenantAccessor.PushContext(new Tenant { Id = Tenant.AgnosticTenantId, Name = "Shared" }))
+        {
+            // Act
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateUserAsync("alice", "secret-star"));
+
+            // Assert
+            Assert.Contains("already exists", exception.Message);
+        }
+
+        Assert.Equal("tenant-a", Assert.Single(await _userStore.FindManyAsync(new() { Name = "alice" })).TenantId);
     }
 
     [Fact]
