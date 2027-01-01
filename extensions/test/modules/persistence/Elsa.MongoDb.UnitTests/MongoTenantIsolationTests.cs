@@ -9,7 +9,7 @@ namespace Elsa.MongoDb.UnitTests;
 
 public sealed class MongoTenantIsolationTests : IAsyncLifetime
 {
-    private readonly MongoDbContainer _container = new MongoDbBuilder().WithImage("mongo:7.0.24").Build();
+    private readonly MongoDbContainer _container = MongoTestContainers.CreateStandalone();
     private readonly TestTenantAccessor _tenantAccessor = new();
     private MongoClient? _client;
     private MongoDbStore<WorkflowDefinition> _store = null!;
