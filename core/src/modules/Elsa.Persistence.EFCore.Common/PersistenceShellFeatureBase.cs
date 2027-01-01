@@ -3,6 +3,7 @@ using CShells.Features;
 using Elsa.Common.Entities;
 using Elsa.Extensions;
 using Elsa.Persistence.EFCore.EntityHandlers;
+using Elsa.Tenants.Extensions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -101,6 +102,7 @@ public abstract class PersistenceShellFeatureBase<TDbContext> : IShellFeature
         });
 
         // Tenant filtering and stamping, matching PersistenceFeatureBase. TryAddEnumerable because every persistence feature in the shell runs this.
+        services.TryAddTenancyStatus();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IEntitySavingHandler, ApplyTenantId>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IEntityModelCreatingHandler, SetTenantIdFilter>());
 

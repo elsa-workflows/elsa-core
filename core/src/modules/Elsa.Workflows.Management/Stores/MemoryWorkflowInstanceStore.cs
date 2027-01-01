@@ -7,6 +7,7 @@ using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Workflows.Management.Stores;
 
@@ -17,14 +18,31 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
 {
     private readonly MemoryStore<WorkflowInstance> _store;
     private readonly ITenantAccessor? _tenantAccessor;
+    private readonly bool _tenancyEnabled;
 
     /// <summary>
     /// Constructor.
     /// </summary>
     public MemoryWorkflowInstanceStore(MemoryStore<WorkflowInstance> store, ITenantAccessor? tenantAccessor = null)
+        : this(store, tenantAccessor, tenancyEnabled: true)
+    {
+    }
+
+    /// <summary>
+    /// Initializes the store with ambient tenant isolation and the host tenancy switch.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and delete ownership is not enforced.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MemoryWorkflowInstanceStore(MemoryStore<WorkflowInstance> store, ITenantAccessor tenantAccessor, ITenancyStatus? tenancyStatus = null)
+        : this(store, tenantAccessor, tenancyStatus?.IsEnabled == true)
+    {
+    }
+
+    private MemoryWorkflowInstanceStore(MemoryStore<WorkflowInstance> store, ITenantAccessor? tenantAccessor, bool tenancyEnabled)
     {
         _store = store;
         _tenantAccessor = tenantAccessor;
+        _tenancyEnabled = tenancyEnabled;
     }
 
     /// <inheritdoc />
@@ -176,7 +194,7 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
             var records = _store.List().AsQueryable();
             var scoped = _tenantAccessor == null
                 ? records.WhereVisibleToTenant(CurrentTenantId)
-                : records.WhereOwnedByTenant(_tenantAccessor);
+                : records.WhereOwnedByTenant(_tenantAccessor, _tenancyEnabled);
             var query = filter.Apply(scoped);
             var count = _store.DeleteMany(query, x => x.Id);
             return ValueTask.FromResult(count);

@@ -23,6 +23,7 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     private readonly IWorkflowStateExtractor workflowStateExtractor;
     private readonly IWorkflowStateSerializer workflowStateSerializer;
     private readonly ITenantAccessor? tenantAccessor;
+    private readonly bool tenancyEnabled;
 
     // SQL providers bind each ID as a parameter; stay under the ~2,100 parameter limit.
     private const int BatchSize = 500;
@@ -43,7 +44,9 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     }
 
     /// <summary>
-    /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership.
+    /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership
+    /// and <paramref name="tenancyStatus"/> for whether ownership is enforced.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and ownership checks pass for every instance.
     /// </summary>
     [ActivatorUtilitiesConstructor]
     public WorkflowInstanceManager(
@@ -53,7 +56,8 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
         WorkflowStateMapper workflowStateMapper,
         IWorkflowStateExtractor workflowStateExtractor,
         IWorkflowStateSerializer workflowStateSerializer,
-        ITenantAccessor tenantAccessor)
+        ITenantAccessor tenantAccessor,
+        ITenancyStatus? tenancyStatus = null)
     {
         this.store = store;
         this.workflowInstanceFactory = workflowInstanceFactory;
@@ -62,6 +66,7 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
         this.workflowStateExtractor = workflowStateExtractor;
         this.workflowStateSerializer = workflowStateSerializer;
         this.tenantAccessor = tenantAccessor;
+        tenancyEnabled = tenancyStatus?.IsEnabled == true;
     }
 
     /// <inheritdoc />
@@ -221,5 +226,5 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     }
 
     private bool Owns(string? tenantId) =>
-        TenantVisibility.CanWrite(tenantId, tenantAccessor, typeof(WorkflowInstance));
+        TenantVisibility.CanWrite(tenantId, tenantAccessor, typeof(WorkflowInstance), tenancyEnabled);
 }

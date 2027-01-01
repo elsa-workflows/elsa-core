@@ -22,7 +22,7 @@ public class DefaultActivityExecutionManagerTests
         var tenantAccessor = new TestTenantAccessor("tenant-a");
         var store = new MemoryActivityExecutionStore(backing, tenantAccessor);
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new DefaultActivityExecutionManager(store, notifications, tenantAccessor);
+        var manager = new DefaultActivityExecutionManager(store, notifications, tenantAccessor, TenancyOn);
 
         var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
 
@@ -67,7 +67,7 @@ public class DefaultActivityExecutionManagerTests
         var tenantAccessor = new TestTenantAccessor("tenant-a");
         var store = new MemoryActivityExecutionStore(backing, tenantAccessor);
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new DefaultActivityExecutionManager(store, notifications, tenantAccessor);
+        var manager = new DefaultActivityExecutionManager(store, notifications, tenantAccessor, TenancyOn);
 
         long deleted;
         using (SharedTenantWriteScope.Enter<ActivityExecutionRecord>())
@@ -92,7 +92,7 @@ public class DefaultActivityExecutionManagerTests
         store.DeleteManyAsync(Arg.Any<ActivityExecutionRecordFilter>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => (long)callInfo.Arg<ActivityExecutionRecordFilter>().Ids!.Count);
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new DefaultActivityExecutionManager(store, notifications, TestTenantAccessor.Default);
+        var manager = new DefaultActivityExecutionManager(store, notifications, TestTenantAccessor.Default, TenancyOn);
 
         var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
 
@@ -115,4 +115,11 @@ public class DefaultActivityExecutionManagerTests
             Status = ActivityStatus.Running,
             StartedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
         };
+
+    private static ITenancyStatus TenancyOn { get; } = new EnabledTenancyStatus();
+
+    private sealed class EnabledTenancyStatus : ITenancyStatus
+    {
+        public bool IsEnabled => true;
+    }
 }

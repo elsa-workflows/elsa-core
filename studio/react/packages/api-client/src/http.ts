@@ -1,4 +1,4 @@
-import type { ApiProblem } from "./types/common.js";
+import type { ApiProblem, ApiValidationError } from "./types/common.js";
 
 export type QueryValue = string | number | boolean | null | undefined | Array<string | number | boolean>;
 export type Query = Record<string, QueryValue>;
@@ -73,6 +73,7 @@ async function toProblem(res: Response): Promise<ApiProblem> {
     title: (obj.title as string) ?? (obj.message as string) ?? res.statusText ?? `HTTP ${res.status}`,
     detail: (obj.detail as string) ?? (typeof raw === "string" && raw ? raw : undefined),
     errors: obj.errors as Record<string, string[]> | undefined,
+    validationErrors: obj.validationErrors as ApiValidationError[] | undefined,
     raw,
   };
 }

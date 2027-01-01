@@ -64,20 +64,36 @@ public static class TenantVisibility
         tenantAccessor == null ? queryable : queryable.WhereVisibleToTenant(tenantAccessor.TenantId, tenantAgnostic);
 
     /// <summary>
+    /// Whether delete and replace ownership is enforced.
+    /// Off when multitenancy is disabled or the accessor is missing, matching EF
+    /// <c>WhereTenantCanWrite</c> (a no-op while <c>TenantsOptions.IsEnabled</c> is false).
+    /// </summary>
+    public static bool IsOwnershipEnforced(bool tenancyEnabled, ITenantAccessor? tenantAccessor) =>
+        tenancyEnabled && tenantAccessor != null;
+
+    /// <summary>
     /// Restricts <paramref name="queryable"/> to rows the writer may delete or replace.
     /// Unlike <see cref="WhereVisibleToTenant{T}(IQueryable{T}, string, bool)"/>, this excludes <c>*</c>
     /// for a named tenant unless a <see cref="SharedTenantWriteScope"/> is active for <typeparamref name="T"/>.
     /// When <paramref name="tenantAccessor"/> is null, tenancy is off and every row is returned.
     /// </summary>
     public static IQueryable<T> WhereOwnedByTenant<T>(this IQueryable<T> queryable, ITenantAccessor? tenantAccessor)
+        where T : Entity =>
+        queryable.WhereOwnedByTenant(tenantAccessor, tenancyEnabled: true);
+
+    /// <summary>
+    /// Restricts <paramref name="queryable"/> to rows the writer may delete or replace.
+    /// When <paramref name="tenancyEnabled"/> is false, every row is returned.
+    /// </summary>
+    public static IQueryable<T> WhereOwnedByTenant<T>(this IQueryable<T> queryable, ITenantAccessor? tenantAccessor, bool tenancyEnabled)
         where T : Entity
     {
-        if (tenantAccessor == null)
+        if (!IsOwnershipEnforced(tenancyEnabled, tenantAccessor))
         {
             return queryable;
         }
 
-        var tenant = tenantAccessor.TenantId;
+        var tenant = tenantAccessor!.TenantId;
         var canWriteShared = SharedTenantWriteScope.IsGranted(typeof(T));
         return queryable.Where(record =>
             record.TenantId == tenant
@@ -90,14 +106,21 @@ public static class TenantVisibility
     /// A null accessor is tenancy-off (always true). A <c>*</c> row is owned by an agnostic writer
     /// or while a <see cref="SharedTenantWriteScope"/> is active for <paramref name="entityType"/>.
     /// </summary>
-    public static bool CanWrite(string? entityTenantId, ITenantAccessor? tenantAccessor, Type entityType)
+    public static bool CanWrite(string? entityTenantId, ITenantAccessor? tenantAccessor, Type entityType) =>
+        CanWrite(entityTenantId, tenantAccessor, entityType, tenancyEnabled: true);
+
+    /// <summary>
+    /// Whether the writer may delete or replace a row with <paramref name="entityTenantId"/>.
+    /// When <paramref name="tenancyEnabled"/> is false, every row is writable.
+    /// </summary>
+    public static bool CanWrite(string? entityTenantId, ITenantAccessor? tenantAccessor, Type entityType, bool tenancyEnabled)
     {
-        if (tenantAccessor == null)
+        if (!IsOwnershipEnforced(tenancyEnabled, tenantAccessor))
         {
             return true;
         }
 
-        if (CanReplace(entityTenantId, tenantAccessor.TenantId))
+        if (CanReplace(entityTenantId, tenantAccessor!.TenantId))
         {
             return true;
         }

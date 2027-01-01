@@ -103,6 +103,7 @@ public sealed class RoleAdministrationAccessBoundaryTests : BunitContext, IAsync
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddMudServices();
+        Services.AddSingleton<IBackendApiClientProvider>(new StaticBackendApiClientProvider());
     }
 
     [Fact]
@@ -245,6 +246,7 @@ public sealed class UserAdministrationAccessBoundaryTests : BunitContext, IAsync
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddMudServices();
+        Services.AddSingleton<IBackendApiClientProvider>(new StaticBackendApiClientProvider());
     }
 
     [Fact]

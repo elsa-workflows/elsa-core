@@ -3,7 +3,6 @@ using Elsa.Common.Models;
 using Elsa.Workflows.Api.Security;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Runtime;
-using Elsa.Workflows.State;
 using FastEndpoints;
 using Microsoft.AspNetCore.Http;
 
@@ -90,33 +89,19 @@ internal static class WorkflowExecutionHelper
         
         var workflowClient = await workflowRuntime.CreateClientAsync(instanceId, cancellationToken);
 
-        if (startResponse.SubStatus == WorkflowSubStatus.Faulted)
+        // A faulted workflow is a completed result, not an endpoint failure. Return the same 200 +
+        // workflowState body as a successful run; clients inspect status/subStatus and incidents.
+        if (!httpContext.Response.HasStarted)
         {
-            var workflowState = await workflowClient.ExportStateAsync(cancellationToken);
-            await HandleFaultAsync(workflowState, apiSerializer, httpContext, cancellationToken);
-        }
-        else
-        {
-            if (!httpContext.Response.HasStarted)
+            httpContext.Response.Headers.Append("x-elsa-response", "true");
+            if (httpContext.Response.StatusCode == StatusCodes.Status200OK)
             {
-                httpContext.Response.Headers.Append("x-elsa-response", "true");
-                if (httpContext.Response.StatusCode == StatusCodes.Status200OK)
-                {
-                    var workflowState = await workflowClient.ExportStateAsync(cancellationToken);
-                    var response = apiSerializer.Serialize(new Response(workflowState));
-                    httpContext.Response.ContentType = MediaTypeNames.Application.Json;
-                    await httpContext.Response.WriteAsync(response, cancellationToken);
-                }
+                var workflowState = await workflowClient.ExportStateAsync(cancellationToken);
+                var response = apiSerializer.Serialize(new Response(workflowState));
+                httpContext.Response.ContentType = MediaTypeNames.Application.Json;
+                await httpContext.Response.WriteAsync(response, cancellationToken);
             }
         }
-    }
-
-    private static async Task HandleFaultAsync(WorkflowState workflowState, IApiSerializer apiSerializer, HttpContext httpContext, CancellationToken cancellationToken)
-    {
-        var faultedResponse = apiSerializer.Serialize(new Response(workflowState));
-        httpContext.Response.ContentType = MediaTypeNames.Application.Json;
-        httpContext.Response.StatusCode = StatusCodes.Status500InternalServerError;
-        await httpContext.Response.WriteAsync(faultedResponse, cancellationToken);
     }
 
     private static async Task SendScriptAuthorizationFailureAsync(HttpContext httpContext, WorkflowDefinitionScriptAuthorizationResult result, CancellationToken cancellationToken)

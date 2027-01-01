@@ -135,7 +135,7 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
         };
     }
 
-    private async Task OnTimerElapsedAsync()
+    internal async Task OnTimerElapsedAsync()
     {
         _timer?.Dispose();
         _timer = null;
@@ -168,12 +168,18 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
                 acquired = await _executionSemaphore.WaitAsync(0, cancellationToken);
                 if (!acquired) return;
                 _executing = true;
-                await ScheduledTaskTenant.SendAsync(scope.ServiceProvider, _task, _tenant, cancellationToken);
-
-                if (_cancellationRequested)
+                try
                 {
-                    _cancellationRequested = false;
-                    _cancellationTokenSource.Cancel();
+                    await ScheduledTaskTenant.SendAsync(scope.ServiceProvider, _task, _tenant, cancellationToken);
+                }
+                finally
+                {
+                    // Apply a deferred cancellation even if the command failed; otherwise the request is lost.
+                    if (_cancellationRequested && !_disposed)
+                    {
+                        _cancellationRequested = false;
+                        _cancellationTokenSource.Cancel();
+                    }
                 }
             }
             catch (Exception e)
@@ -182,9 +188,13 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
             }
             finally
             {
-                _executing = false;
-                if (acquired && !_disposed)
-                    _executionSemaphore.Release();
+                // A tick that did not acquire the semaphore must not clear the flag of the execution that holds it.
+                if (acquired)
+                {
+                    _executing = false;
+                    if (!_disposed)
+                        _executionSemaphore.Release();
+                }
             }
         }
     }

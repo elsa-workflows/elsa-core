@@ -260,6 +260,68 @@ public class ScheduledCronTaskTests : IDisposable
             Arg.Any<Func<object, Exception?, string>>());
     }
 
+    [Fact]
+    public async Task Cancel_AfterOverlappingTick_DefersCancellationUntilExecutionCompletes()
+    {
+        // Arrange - a due cron task whose command stays in flight until the test completes it.
+        SetupSystemClock(DefaultNow);
+        SetupCronParser(DefaultNow);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _commandSender
+            .SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                started.TrySetResult(call.Arg<CancellationToken>());
+                return finish.Task;
+            });
+        var task = CreateScheduledTask();
+        var executionToken = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = executionToken.Register(() => cancelled.TrySetResult());
+
+        // Act - a second tick finds the semaphore taken, then the schedule is cancelled.
+        await task.OnTimerElapsedAsync();
+        task.Cancel();
+
+        // Assert - the running execution is not cancelled; the cancellation is applied once it completes.
+        Assert.False(executionToken.IsCancellationRequested);
+        finish.SetResult();
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await _commandSender.Received(1).SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Cancel_WhenRunningCommandFails_StopsSchedule()
+    {
+        // Arrange - a due cron task whose command stays in flight until the test fails it.
+        SetupSystemClock(DefaultNow);
+        SetupCronParser(DefaultNow);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _commandSender
+            .SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                started.TrySetResult(call.Arg<CancellationToken>());
+                return finish.Task;
+            });
+        var task = CreateScheduledTask();
+        var executionToken = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = executionToken.Register(() => cancelled.TrySetResult());
+
+        // Act - the schedule is cancelled during the execution, and then the command fails when the next run is already due.
+        task.Cancel();
+        Assert.False(executionToken.IsCancellationRequested);
+        finish.SetException(new InvalidOperationException("command failed"));
+
+        // Assert - the deferred cancellation is applied, so the task does not run again.
+        await Task.Delay(100);
+        await _commandSender.Received(1).SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>());
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     private async Task WaitForErrorLoggedAsync()
     {
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);

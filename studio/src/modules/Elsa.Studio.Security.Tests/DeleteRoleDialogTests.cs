@@ -1,4 +1,5 @@
 using Bunit;
+using Elsa.Studio.Contracts;
 using Elsa.Studio.Security.Contracts;
 using Elsa.Studio.Security.Models;
 using Elsa.Studio.Security.Components;
@@ -22,6 +23,7 @@ public sealed class DeleteRoleDialogTests : BunitContext, IAsyncLifetime
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddMudServices();
+        Services.AddSingleton<IBackendApiClientProvider>(new StaticBackendApiClientProvider());
     }
 
     [Fact]
