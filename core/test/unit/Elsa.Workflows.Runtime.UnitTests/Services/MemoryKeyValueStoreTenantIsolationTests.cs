@@ -164,6 +164,24 @@ public class MemoryKeyValueStoreTenantIsolationTests
         Assert.Null(backing.FindById("kv-star"));
     }
 
+    [Fact(DisplayName = "SaveAsync lets a named tenant insert * while SharedTenantWriteScope is active")]
+    public async Task SaveAsync_WhenSharedTenantWriteScope_NamedTenantCanInsertAgnosticRow()
+    {
+        var backing = new MemoryStore<SerializedKeyValuePair>();
+        var store = new MemoryKeyValueStore(backing, new TestTenantAccessor("tenant-a"));
+        var pair = Pair("kv-star", "star", Tenant.AgnosticTenantId);
+
+        using (SharedTenantWriteScope.Enter<SerializedKeyValuePair>())
+        {
+            await store.SaveAsync(pair, CancellationToken.None);
+        }
+
+        var stored = backing.FindById("kv-star");
+        Assert.NotNull(stored);
+        Assert.Equal(Tenant.AgnosticTenantId, stored.TenantId);
+        Assert.Equal(Tenant.AgnosticTenantId, pair.TenantId);
+    }
+
     [Fact(DisplayName = "FindManyAsync on the default tenant includes null TenantId rows")]
     public async Task FindManyAsync_WhenAmbientIsDefault_IncludesNullTenantId()
     {

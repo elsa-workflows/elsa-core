@@ -163,6 +163,51 @@ public class TenantVisibilityTests
         Assert.Equal("The record belongs to a different tenant.", ex.Message);
     }
 
+    [Fact]
+    public void GetWriteTenant_WhenSharedTenantWriteScope_AllowsAgnostic()
+    {
+        var record = Entity(Tenant.AgnosticTenantId);
+
+        using (SharedTenantWriteScope.Enter<TestEntity>())
+        {
+            Assert.Equal(Tenant.AgnosticTenantId, TenantVisibility.GetWriteTenant(record, new TestTenantAccessor("tenant-a")));
+        }
+    }
+
+    [Fact]
+    public void GetWriteTenant_WhenAmbientIsAgnostic_AllowsAgnosticWithoutScope()
+    {
+        var record = Entity(Tenant.AgnosticTenantId);
+
+        Assert.Equal(
+            Tenant.AgnosticTenantId,
+            TenantVisibility.GetWriteTenant(record, new TestTenantAccessor(Tenant.AgnosticTenantId)));
+    }
+
+    [Fact]
+    public void ClaimWrite_WhenTenancyOff_KeepsIncomingTenant()
+    {
+        var existing = new TestEntity { Id = "row", TenantId = null };
+        var record = new TestEntity { Id = "row", TenantId = "tenant-a" };
+        var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        TenantVisibility.ClaimWrite(record, existing, tenantAccessor: null, tenantIdsById, _ => new InvalidOperationException("conflict"));
+
+        Assert.Equal("tenant-a", record.TenantId);
+    }
+
+    [Fact]
+    public void ClaimWriteKeepingStoredTenant_WhenTenancyOff_KeepsExistingTenant()
+    {
+        var existing = new TestEntity { Id = "row", TenantId = null };
+        var record = new TestEntity { Id = "row", TenantId = "tenant-a" };
+        var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        TenantVisibility.ClaimWriteKeepingStoredTenant(record, existing, tenantAccessor: null, tenantIdsById, _ => new InvalidOperationException("conflict"));
+
+        Assert.Null(record.TenantId);
+    }
+
     private static TestEntity Entity(string? tenantId) => new()
     {
         Id = tenantId ?? "null",

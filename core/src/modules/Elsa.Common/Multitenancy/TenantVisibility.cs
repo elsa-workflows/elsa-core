@@ -108,7 +108,10 @@ public static class TenantVisibility
     /// <summary>
     /// Tenant to stamp on a write. When <paramref name="tenantAccessor"/> is null, tenancy is off
     /// and the record's <see cref="Entity.TenantId"/> is kept. Otherwise a missing tenant is stamped
-    /// with the ambient tenant, and a mismatch (including a named tenant writing <c>*</c>) throws.
+    /// with the ambient tenant, and a mismatch throws. A named tenant may write <c>*</c> only while
+    /// a <see cref="SharedTenantWriteScope"/> is active for the entity type (EF
+    /// <c>ApplyTenantId</c> at
+    /// core/src/modules/Elsa.Persistence.EFCore.Common/EntityHandlers/ApplyTenantId.cs:37).
     /// </summary>
     public static string? GetWriteTenant(Entity record, ITenantAccessor? tenantAccessor)
     {
@@ -118,6 +121,18 @@ public static class TenantVisibility
         }
 
         var tenant = tenantAccessor.TenantId;
+        if (record.TenantId == Tenant.AgnosticTenantId)
+        {
+            // Agnostic ambient already owns '*'. A named tenant needs SharedTenantWriteScope
+            // for this CLR type (EF ApplyTenantId canWriteShared).
+            if (!CanWrite(record.TenantId, tenantAccessor, record.GetType()))
+            {
+                throw new InvalidOperationException("The record belongs to a different tenant.");
+            }
+
+            return Tenant.AgnosticTenantId;
+        }
+
         if (record.TenantId != null && record.TenantId != tenant)
         {
             throw new InvalidOperationException("The record belongs to a different tenant.");
@@ -132,7 +147,7 @@ public static class TenantVisibility
     /// </summary>
     public static void DemandOwner(Entity? record, ITenantAccessor? tenantAccessor)
     {
-        if (record != null && tenantAccessor != null && !CanReplace(record.TenantId, tenantAccessor.TenantId))
+        if (record != null && !CanWrite(record.TenantId, tenantAccessor, record.GetType()))
         {
             throw new InvalidOperationException("The record belongs to a different tenant.");
         }
@@ -142,25 +157,46 @@ public static class TenantVisibility
     /// Stamps the write tenant and refuses a replace that would take a row from another tenant
     /// or from <c>*</c>. A repeated ID in one batch is an update of the row established by the
     /// earlier item, even when that row was absent before the batch started.
-    /// When <paramref name="protectWhenTenancyOff"/> is true and the accessor is null, an
-    /// existing-row check still runs (memory alteration stores). Runtime callers leave it false
-    /// so tenancy-off stays as on main.
+    /// When the accessor is null, tenancy is off and existing-row ownership is not checked
+    /// (runtime stores). Alteration stores use <see cref="ClaimWriteKeepingStoredTenant"/>.
     /// </summary>
     public static void ClaimWrite(
         Entity record,
         Entity? existing,
         ITenantAccessor? tenantAccessor,
         IDictionary<string, string?> tenantIdsById,
+        Func<string, InvalidOperationException> conflict) =>
+        ClaimWriteCore(record, existing, tenantAccessor, tenantIdsById, conflict, keepStoredTenantWhenTenancyOff: false);
+
+    /// <summary>
+    /// Memory alteration stores used this check even with no accessor: refuse a disallowed replace
+    /// and keep the stored <see cref="Entity.TenantId"/>. Runtime <see cref="ClaimWrite"/> leaves
+    /// that path off so tenancy-off stays as on main.
+    /// </summary>
+    public static void ClaimWriteKeepingStoredTenant(
+        Entity record,
+        Entity? existing,
+        ITenantAccessor? tenantAccessor,
+        IDictionary<string, string?> tenantIdsById,
+        Func<string, InvalidOperationException> conflict) =>
+        ClaimWriteCore(record, existing, tenantAccessor, tenantIdsById, conflict, keepStoredTenantWhenTenancyOff: true);
+
+    private static void ClaimWriteCore(
+        Entity record,
+        Entity? existing,
+        ITenantAccessor? tenantAccessor,
+        IDictionary<string, string?> tenantIdsById,
         Func<string, InvalidOperationException> conflict,
-        bool protectWhenTenancyOff = false)
+        bool keepStoredTenantWhenTenancyOff)
     {
-        // Unconditional so a named tenant cannot insert '*'. Matches EF ApplyTenantId
+        // Stamps the write tenant. A named tenant may insert '*' only while SharedTenantWriteScope
+        // is granted, matching EF ApplyTenantId
         // (core/src/modules/Elsa.Persistence.EFCore.Common/EntityHandlers/ApplyTenantId.cs:37).
         record.TenantId = GetWriteTenant(record, tenantAccessor);
 
         if (tenantAccessor == null)
         {
-            if (protectWhenTenancyOff)
+            if (keepStoredTenantWhenTenancyOff)
             {
                 ProtectExisting(record, existing, tenantIdsById, conflict, Tenant.DefaultTenantId);
             }
@@ -170,7 +206,7 @@ public static class TenantVisibility
 
         if (tenantIdsById.TryGetValue(record.Id, out var stagedTenantId))
         {
-            if (!CanReplace(stagedTenantId, tenantAccessor.TenantId))
+            if (!CanWrite(stagedTenantId, tenantAccessor, record.GetType()))
             {
                 throw conflict(record.Id);
             }
@@ -183,7 +219,7 @@ public static class TenantVisibility
 
         if (existing != null)
         {
-            if (!CanReplace(existing.TenantId, tenantAccessor.TenantId))
+            if (!CanWrite(existing.TenantId, tenantAccessor, record.GetType()))
             {
                 throw conflict(record.Id);
             }
@@ -197,8 +233,7 @@ public static class TenantVisibility
 
     /// <summary>
     /// Memory alteration stores used this check even with no accessor: refuse a disallowed replace
-    /// and keep the stored <see cref="Entity.TenantId"/>. Runtime ClaimWrite leaves this path off
-    /// so tenancy-off stays as on main.
+    /// and keep the stored <see cref="Entity.TenantId"/>.
     /// </summary>
     private static void ProtectExisting(
         Entity record,

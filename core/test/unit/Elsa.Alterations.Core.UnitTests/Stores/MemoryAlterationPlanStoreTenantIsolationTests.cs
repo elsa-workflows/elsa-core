@@ -199,6 +199,24 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
         Assert.Null(backing.FindById("plan-star"));
     }
 
+    [Fact(DisplayName = "SaveAsync lets a named tenant insert * while SharedTenantWriteScope is active")]
+    public async Task SaveAsync_WhenSharedTenantWriteScope_NamedTenantCanInsertAgnosticRow()
+    {
+        var backing = new MemoryStore<AlterationPlan>();
+        var store = CreateStore("tenant-a", backing);
+        var plan = Plan("plan-star", Tenant.AgnosticTenantId);
+
+        using (SharedTenantWriteScope.Enter<AlterationPlan>())
+        {
+            await store.SaveAsync(plan);
+        }
+
+        var stored = backing.FindById("plan-star");
+        Assert.NotNull(stored);
+        Assert.Equal(Tenant.AgnosticTenantId, stored.TenantId);
+        Assert.Equal(Tenant.AgnosticTenantId, plan.TenantId);
+    }
+
     [Fact(DisplayName = "CountAsync on the default tenant includes null TenantId rows")]
     public async Task CountAsync_WhenAmbientIsDefault_IncludesNullTenantId()
     {
