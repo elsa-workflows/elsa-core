@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Elsa.Authorization;
+using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Endpoints.Applications.Create;
@@ -41,6 +42,7 @@ public class CreateApplicationRoleBoundaryTests
         _secretGenerator.Generate().Returns("generated-secret");
         _apiKeyGenerator.Generate("client-1").Returns("generated-key");
         _secretHasher.HashSecret(Arg.Any<string>()).Returns(new HashedSecret([1], [2]));
+        _applicationStore.FindManyAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>()).Returns([]);
     }
 
     [Theory]
@@ -84,9 +86,85 @@ public class CreateApplicationRoleBoundaryTests
             Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task DuplicateNameInTheSameTenantIsConflictAndDoesNotGenerateCredentials()
+    {
+        _applicationStore.FindManyAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
+            .Returns([new Application { Id = "existing", Name = "Application", TenantId = "tenant-a" }]);
+        var endpoint = CreateEndpoint();
+
+        await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
+        _identityGenerator.DidNotReceiveWithAnyArgs().GenerateId();
+        await _applicationStore.DidNotReceiveWithAnyArgs().SaveAsync(default!);
+    }
+
+    [Fact]
+    public async Task CreateRejectsANameASharedApplicationAlreadyUses()
+    {
+        // Arrange
+        _applicationStore.FindManyAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
+            .Returns([new Application { Id = "shared", Name = "Application", TenantId = Tenant.AgnosticTenantId }]);
+        var endpoint = CreateEndpoint();
+
+        // Act
+        await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
+        _identityGenerator.DidNotReceiveWithAnyArgs().GenerateId();
+        await _applicationStore.DidNotReceiveWithAnyArgs().SaveAsync(default!);
+    }
+
+    [Fact]
+    public async Task CreateRejectsANameAnyTenantAlreadyUsesWhenCreatingASharedApplication()
+    {
+        // Arrange
+        _applicationStore.FindManyAsync(
+                Arg.Is<ApplicationFilter>(filter => filter.Name == "Application" && filter.TenantAgnostic),
+                Arg.Any<CancellationToken>())
+            .Returns([new Application { Id = "existing", Name = "Application", TenantId = "tenant-a" }]);
+        var endpoint = CreateEndpoint(new TestTenantAccessor(Tenant.AgnosticTenantId));
+
+        // Act
+        await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
+        _identityGenerator.DidNotReceiveWithAnyArgs().GenerateId();
+        await _applicationStore.DidNotReceiveWithAnyArgs().SaveAsync(default!);
+    }
+
+    [Fact]
+    public async Task ATenantAgnosticApplicationDoesNotHideASameTenantDuplicate()
+    {
+        // Arrange: the unordered * row comes first, then the tenant-owned duplicate.
+        _applicationStore.FindManyAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
+            .Returns(
+            [
+                new Application { Id = "shared", Name = "Application", TenantId = Tenant.AgnosticTenantId },
+                new Application { Id = "existing", Name = "Application", TenantId = "tenant-a" }
+            ]);
+        var endpoint = CreateEndpoint();
+
+        // Act
+        await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
+        _identityGenerator.DidNotReceiveWithAnyArgs().GenerateId();
+        await _applicationStore.DidNotReceiveWithAnyArgs().SaveAsync(default!);
+    }
+
     private Create CreateEndpoint(params string[] callerPermissions)
     {
-        var roleStore = new MemoryRoleStore(_roles, new TestTenantAccessor("tenant-a"));
+        return CreateEndpoint(new TestTenantAccessor("tenant-a"), callerPermissions);
+    }
+
+    private Create CreateEndpoint(ITenantAccessor tenantAccessor, params string[] callerPermissions)
+    {
+        var roleStore = new MemoryRoleStore(_roles, tenantAccessor);
         var roleAuthorization = new RoleAuthorizationService(new StoreBasedRoleProvider(roleStore), new PermissionEvaluator());
         var claims = callerPermissions.Prepend(CreateApplicationPermission).Select(x => new Claim(PermissionNames.ClaimType, x));
         var user = new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
@@ -99,6 +177,7 @@ public class CreateApplicationRoleBoundaryTests
             _apiKeyGenerator,
             _secretHasher,
             _applicationStore,
-            roleAuthorization);
+            roleAuthorization,
+            tenantAccessor);
     }
 }

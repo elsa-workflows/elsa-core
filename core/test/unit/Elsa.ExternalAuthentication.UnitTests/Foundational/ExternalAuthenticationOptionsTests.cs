@@ -11,6 +11,28 @@ namespace Elsa.ExternalAuthentication.UnitTests.Foundational;
 public class ExternalAuthenticationOptionsTests
 {
     [Fact]
+    public void HostAdministratorTenantIdsDefaultsToEmpty()
+    {
+        Assert.Empty(new ExternalAuthenticationOptions().HostAdministratorTenantIds);
+    }
+
+    [Fact]
+    public void BindsHostAdministratorTenantIdsFromConfiguration()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ExternalAuthentication:HostAdministratorTenantIds:0"] = ""
+            })
+            .Build();
+        var options = new ExternalAuthenticationOptions();
+
+        configuration.GetSection("ExternalAuthentication").Bind(options);
+
+        Assert.Equal([""], options.HostAdministratorTenantIds);
+    }
+
+    [Fact]
     public void BindsAuthenticationClientsFromConfiguration()
     {
         var configuration = new ConfigurationBuilder()

@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
 using Elsa.Identity.Options;
@@ -96,7 +97,7 @@ public class IdentityBootstrapDiagnostic(
             case ConfigurationBasedUserProvider:
             {
                 var users = services.GetService<IOptions<UsersOptions>>()?.Value.Users;
-                return FirstConfiguredUserPerNameCanSignIn(users);
+                return ResolvedConfiguredUserPerNameCanSignIn(users);
             }
             case AdminUserProvider:
             {
@@ -111,13 +112,21 @@ public class IdentityBootstrapDiagnostic(
     }
 
     /// <summary>
-    /// Login resolves a name to the first configured entry. A later duplicate that could sign in is never
-    /// reached, so it must not hide an empty store.
+    /// Login ranks configured entries with the same name the same way
+    /// <see cref="Elsa.Extensions.UserProviderExtensions.FindByNameAsync"/> does: a tenant-owned user wins
+    /// over a tenant-agnostic (<c>*</c>) user. Configuration order still decides among entries of the same
+    /// rank. A later duplicate that could sign in is never reached when that selected entry cannot, so it
+    /// must not hide an empty store.
     /// </summary>
-    private static bool FirstConfiguredUserPerNameCanSignIn(IEnumerable<User>? users) =>
+    private static bool ResolvedConfiguredUserPerNameCanSignIn(IEnumerable<User>? users) =>
         users?
             .GroupBy(static user => user.Name, StringComparer.Ordinal)
-            .Select(static group => group.First())
+            .Select(static group =>
+            {
+                return group
+                    .OrderBy(user => user.TenantId.NormalizeTenantId() == Tenant.AgnosticTenantId)
+                    .First();
+            })
             .Any(static user => CanSignInLocally(user)) == true;
 
     /// <summary>

@@ -23,6 +23,7 @@ public class LocalPasswordAttemptLimiterTests
     {
         var limiter = CreateLimiter(accountLimit: 1, sourceLimit: 10);
         var users = Substitute.For<IUserProvider>();
+        users.FindManyAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>()).Returns([]);
         var hasher = Substitute.For<ISecretHasher>();
         var first = Validator("192.0.2.1");
         var second = Validator("192.0.2.2");
@@ -33,7 +34,7 @@ public class LocalPasswordAttemptLimiterTests
 
         _now = _now.AddMinutes(1);
         var user = new User { Id = "user-1", Name = "alice", HashedPassword = "hash", HashedPasswordSalt = "salt" };
-        users.FindAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>()).Returns(user);
+        users.FindManyAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>()).Returns([user]);
         hasher.VerifySecret("correct", "hash", "salt", out _).Returns(true);
         Assert.Same(user, await second.ValidateAsync("alice", "correct"));
         Assert.Same(user, await second.ValidateAsync("alice", "correct"));

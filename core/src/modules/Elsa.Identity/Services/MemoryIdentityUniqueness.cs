@@ -22,7 +22,7 @@ internal static class MemoryIdentityUniqueness
     {
         var key = keySelector(entity);
         var existing = store.Find(candidate =>
-            candidate.TenantId == entity.TenantId
+            SameTenant(candidate.TenantId, entity.TenantId)
             && candidate.Id != entity.Id
             && keySelector(candidate) == key);
 
@@ -32,4 +32,12 @@ internal static class MemoryIdentityUniqueness
                 $"A {typeof(T).Name.ToLowerInvariant()} already exists with {keyName} '{key}' in tenant '{entity.TenantId}'.");
         }
     }
+
+    /// <summary>
+    /// A <c>NULL</c> and a <c>''</c> tenant ID both count as the default tenant, matching Dapper's COALESCE reads
+    /// and the unique-index pre-checks. Unique indexes themselves do not treat those values as equal on PostgreSQL,
+    /// SQLite or MySQL.
+    /// </summary>
+    private static bool SameTenant(string? left, string? right) =>
+        string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.Ordinal);
 }

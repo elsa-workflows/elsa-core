@@ -29,7 +29,9 @@ public class AdminUserInitializer(
 {
     public override async Task ExecuteAsync(CancellationToken cancellationToken)
     {
-        var adminUserName = options.Value.AdminUserName;
+        // UserManager.CreateUserAsync trims the name before save and duplicate-check, so the lookup must use the
+        // same value. A padded AdminUserName would otherwise miss on the next start and throw a duplicate-name error.
+        var adminUserName = options.Value.AdminUserName?.Trim();
         var adminPassword = options.Value.AdminPassword;
         var adminRoleName = options.Value.AdminRoleName;
         var adminRolePermissions = options.Value.AdminRolePermissions;

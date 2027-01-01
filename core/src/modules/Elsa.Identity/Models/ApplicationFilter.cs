@@ -21,6 +21,11 @@ public class ApplicationFilter
     /// Gets or sets the application name to filter for.
     /// </summary>
     public string? Name { get; set; }
+
+    /// <summary>
+    /// When set, the store ignores the ambient tenant filter so the query can see rows of every tenant.
+    /// </summary>
+    public bool TenantAgnostic { get; set; }
     
     /// <summary>
     /// Applies the filter to the specified queryable.
