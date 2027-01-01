@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
 using Elsa.Identity.Models;
@@ -13,16 +14,26 @@ public static class UserProviderExtensions
     /// <summary>
     /// Finds the user with the specified name.
     /// </summary>
+    /// <remarks>
+    /// Name lookups can see both the ambient tenant's own user and a tenant-agnostic (<c>*</c>) user with
+    /// the same name. The tenant-owned user is returned when both are visible. A <c>NULL</c> and a <c>''</c>
+    /// tenant ID both count as the default tenant, matching
+    /// <see cref="TenantsProviderExtensions.NormalizeTenantId"/>. When only one visible user matches, that
+    /// user is returned.
+    /// </remarks>
     /// <param name="userProvider">The user provider.</param>
     /// <param name="name">The name.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The user with the specified name.</returns>
-    public static Task<User?> FindByNameAsync(this IUserProvider userProvider, string name, CancellationToken cancellationToken = default)
+    public static async Task<User?> FindByNameAsync(this IUserProvider userProvider, string name, CancellationToken cancellationToken = default)
     {
-        return userProvider.FindAsync(new UserFilter
+        var users = (await userProvider.FindManyAsync(new UserFilter
         {
             Name = name
-        }, cancellationToken);
+        }, cancellationToken)).ToList();
+        var named = users.Where(user => string.Equals(user.Name, name, StringComparison.Ordinal)).ToList();
+        return named.FirstOrDefault(user => user.TenantId.NormalizeTenantId() != Tenant.AgnosticTenantId)
+            ?? named.FirstOrDefault();
     }
 
     /// <summary>

@@ -16,7 +16,8 @@ public class DefaultUserCredentialsValidatorTests
         var users = Substitute.For<IUserProvider>();
         var hasher = Substitute.For<ISecretHasher>();
         var user = accountExists ? new User { Id = "user-1", Name = "alice" } : null;
-        users.FindAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>()).Returns(user);
+        users.FindManyAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>())
+            .Returns(user is null ? [] : [user]);
         var validator = new DefaultUserCredentialsValidator(users, hasher);
 
         Assert.Null(await validator.ValidateAsync("alice", "candidate"));
