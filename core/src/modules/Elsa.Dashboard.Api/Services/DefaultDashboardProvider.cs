@@ -1,15 +1,32 @@
 using Elsa.Dashboard.Abstractions.Contracts;
 using Elsa.Dashboard.Abstractions.Models;
 using Elsa.Dashboard.Api.Authorization;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Elsa.Dashboard.Api.Services;
 
+[method: ActivatorUtilitiesConstructor]
 public class DefaultDashboardProvider(
     IEnumerable<IDashboardContributor> contributors,
     DashboardRangeResolver rangeResolver,
-    IHostEnvironment environment) : IDashboardProvider
+    IHostEnvironment environment,
+    ILogger<DefaultDashboardProvider> logger) : IDashboardProvider
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DefaultDashboardProvider"/> class without a logger.
+    /// </summary>
+    [Obsolete("Use the constructor that takes an ILogger instead. Removed in the next major version.")]
+    public DefaultDashboardProvider(
+        IEnumerable<IDashboardContributor> contributors,
+        DashboardRangeResolver rangeResolver,
+        IHostEnvironment environment)
+        : this(contributors, rangeResolver, environment, NullLogger<DefaultDashboardProvider>.Instance)
+    {
+    }
+
     public async Task<DashboardOverview> GetOverviewAsync(DashboardQuery query, CancellationToken cancellationToken = default)
     {
         var range = rangeResolver.Resolve(query.Range);
@@ -257,7 +274,7 @@ public class DefaultDashboardProvider(
         return results;
     }
 
-    private static async Task<T?> ExecuteContributorAsync<T>(
+    private async Task<T?> ExecuteContributorAsync<T>(
         IDashboardContributor contributor,
         Func<IDashboardContributor, Task<T>> action,
         CancellationToken cancellationToken)
@@ -270,8 +287,9 @@ public class DefaultDashboardProvider(
         {
             throw;
         }
-        catch
+        catch (Exception exception)
         {
+            logger.LogWarning(exception, "Dashboard contributor '{ContributorId}' failed.", contributor.Id);
             return default;
         }
     }

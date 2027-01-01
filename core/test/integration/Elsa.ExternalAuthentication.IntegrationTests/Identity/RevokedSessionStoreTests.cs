@@ -142,6 +142,30 @@ public sealed class SqliteRevokedSessionStoreTests : RevokedSessionStoreTests
     private ServiceProvider? _services;
     private IServiceScope? _scope;
 
+    [Fact]
+    public async Task AddOrExtendAsync_WhenExistingRowIsInvisibleToTheFilteredUpdate_ThrowsInsteadOfSpinning()
+    {
+        await using (var dbContext = await _services!.GetRequiredService<IDbContextFactory<IdentityElsaDbContext>>().CreateDbContextAsync())
+        {
+            dbContext.RevokedSessions.Add(Revocation("session-a", Now.AddHours(2)));
+            using (SharedTenantWriteScope.Enter<RevokedSession>())
+            {
+                await dbContext.SaveChangesAsync();
+            }
+
+            await dbContext.RevokedSessions.IgnoreQueryFilters()
+                .Where(x => x.Id == "session-a")
+                .ExecuteUpdateAsync(x => x.SetProperty(r => r.TenantId, "tenant-b"));
+        }
+
+        using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => Store.AddOrExtendAsync(Revocation("session-a", Now.AddHours(3))).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Contains("session-a", exception.Message);
+        Assert.Contains("after 3 attempts", exception.Message);
+    }
+
     // Another node's logout inserts a revocation of the same session after this one found none, just before its insert.
     [Theory]
     [InlineData(1)]
