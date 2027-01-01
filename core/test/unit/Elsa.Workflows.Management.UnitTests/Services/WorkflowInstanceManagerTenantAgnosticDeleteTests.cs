@@ -196,4 +196,67 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
             Arg.Is<WorkflowInstancesDeleted>(notification => notification.Ids.Single() == "i-star"),
             Arg.Any<CancellationToken>());
     }
+
+    [Fact(DisplayName = "DeleteAsync sends Deleting before the store delete, then Deleted when the store removes rows")]
+    public async Task DeleteAsync_SendsDeletingBeforeStoreDelete()
+    {
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.FindManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IEnumerable<WorkflowInstance>>([new WorkflowInstance { Id = "i-t1" }]));
+        store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(1));
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+
+        var deleted = await manager.DeleteAsync(new() { Id = "i-t1" });
+
+        Assert.True(deleted);
+        Received.InOrder(() =>
+        {
+            notifications.SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+            store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
+            notifications.SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Fact(DisplayName = "BulkDeleteAsync sends Deleting before the store delete, then Deleted when the store removes rows")]
+    public async Task BulkDeleteAsync_SendsDeletingBeforeStoreDelete()
+    {
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IEnumerable<WorkflowInstanceSummary>>([new WorkflowInstanceSummary { Id = "i-t1" }]));
+        store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(1));
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+
+        var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
+
+        Assert.Equal(1, deleted);
+        Received.InOrder(() =>
+        {
+            notifications.SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+            store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
+            notifications.SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Fact(DisplayName = "DeleteAsync still sends Deleting before the store delete when the store removes nothing")]
+    public async Task DeleteAsync_WhenStoreCountIsZero_SendsDeletingBeforeDeleteAndSkipsDeleted()
+    {
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.FindManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IEnumerable<WorkflowInstance>>([new WorkflowInstance { Id = "i-t1" }]));
+        store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(0));
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+
+        var deleted = await manager.DeleteAsync(new() { Id = "i-t1" });
+
+        Assert.False(deleted);
+        Received.InOrder(() =>
+        {
+            notifications.SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+            store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
+        });
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
+    }
 }

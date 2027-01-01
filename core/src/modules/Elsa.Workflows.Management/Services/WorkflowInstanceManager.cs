@@ -152,15 +152,15 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
         }
 
         var ids = owned.Select(instance => instance.Id).ToList();
+        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
         var count = await store.DeleteAsync(new WorkflowInstanceFilter { Ids = ids }, cancellationToken);
         if (count == 0)
         {
             return false;
         }
 
-        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
         await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
-        return true;
+        return count > 0;
     }
 
     /// <inheritdoc />
@@ -177,14 +177,13 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
             return 0;
         }
 
+        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
         var count = await store.DeleteAsync(new WorkflowInstanceFilter { Ids = ids }, cancellationToken);
-        if (count == 0)
+        if (count > 0)
         {
-            return 0;
+            await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
         }
 
-        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
-        await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
         return count;
     }
 
