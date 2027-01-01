@@ -256,6 +256,38 @@ public sealed class DapperUserApplicationNameUniquenessMigrationTests : IDisposa
     }
 
     [Fact]
+    public async Task TenantAgnosticFindHonorsExplicitTenantId()
+    {
+        MigrateUp(IdentityV3_13_Names);
+        InsertUser("user-a", "alice", "tenant-a");
+        InsertUser("user-b", "alice", "tenant-b");
+
+        var tenantAccessor = new RoleTestTenantAccessor();
+        var userStore = CreateUserStore(tenantAccessor);
+
+        using (tenantAccessor.PushContext(new Tenant { Id = "tenant-b" }))
+        {
+            var found = (await userStore.FindManyAsync(new()
+            {
+                Name = "alice",
+                TenantId = "tenant-a",
+                TenantAgnostic = true
+            })).ToList();
+
+            Assert.Equal("user-a", Assert.Single(found).Id);
+            Assert.Equal("tenant-a", found[0].TenantId);
+
+            var one = await userStore.FindAsync(new()
+            {
+                Name = "alice",
+                TenantId = "tenant-a",
+                TenantAgnostic = true
+            });
+            Assert.Equal("user-a", one?.Id);
+        }
+    }
+
+    [Fact]
     public void RollingBackTheMigrationDropsTheIndexes()
     {
         MigrateUp(IdentityV3_13_Names);

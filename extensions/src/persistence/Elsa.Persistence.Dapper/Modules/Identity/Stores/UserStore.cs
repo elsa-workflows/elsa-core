@@ -46,6 +46,7 @@ internal class DapperUserStore(Store<UserRecord> store) : IUserStore
         query
             .Is(nameof(UserRecord.Id), filter.Id)
             .Is(nameof(UserRecord.Name), filter.Name)
+            .Is(nameof(UserRecord.TenantId), filter.TenantId)
             ;
     }
 

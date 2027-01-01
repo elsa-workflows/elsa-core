@@ -27,6 +27,26 @@ public class MemoryUserStoreTenantIsolationTests
         Assert.DoesNotContain(found, x => x.Id == "user-b");
     }
 
+    [Fact(DisplayName = "Tenant-agnostic FindManyAsync with TenantId returns only that tenant's user")]
+    public async Task FindManyAsync_WhenTenantAgnosticAndTenantIdSet_ReturnsOnlyThatTenant()
+    {
+        var backing = new MemoryStore<User>();
+        var tenantA = new MemoryUserStore(backing, new TestTenantAccessor("tenant-a"));
+        var tenantB = new MemoryUserStore(backing, new TestTenantAccessor("tenant-b"));
+        await tenantA.SaveAsync(new User { Id = "user-a", Name = "alice", TenantId = "tenant-a" });
+        await tenantB.SaveAsync(new User { Id = "user-b", Name = "alice", TenantId = "tenant-b" });
+
+        var found = (await tenantB.FindManyAsync(new UserFilter
+        {
+            Name = "alice",
+            TenantId = "tenant-a",
+            TenantAgnostic = true
+        })).ToList();
+
+        Assert.Equal("user-a", Assert.Single(found).Id);
+        Assert.Equal("tenant-a", found[0].TenantId);
+    }
+
     [Fact(DisplayName = "FindAsync does not return another tenant's user")]
     public async Task FindAsync_WhenOtherTenant_ReturnsNull()
     {
