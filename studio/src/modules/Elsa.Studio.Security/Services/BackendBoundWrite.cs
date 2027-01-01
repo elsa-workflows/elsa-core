@@ -18,7 +18,9 @@ internal static class BackendBoundWrite
     public static bool TryAbort(IBackendApiClientProvider backend, string capturedUrl, ISnackbar snackbar)
     {
         if (StillOnCapturedBackend(backend, capturedUrl))
+        {
             return false;
+        }
 
         snackbar.Add(AbortedMessage, Severity.Info);
         return true;

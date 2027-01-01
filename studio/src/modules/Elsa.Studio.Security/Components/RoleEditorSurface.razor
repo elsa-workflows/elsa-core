@@ -790,7 +790,9 @@ else
             var permissions = RolePermissionAuthoring.NormalizePermissions(_direct.Concat(_advanced).Concat(_unresolved));
             var api = await ApiClientProvider.GetApiAsync<IRolesApi>(_lifetime.Token);
             if (BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
+            {
                 return;
+            }
 
             if (_isCreate)
             {

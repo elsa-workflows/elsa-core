@@ -713,7 +713,9 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
         {
             ReachCalls++;
             if (ReachBlock != null)
+            {
                 return await ReachBlock.Task.WaitAsync(cancellationToken);
+            }
 
             return new PermissionReachResponse { Resource = resource, Count = 0 };
         }

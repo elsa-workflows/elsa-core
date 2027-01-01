@@ -108,7 +108,9 @@ public partial class UserEditorSurface : IAsyncDisposable
         {
             var api = await ApiClientProvider.GetApiAsync<IUsersApi>(_lifetime.Token);
             if (!IsCurrentLoad(operationVersion) || BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
+            {
                 return;
+            }
 
             if (isNew)
             {
@@ -182,7 +184,9 @@ public partial class UserEditorSurface : IAsyncDisposable
         {
             var api = await ApiClientProvider.GetApiAsync<IUsersApi>(_lifetime.Token);
             if (!IsCurrentLoad(operationVersion) || BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
+            {
                 return;
+            }
             await api.DeleteAsync(operationId, _lifetime.Token);
             if (!IsCurrentLoad(operationVersion))
                 return;
