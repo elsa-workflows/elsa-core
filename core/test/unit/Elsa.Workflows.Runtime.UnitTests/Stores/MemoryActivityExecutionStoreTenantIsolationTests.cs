@@ -97,16 +97,16 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
     public async Task SaveAsync_WhenTenantIdBelongsToAnotherTenant_ThrowsAndWritesNothing()
     {
         // Arrange
-        var store = CreateStore("tenant-a");
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        var store = CreateStore("tenant-a", backing);
         var record = Record("ae-foreign", "tenant-b");
 
         // Act
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(record));
-        var found = await store.FindAsync(new ActivityExecutionRecordFilter { Id = "ae-foreign" });
 
         // Assert
         Assert.Equal("The record belongs to a different tenant.", ex.Message);
-        Assert.Null(found);
+        Assert.Null(backing.FindById("ae-foreign"));
     }
 
     [Fact(DisplayName = "SaveAsync refuses to overwrite another tenant's row by Id")]
