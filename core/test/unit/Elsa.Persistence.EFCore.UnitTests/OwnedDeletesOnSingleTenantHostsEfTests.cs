@@ -1,0 +1,250 @@
+using Elsa.Common;
+using Elsa.Common.Codecs;
+using Elsa.Common.Multitenancy;
+using Elsa.Common.Services;
+using Elsa.Mediator.Contracts;
+using Elsa.Persistence.EFCore.EntityHandlers;
+using Elsa.Persistence.EFCore.Extensions;
+using Elsa.Persistence.EFCore.Modules.Management;
+using Elsa.Persistence.EFCore.Modules.Runtime;
+using Elsa.Persistence.EFCore.Sqlite;
+using Elsa.Tenants.Options;
+using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Contracts;
+using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Mappers;
+using Elsa.Workflows.Management.Options;
+using Elsa.Workflows.Management.Services;
+using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Entities;
+using Elsa.Workflows.Runtime.Filters;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using NSubstitute;
+
+namespace Elsa.Persistence.EFCore.UnitTests;
+
+/// <summary>
+/// EF with <see cref="TenantsOptions.IsEnabled"/> false is the normal single-tenant host.
+/// <see cref="DefaultTenantAccessor"/> still comes from DI; deletes must see and remove host rows.
+/// </summary>
+public class OwnedDeletesOnSingleTenantHostsEfTests
+{
+    [Fact(DisplayName = "With EF tenancy off, BulkDeleteAsync deletes empty and null-tenant instances and returns the count")]
+    public async Task BulkDeleteAsync_WhenTenancyOff_DeletesEmptyAndNullTenantRows()
+    {
+        await using var harness = await EfHarness.CreateAsync();
+
+        // Arrange
+        harness.AssertTenancyOffAccessor();
+        await harness.SeedInstanceAsync("i-empty", "");
+        await harness.SeedInstanceAsync("i-null", null);
+        using var scope = harness.Services.CreateScope();
+        var manager = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceManager>();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+
+        var visible = (await store.SummarizeManyAsync(new WorkflowInstanceFilter())).Select(x => x.Id).Order().ToArray();
+        Assert.Equal(["i-empty", "i-null"], visible);
+
+        // Act
+        var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
+
+        // Assert
+        Assert.Equal(2, deleted);
+        Assert.Empty(await store.FindManyAsync(new WorkflowInstanceFilter()));
+        Assert.Empty(await harness.ListInstanceIdsIgnoringFiltersAsync());
+    }
+
+    [Fact(DisplayName = "With EF tenancy off, DeleteAsync deletes an empty-tenant instance matched by filter")]
+    public async Task DeleteAsync_WhenTenancyOff_DeletesEmptyTenantRowMatchedByFilter()
+    {
+        await using var harness = await EfHarness.CreateAsync();
+
+        // Arrange
+        harness.AssertTenancyOffAccessor();
+        await harness.SeedInstanceAsync("i-keep", "");
+        await harness.SeedInstanceAsync("i-delete", "");
+        using var scope = harness.Services.CreateScope();
+        var manager = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceManager>();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+
+        Assert.NotNull(await store.FindAsync(new WorkflowInstanceFilter { Id = "i-delete" }));
+
+        // Act
+        var deleted = await manager.DeleteAsync(new WorkflowInstanceFilter { Id = "i-delete" });
+
+        // Assert
+        Assert.True(deleted);
+        Assert.Equal(["i-keep"], await harness.ListInstanceIdsIgnoringFiltersAsync());
+    }
+
+    [Fact(DisplayName = "With EF tenancy off, DeleteManyAsync deletes empty and null-tenant activity records and returns the count")]
+    public async Task DeleteManyAsync_WhenTenancyOff_DeletesEmptyAndNullTenantActivityRows()
+    {
+        await using var harness = await EfHarness.CreateAsync();
+
+        // Arrange
+        harness.AssertTenancyOffAccessor();
+        await harness.SeedActivityAsync("ae-empty", "");
+        await harness.SeedActivityAsync("ae-null", null);
+        using var scope = harness.Services.CreateScope();
+        var manager = scope.ServiceProvider.GetRequiredService<IActivityExecutionManager>();
+        var store = scope.ServiceProvider.GetRequiredService<IActivityExecutionStore>();
+
+        var visible = (await store.FindManyAsync(new ActivityExecutionRecordFilter())).Select(x => x.Id).Order().ToArray();
+        Assert.Equal(["ae-empty", "ae-null"], visible);
+
+        // Act
+        var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
+
+        // Assert
+        Assert.Equal(2, deleted);
+        Assert.Empty(await store.FindManyAsync(new ActivityExecutionRecordFilter()));
+        Assert.Empty(await harness.ListActivityIdsIgnoringFiltersAsync());
+    }
+
+    private sealed class EfHarness : IAsyncDisposable
+    {
+        private readonly string _managementPath;
+        private readonly string _runtimePath;
+
+        private EfHarness(string managementPath, string runtimePath, ServiceProvider services)
+        {
+            _managementPath = managementPath;
+            _runtimePath = runtimePath;
+            Services = services;
+        }
+
+        public ServiceProvider Services { get; }
+
+        public static async Task<EfHarness> CreateAsync()
+        {
+            var managementPath = Path.Join(Path.GetTempPath(), $"elsa-tenancy-off-mgmt-{Guid.NewGuid():N}.db");
+            var runtimePath = Path.Join(Path.GetTempPath(), $"elsa-tenancy-off-rt-{Guid.NewGuid():N}.db");
+            var migrationsAssembly = typeof(ManagementDbContextFactory).Assembly;
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
+            services.Configure<TenantsOptions>(options => options.IsEnabled = false);
+            services.AddScoped<IEntitySavingHandler, ApplyTenantId>();
+            services.AddScoped<IEntityModelCreatingHandler, SetTenantIdFilter>();
+            services.AddSqliteEntityModelCreatingHandlers();
+            services.AddDbContextFactory<ManagementElsaDbContext>((_, builder) =>
+            {
+                builder.UseElsaSqlite(migrationsAssembly, $"Data Source={managementPath};Default Timeout=30");
+                builder.ReplaceService<IModelCacheKeyFactory, TenancyOffModelCacheKeyFactory>();
+            });
+            services.AddDbContextFactory<RuntimeElsaDbContext>((_, builder) =>
+            {
+                builder.UseElsaSqlite(migrationsAssembly, $"Data Source={runtimePath};Default Timeout=30");
+                builder.ReplaceService<IModelCacheKeyFactory, TenancyOffModelCacheKeyFactory>();
+            });
+            services.Decorate<IDbContextFactory<ManagementElsaDbContext>, TenantAwareDbContextFactory<ManagementElsaDbContext>>();
+            services.Decorate<IDbContextFactory<RuntimeElsaDbContext>, TenantAwareDbContextFactory<RuntimeElsaDbContext>>();
+            services.AddScoped<EntityStore<ManagementElsaDbContext, WorkflowInstance>>();
+            services.AddScoped<EntityStore<RuntimeElsaDbContext, ActivityExecutionRecord>>();
+            services.AddSingleton(Substitute.For<IWorkflowStateSerializer>());
+            services.AddSingleton<ICompressionCodecResolver>(_ => new CompressionCodecResolver([new None()]));
+            services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new ManagementOptions()));
+            services.AddSingleton(Substitute.For<IPayloadSerializer>());
+            services.AddScoped<IWorkflowInstanceStore, EFCoreWorkflowInstanceStore>();
+            services.AddScoped<IActivityExecutionStore, EFCoreActivityExecutionStore>();
+            services.AddScoped<IWorkflowInstanceManager, WorkflowInstanceManager>();
+            services.AddScoped<IActivityExecutionManager, DefaultActivityExecutionManager>();
+            services.AddSingleton(Substitute.For<IWorkflowInstanceFactory>());
+            services.AddSingleton(Substitute.For<INotificationSender>());
+            services.AddSingleton(new WorkflowStateMapper());
+            services.AddSingleton(Substitute.For<IWorkflowStateExtractor>());
+            var provider = services.BuildServiceProvider();
+
+            await using (var management = await provider.GetRequiredService<IDbContextFactory<ManagementElsaDbContext>>().CreateDbContextAsync())
+            {
+                await management.Database.EnsureCreatedAsync();
+            }
+            await using (var runtime = await provider.GetRequiredService<IDbContextFactory<RuntimeElsaDbContext>>().CreateDbContextAsync())
+            {
+                await runtime.Database.EnsureCreatedAsync();
+            }
+
+            return new(managementPath, runtimePath, provider);
+        }
+
+        public void AssertTenancyOffAccessor()
+        {
+            var accessor = Services.GetRequiredService<ITenantAccessor>();
+            Assert.IsType<DefaultTenantAccessor>(accessor);
+            Assert.Null(accessor.Tenant);
+            Assert.Equal(Tenant.DefaultTenantId, accessor.TenantId);
+            Assert.False(Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<TenantsOptions>>().Value.IsEnabled);
+        }
+
+        public async Task SeedInstanceAsync(string id, string? tenantId)
+        {
+            await using var dbContext = await Services.GetRequiredService<IDbContextFactory<ManagementElsaDbContext>>().CreateDbContextAsync();
+            dbContext.WorkflowInstances.Add(new()
+            {
+                Id = id,
+                DefinitionId = "def",
+                DefinitionVersionId = "def-v1",
+                Version = 1,
+                TenantId = tenantId,
+                CreatedAt = DateTimeOffset.UnixEpoch,
+                UpdatedAt = DateTimeOffset.UnixEpoch
+            });
+            await dbContext.SaveChangesAsync();
+        }
+
+        public async Task SeedActivityAsync(string id, string? tenantId)
+        {
+            await using var dbContext = await Services.GetRequiredService<IDbContextFactory<RuntimeElsaDbContext>>().CreateDbContextAsync();
+            dbContext.ActivityExecutionRecords.Add(new()
+            {
+                Id = id,
+                TenantId = tenantId,
+                WorkflowInstanceId = "instance-1",
+                ActivityId = id,
+                ActivityNodeId = $"node-{id}",
+                ActivityType = "Elsa.WriteLine",
+                ActivityTypeVersion = 1,
+                ActivityName = id,
+                Status = ActivityStatus.Running,
+                StartedAt = DateTimeOffset.UnixEpoch
+            });
+            await dbContext.SaveChangesAsync();
+        }
+
+        public async Task<List<string>> ListInstanceIdsIgnoringFiltersAsync()
+        {
+            await using var dbContext = await Services.GetRequiredService<IDbContextFactory<ManagementElsaDbContext>>().CreateDbContextAsync();
+            return await dbContext.WorkflowInstances.IgnoreQueryFilters().Select(x => x.Id).OrderBy(x => x).ToListAsync();
+        }
+
+        public async Task<List<string>> ListActivityIdsIgnoringFiltersAsync()
+        {
+            await using var dbContext = await Services.GetRequiredService<IDbContextFactory<RuntimeElsaDbContext>>().CreateDbContextAsync();
+            return await dbContext.ActivityExecutionRecords.IgnoreQueryFilters().Select(x => x.Id).OrderBy(x => x).ToListAsync();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Services.DisposeAsync();
+            SqliteConnection.ClearAllPools();
+            File.Delete(_managementPath);
+            File.Delete(_runtimePath);
+        }
+    }
+
+    /// <summary>
+    /// Keeps this tenancy-off model from sharing a cache entry with tenancy-on tests in the same process.
+    /// </summary>
+    private sealed class TenancyOffModelCacheKeyFactory : IModelCacheKeyFactory
+    {
+        public object Create(DbContext context, bool designTime) => (context.GetType(), designTime, "tenancy-off-owned-deletes");
+    }
+}
