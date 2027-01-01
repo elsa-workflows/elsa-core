@@ -13,6 +13,7 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
     private readonly IActivityExecutionStore store;
     private readonly INotificationSender notificationSender;
     private readonly ITenantAccessor? tenantAccessor;
+    private readonly bool tenancyEnabled;
 
     // SQL providers bind each ID as a parameter; stay under the ~2,100 parameter limit.
     private const int BatchSize = 500;
@@ -27,21 +28,28 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
     }
 
     /// <summary>
-    /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership.
+    /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership
+    /// and <paramref name="tenancyStatus"/> for whether ownership is enforced.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and ownership checks pass for every record.
     /// </summary>
     [ActivatorUtilitiesConstructor]
-    public DefaultActivityExecutionManager(IActivityExecutionStore store, INotificationSender notificationSender, ITenantAccessor tenantAccessor)
+    public DefaultActivityExecutionManager(
+        IActivityExecutionStore store,
+        INotificationSender notificationSender,
+        ITenantAccessor tenantAccessor,
+        ITenancyStatus? tenancyStatus = null)
     {
         this.store = store;
         this.notificationSender = notificationSender;
         this.tenantAccessor = tenantAccessor;
+        tenancyEnabled = tenancyStatus?.IsEnabled == true;
     }
 
     /// <inheritdoc />
     public async Task<long> DeleteManyAsync(ActivityExecutionRecordFilter filter, CancellationToken cancellationToken = default)
     {
         var records = (await store.FindManyAsync(filter, cancellationToken)).ToList();
-        var owned = records.Where(record => TenantVisibility.CanWrite(record.TenantId, tenantAccessor, typeof(ActivityExecutionRecord))).ToList();
+        var owned = records.Where(record => TenantVisibility.CanWrite(record.TenantId, tenantAccessor, typeof(ActivityExecutionRecord), tenancyEnabled)).ToList();
         if (owned.Count == 0)
         {
             return 0;

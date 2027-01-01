@@ -3,6 +3,7 @@ using Elsa.Extensions;
 using Elsa.Features.Abstractions;
 using Elsa.Features.Services;
 using Elsa.Persistence.EFCore.EntityHandlers;
+using Elsa.Tenants.Extensions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -63,6 +64,7 @@ public abstract class PersistenceFeatureBase<TFeature, TDbContext>(IModule modul
             options.RunMigrations[typeof(TDbContext)] = RunMigrations;
         });
         
+        Services.TryAddTenancyStatus();
         Services.AddScoped<IEntitySavingHandler, ApplyTenantId>();
         Services.AddScoped<IEntityModelCreatingHandler, SetTenantIdFilter>();
     }

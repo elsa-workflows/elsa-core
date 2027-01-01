@@ -9,6 +9,7 @@ using Elsa.Common.Serialization;
 using Elsa.Common;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
+using Elsa.Tenants.Extensions;
 using Elsa.Workflows.CommitStates;
 using Elsa.Workflows.Management.Contracts;
 using Elsa.Workflows.Management.Services;
@@ -219,6 +220,8 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
 
     public void ConfigureServices(IServiceCollection services)
     {
+        services.TryAddTenancyStatus();
+
         // Options.
         services.Configure<SerializationTypeOptions>(RegisterWorkflowTypeAliases);
         services.AddOptions<TenantExecutionLimitOptions>().Configure(TenantExecutionLimitOptions).ValidateOnStart();

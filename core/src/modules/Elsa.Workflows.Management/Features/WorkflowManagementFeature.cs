@@ -13,6 +13,7 @@ using Elsa.Extensions;
 using Elsa.Features.Abstractions;
 using Elsa.Features.Attributes;
 using Elsa.Features.Services;
+using Elsa.Tenants.Extensions;
 using Elsa.Workflows.Features;
 using Elsa.Workflows.LogPersistence;
 using Elsa.Workflows.Management.Activities.HostMethod;
@@ -269,6 +270,8 @@ public class WorkflowManagementFeature(IModule module) : FeatureBase(module)
     /// <inheritdoc />
     public override void Apply()
     {
+        Services.TryAddTenancyStatus();
+
         Services
              .AddMemoryStore<WorkflowDefinition, MemoryWorkflowDefinitionStore>()
              .AddMemoryStore<WorkflowInstance, MemoryWorkflowInstanceStore>()

@@ -4,6 +4,7 @@ using Elsa.Extensions;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.OrderDefinitions;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Workflows.Runtime.Stores;
 
@@ -19,11 +20,12 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
 {
     private readonly MemoryStore<ActivityExecutionRecord> _store;
     private readonly ITenantAccessor? _tenantAccessor;
+    private readonly bool _tenancyEnabled;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MemoryActivityExecutionStore"/> class.
     /// </summary>
-    public MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store) : this(store, null)
+    public MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store) : this(store, null, tenancyEnabled: true)
     {
     }
 
@@ -31,9 +33,28 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
     /// Initializes the store with ambient tenant isolation.
     /// </summary>
     public MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store, ITenantAccessor? tenantAccessor)
+        : this(store, tenantAccessor, tenancyEnabled: true)
+    {
+    }
+
+    /// <summary>
+    /// Initializes the store with ambient tenant isolation and the host tenancy switch.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and delete ownership is not enforced.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MemoryActivityExecutionStore(
+        MemoryStore<ActivityExecutionRecord> store,
+        ITenantAccessor tenantAccessor,
+        ITenancyStatus? tenancyStatus = null)
+        : this(store, tenantAccessor, tenancyStatus?.IsEnabled == true)
+    {
+    }
+
+    private MemoryActivityExecutionStore(MemoryStore<ActivityExecutionRecord> store, ITenantAccessor? tenantAccessor, bool tenancyEnabled)
     {
         _store = store;
         _tenantAccessor = tenantAccessor;
+        _tenancyEnabled = tenancyEnabled;
     }
 
     /// <inheritdoc />
@@ -104,7 +125,7 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
     {
         lock (_store.Sync)
         {
-            var ids = _store.Query(query => filter.Apply(query.WhereOwnedByTenant(_tenantAccessor)))
+            var ids = _store.Query(query => filter.Apply(query.WhereOwnedByTenant(_tenantAccessor, _tenancyEnabled)))
                 .Select(record => record.Id).ToList();
             return Task.FromResult(_store.DeleteMany(ids));
         }
