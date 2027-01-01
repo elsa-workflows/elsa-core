@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import type { Expression } from "@elsa-workflows/react-studio-api-client/types/activities";
 import type { InputDescriptor } from "@elsa-workflows/react-studio-api-client/types/descriptors";
 import { useExpressionDescriptors, useLogPersistenceStrategies } from "@elsa-workflows/react-studio-api-client/hooks/descriptors";
+import type { UiHintContext } from "@elsa-workflows/react-studio-sdk";
 import { selectableSyntaxes } from "@elsa-workflows/react-studio-sdk/activity-expressions";
 import { ExpressionEditor } from "@elsa-workflows/react-studio-sdk/components";
 import { Field } from "@elsa-workflows/react-studio-ui/common/field";
@@ -23,6 +24,16 @@ export function LogPersistenceField({ id }: { id: string }) {
   const strategies = useLogPersistenceStrategies();
   const { items: expressionDescriptors } = useExpressionDescriptors();
   const syntaxes = useMemo(() => selectableSyntaxes(expressionDescriptors), [expressionDescriptors]);
+  // The rule belongs to the workflow, so there is no activity: only the workflow's own members can be bound or completed.
+  const context = useMemo<UiHintContext>(() => ({
+    workflowDefinitionId: definition.definitionId,
+    activityType: "",
+    activityVersion: 0,
+    activity: {},
+    variables: (definition.variables ?? []).map((v) => ({ id: v.id, name: v.name, typeName: v.typeName })),
+    outputs: [],
+    inputs: definition.inputs ?? [],
+  }), [definition.definitionId, definition.variables, definition.inputs]);
 
   const rule = defaultLogPersistenceRule(definition.customProperties);
   const usesExpression = isExpressionRule(rule);
@@ -53,6 +64,7 @@ export function LogPersistenceField({ id }: { id: string }) {
           descriptor={DESCRIPTOR}
           value={{ typeName: DESCRIPTOR.typeName, expression: rule.expression ?? INHERIT }}
           syntaxes={syntaxes}
+          context={context}
           readOnly={readOnly}
           onChange={(next) => change({ ...rule, expression: next?.expression ?? INHERIT })}
         >

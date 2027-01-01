@@ -46,7 +46,7 @@ async function editorFixture(page: Page, published = false, hasPublishedHistory 
     else if (path.endsWith("workflow-activation-strategies")) json = { items: [{ typeName: "ActivationStrategy", displayName: "Activation choice" }] };
     else if (path.endsWith("incident-strategies")) json = { items: [{ typeName: "IncidentStrategy", displayName: "Incident choice" }] };
     else if (path.endsWith("log-persistence-strategies")) json = { items: ["Inherit", "Include", "Exclude"].map(name => ({ typeName: logStrategy(name), displayName: name })) };
-    else if (path.endsWith("descriptors/expression-descriptors")) json = { items: ["Literal", "JavaScript"].map(type => ({ type, displayName: type, isBrowsable: true })) };
+    else if (path.endsWith("descriptors/expression-descriptors")) json = { items: ["Literal", "JavaScript", "Variable", "Input"].map(type => ({ type, displayName: type, isBrowsable: true })) };
     else if (path.endsWith("commit-strategies/workflows")) json = { items: [{ name: "CommitAlways", displayName: "Always commit" }] };
     else if (path.endsWith("descriptors/variables")) json = { items: [{ typeName: "String", displayName: "String" }] };
     else if (path.endsWith("storage-drivers")) json = { items: [{ typeName: "WorkflowStorage", displayName: "Workflow" }] };
@@ -250,6 +250,33 @@ test("the workflow log persistence setting uses the runtime's configuration and 
   await page.getByRole("option", { name: "(none)", exact: true }).click();
   await expect.poll(() => saved()).toEqual({ plugin: "keep", logPersistenceConfig: { ...neighbours, default: null }, logPersistenceMode: { inputs: { message: "Exclude" } } });
   expect(fixture.saved().options).not.toHaveProperty("logPersistenceStrategyType");
+});
+
+test("the workflow log persistence expression can be bound to a workflow variable or input", async ({ page }) => {
+  const fixture = await editorFixture(page, false, false, {
+    inputs: [{ name: "LogMode", type: "String" }],
+    customProperties: { logPersistenceConfig: { default: { evaluationMode: "Expression", expression: { type: "Literal", value: "Include" } } } },
+  });
+  const panel = page.getByRole("tabpanel", { name: "Properties", exact: true });
+  const chooseSyntax = async (from: string, to: string) => {
+    await panel.getByRole("button", { name: `Syntax: ${from}`, exact: true }).click();
+    await page.getByRole("menuitemradio", { name: to, exact: true }).click();
+    await page.keyboard.press("Escape"); // The menu stays open after a choice.
+  };
+  const bind = async (syntax: string, placeholder: string, member: string) => {
+    await chooseSyntax("Literal", syntax);
+    await panel.getByRole("combobox").filter({ hasText: placeholder }).click();
+    await page.getByRole("option", { name: member, exact: true }).click();
+  };
+  const expression = () => (fixture.saved()?.customProperties?.logPersistenceConfig as { default?: { expression?: unknown } } | undefined)?.default?.expression;
+
+  await bind("Variable", "Select a variable…", "Customer (String)");
+  await expect.poll(expression).toEqual({ type: "Variable", value: { id: "customer", name: "Customer", typeName: "String" } });
+  await chooseSyntax("Variable", "Literal");
+  await bind("Workflow input", "Select a workflow input…", "LogMode");
+  await expect.poll(expression).toEqual({ type: "Input", value: { name: "LogMode" } });
+  await page.reload();
+  await expect(panel.getByRole("combobox").filter({ hasText: "LogMode" })).toBeVisible();
 });
 
 test("the workflow log persistence setting cannot be edited in a read-only workflow", async ({ page }) => {
