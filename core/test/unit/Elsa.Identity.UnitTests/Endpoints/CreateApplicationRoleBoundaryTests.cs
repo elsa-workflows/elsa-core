@@ -42,6 +42,7 @@ public class CreateApplicationRoleBoundaryTests
         _secretGenerator.Generate().Returns("generated-secret");
         _apiKeyGenerator.Generate("client-1").Returns("generated-key");
         _secretHasher.HashSecret(Arg.Any<string>()).Returns(new HashedSecret([1], [2]));
+        _applicationStore.FindManyAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>()).Returns([]);
     }
 
     [Theory]
@@ -88,8 +89,8 @@ public class CreateApplicationRoleBoundaryTests
     [Fact]
     public async Task DuplicateNameInTheSameTenantIsConflictAndDoesNotGenerateCredentials()
     {
-        _applicationStore.FindAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
-            .Returns(new Application { Id = "existing", Name = "Application", TenantId = "tenant-a" });
+        _applicationStore.FindManyAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
+            .Returns([new Application { Id = "existing", Name = "Application", TenantId = "tenant-a" }]);
         var endpoint = CreateEndpoint();
 
         await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
@@ -102,14 +103,38 @@ public class CreateApplicationRoleBoundaryTests
     [Fact]
     public async Task ATenantAgnosticApplicationWithTheSameNameDoesNotBlockCreate()
     {
-        _applicationStore.FindAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
-            .Returns(new Application { Id = "shared", Name = "Application", TenantId = Tenant.AgnosticTenantId });
+        // Arrange: FindManyAsync can return the * row first. It must not count as a same-tenant duplicate.
+        _applicationStore.FindManyAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
+            .Returns([new Application { Id = "shared", Name = "Application", TenantId = Tenant.AgnosticTenantId }]);
         var endpoint = CreateEndpoint();
 
+        // Act
         await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
 
+        // Assert
         Assert.Equal(StatusCodes.Status200OK, endpoint.HttpContext.Response.StatusCode);
         await _applicationStore.Received(1).SaveAsync(Arg.Any<Application>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ATenantAgnosticApplicationDoesNotHideASameTenantDuplicate()
+    {
+        // Arrange: the unordered * row comes first, then the tenant-owned duplicate.
+        _applicationStore.FindManyAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
+            .Returns(
+            [
+                new Application { Id = "shared", Name = "Application", TenantId = Tenant.AgnosticTenantId },
+                new Application { Id = "existing", Name = "Application", TenantId = "tenant-a" }
+            ]);
+        var endpoint = CreateEndpoint();
+
+        // Act
+        await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
+        _identityGenerator.DidNotReceiveWithAnyArgs().GenerateId();
+        await _applicationStore.DidNotReceiveWithAnyArgs().SaveAsync(default!);
     }
 
     private Create CreateEndpoint(params string[] callerPermissions)

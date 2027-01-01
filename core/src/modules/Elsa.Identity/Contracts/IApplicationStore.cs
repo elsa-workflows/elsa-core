@@ -25,6 +25,14 @@ public interface IApplicationStore
     Task DeleteAsync(ApplicationFilter filter, CancellationToken cancellationToken = default);
     
     /// <summary>
+    /// Finds all applications matching the specified filter.
+    /// </summary>
+    /// <param name="filter">The filter.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The applications matching the specified filter.</returns>
+    Task<IEnumerable<Application>> FindManyAsync(ApplicationFilter filter, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Finds the application matching the specified filter.
     /// </summary>
     /// <param name="filter">The filter.</param>

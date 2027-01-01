@@ -42,8 +42,7 @@ internal class Create(
         }
 
         var name = request.Name.Trim();
-        var existing = await applicationStore.FindAsync(new ApplicationFilter { Name = name }, cancellationToken);
-        if (existing is not null && existing.TenantId != Tenant.AgnosticTenantId && string.Equals(existing.Name, name, StringComparison.Ordinal))
+        if (await FindSameNamedApplicationAsync(name, cancellationToken) is not null)
         {
             await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
             return;
@@ -96,5 +95,19 @@ internal class Create(
             hashedClientSecret.EncodeSalt());
         
         await Send.OkAsync(response, cancellationToken);
+    }
+
+    /// <summary>
+    /// Finds an application owned by the current tenant whose name matches <paramref name="name"/> exactly.
+    /// Tenant-agnostic applications are visible to the tenant but owned by none, and the stores' per-tenant name
+    /// uniqueness lets a tenant hold its own application of the same name, so they do not count. <see cref="IApplicationStore.FindAsync"/>
+    /// returns one unordered row, which can be the <c>*</c> application and hide a real same-tenant duplicate.
+    /// </summary>
+    private async Task<Application?> FindSameNamedApplicationAsync(string name, CancellationToken cancellationToken)
+    {
+        var applications = await applicationStore.FindManyAsync(new ApplicationFilter { Name = name }, cancellationToken);
+        return applications
+            .Where(x => x.TenantId != Tenant.AgnosticTenantId)
+            .FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
     }
 }

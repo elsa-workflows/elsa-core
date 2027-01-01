@@ -32,6 +32,13 @@ internal class DapperApplicationStore(Store<ApplicationRecord> store) : IApplica
         var record = await store.FindAsync(query => ApplyFilter(query, filter), cancellationToken);
         return record == null ? null : Map(record);
     }
+
+    /// <inheritdoc />
+    public async Task<IEnumerable<Application>> FindManyAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
+    {
+        var records = await store.FindManyAsync(query => ApplyFilter(query, filter), cancellationToken).ToList();
+        return records.Select(Map);
+    }
     
     private void ApplyFilter(ParameterizedQuery query, ApplicationFilter filter)
     {

@@ -26,6 +26,12 @@ public class MongoApplicationStore(MongoDbStore<Application> applicationMongoDbS
     }
 
     /// <inheritdoc />
+    public Task<IEnumerable<Application>> FindManyAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
+    {
+        return applicationMongoDbStore.FindManyAsync(query => Filter(query, filter), cancellationToken);
+    }
+
+    /// <inheritdoc />
     public Task<Application?> FindAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
     {
         return applicationMongoDbStore.FindAsync(query => Filter(query, filter), cancellationToken);

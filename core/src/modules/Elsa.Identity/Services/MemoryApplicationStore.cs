@@ -56,6 +56,13 @@ public class MemoryApplicationStore : IApplicationStore
     }
 
     /// <inheritdoc />
+    public Task<IEnumerable<Application>> FindManyAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
+    {
+        var result = _store.Query(query => Filter(query, filter)).Select(Clone).ToList();
+        return Task.FromResult<IEnumerable<Application>>(result);
+    }
+
+    /// <inheritdoc />
     public Task<Application?> FindAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
     {
         var result = _store.Query(query => Filter(query, filter)).Select(Clone).FirstOrDefault();
