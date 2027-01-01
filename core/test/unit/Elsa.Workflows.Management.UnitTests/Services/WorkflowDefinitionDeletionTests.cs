@@ -94,5 +94,28 @@ public class WorkflowDefinitionDeletionTests
         Assert.True(shared.IsLatest);
     }
 
+    [Fact(DisplayName = "Deleting a tenant override leaves a shared non-latest survivor untouched when EnsureLastVersionIsLatestAsync runs")]
+    public async Task DeletingTenantOverrideLeavesSharedNonLatestSurvivorUntouched()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var host = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor(Tenant.AgnosticTenantId));
+        var tenantA = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-a"));
+        await host.SaveAsync(new WorkflowDefinition { Id = "shared-v1", DefinitionId = "workflow", TenantId = Tenant.AgnosticTenantId, Version = 1, IsLatest = false, IsPublished = true });
+        var overrideV2 = new WorkflowDefinition { Id = "tenant-a-v2", DefinitionId = "workflow", TenantId = "tenant-a", Version = 2, IsLatest = true };
+        await tenantA.SaveAsync(overrideV2);
+
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowDefinitionManager(tenantA, notifications, Substitute.For<IWorkflowDefinitionPublisher>());
+        var deleted = await manager.DeleteVersionAsync(overrideV2, CancellationToken.None);
+
+        Assert.True(deleted);
+        Assert.Null(backing.FindById("tenant-a-v2"));
+        var shared = backing.FindById("shared-v1");
+        Assert.NotNull(shared);
+        Assert.Equal(Tenant.AgnosticTenantId, shared.TenantId);
+        Assert.False(shared.IsLatest);
+        await notifications.Received(1).SendAsync(Arg.Is<WorkflowDefinitionVersionDeleted>(n => n.WorkflowDefinition.Id == "tenant-a-v2"), Arg.Any<CancellationToken>());
+    }
+
     private static WorkflowDefinition Definition() => new() { Id = "version", DefinitionId = "workflow", Version = 1, IsLatest = true };
 }

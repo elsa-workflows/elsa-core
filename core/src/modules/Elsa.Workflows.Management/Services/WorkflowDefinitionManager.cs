@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Common.Models;
 using Elsa.Mediator;
 using Elsa.Mediator.Contracts;
@@ -78,8 +79,10 @@ public class WorkflowDefinitionManager(
             DefinitionIds = definitionIdList,
             IsReadonly = false
         };
+        var deletedDefinitions = await store.FindSummariesAsync(filter, cancellationToken);
+        var deletedScopes = deletedDefinitions.Select(x => (x.DefinitionId, TenantId: x.TenantId.NormalizeTenantId())).Distinct().ToList();
         var count = await store.DeleteAsync(filter, cancellationToken);
-        await EnsureLastVersionIsLatestAsync(definitionIdList, cancellationToken);
+        await EnsureLastVersionIsLatestAsync(deletedScopes, cancellationToken);
         await notificationSender.SendAsync(new WorkflowDefinitionsDeleted(definitionIdList), cancellationToken);
         return count;
     }
@@ -92,14 +95,14 @@ public class WorkflowDefinitionManager(
         {
             Ids = idList
         }, cancellationToken);
-        var definitionIds = definitions.Select(x => x.DefinitionId).Distinct().ToList();
+        var deletedScopes = definitions.Select(x => (x.DefinitionId, TenantId: x.TenantId.NormalizeTenantId())).Distinct().ToList();
         await notificationSender.SendAsync(new WorkflowDefinitionVersionsDeleting(idList), cancellationToken);
         var filter = new WorkflowDefinitionFilter
         {
             Ids = idList
         };
         var count = await store.DeleteAsync(filter, cancellationToken);
-        await EnsureLastVersionIsLatestAsync(definitionIds, cancellationToken);
+        await EnsureLastVersionIsLatestAsync(deletedScopes, cancellationToken);
         await notificationSender.SendAsync(new WorkflowDefinitionVersionsDeleted(idList), cancellationToken);
         return count;
     }
@@ -146,7 +149,7 @@ public class WorkflowDefinitionManager(
         if (!isDeleted)
             return false;
 
-        await EnsureLastVersionIsLatestAsync(definitionToDelete.DefinitionId, cancellationToken);
+        await EnsureLastVersionIsLatestAsync(definitionToDelete.DefinitionId, definitionToDelete.TenantId, cancellationToken);
         await notificationSender.SendAsync(new WorkflowDefinitionVersionDeleted(definitionToDelete), cancellationToken);
 
         return isDeleted;
@@ -158,29 +161,31 @@ public class WorkflowDefinitionManager(
         return workflowPublisher.RevertVersionAsync(definitionId, version, cancellationToken);
     }
 
-    private async Task EnsureLastVersionIsLatestAsync(IEnumerable<string> definitionIds, CancellationToken cancellationToken)
+    private async Task EnsureLastVersionIsLatestAsync(IEnumerable<(string DefinitionId, string TenantId)> scopes, CancellationToken cancellationToken)
     {
-        foreach (var definitionId in definitionIds)
-            await EnsureLastVersionIsLatestAsync(definitionId, cancellationToken);
+        foreach (var (definitionId, tenantId) in scopes)
+            await EnsureLastVersionIsLatestAsync(definitionId, tenantId, cancellationToken);
     }
 
     /// <summary>
-    /// Ensures that the last version of a workflow definition is marked as "IsLatest = true".
+    /// Ensures that the last surviving version of a workflow definition owned by the deleted version's tenant is marked as "IsLatest = true".
     /// </summary>
-    /// <param name="definitionId">The definition ID.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    private async Task EnsureLastVersionIsLatestAsync(string definitionId, CancellationToken cancellationToken)
+    private async Task EnsureLastVersionIsLatestAsync(string definitionId, string? ownerTenantId, CancellationToken cancellationToken)
     {
-        var filter = new WorkflowDefinitionFilter
+        var normalizedOwnerTenantId = ownerTenantId.NormalizeTenantId();
+        var versions = await store.FindManyAsync(new WorkflowDefinitionFilter
         {
             DefinitionId = definitionId
-        };
-        var lastVersion = await store.FindLastVersionAsync(filter, cancellationToken);
+        }, cancellationToken);
+        var lastVersion = versions
+            .Where(x => x.TenantId.NormalizeTenantId() == normalizedOwnerTenantId)
+            .MaxBy(x => x.Version);
 
         if (lastVersion is null || lastVersion.IsLatest)
             return;
 
-        lastVersion.IsLatest = true;
-        await store.SaveAsync(lastVersion, cancellationToken);
+        var promoted = lastVersion.ShallowClone();
+        promoted.IsLatest = true;
+        await store.SaveAsync(promoted, cancellationToken);
     }
 }

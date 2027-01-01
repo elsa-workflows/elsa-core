@@ -256,25 +256,26 @@ public class WorkflowDefinitionPublisher(
 
     public async Task<WorkflowDefinition> RevertVersionAsync(string definitionId, int version, CancellationToken cancellationToken = default)
     {
-        var latestVersionFilter = new WorkflowDefinitionFilter
+        var draft = await GetDraftAsync(definitionId, VersionOptions.SpecificVersion(version), cancellationToken);
+        var lastVersion = await workflowDefinitionStore.FindLastVersionAsync(new()
+        {
+            DefinitionId = definitionId
+        }, cancellationToken);
+        var latestVersions = await workflowDefinitionStore.FindManyAsync(new()
         {
             DefinitionId = definitionId,
             VersionOptions = VersionOptions.Latest
-        };
-        var latestVersion = await workflowDefinitionStore.FindAsync(latestVersionFilter, cancellationToken);
-        var lastVersionFilter = new WorkflowDefinitionFilter
-        {
-            DefinitionId = definitionId
-        };
-        var lastVersion = await workflowDefinitionStore.FindLastVersionAsync(lastVersionFilter, cancellationToken);
+        }, cancellationToken);
 
-        if (latestVersion != null)
+        var writerTenantId = GetWriterTenantId(draft!);
+        foreach (var latestVersion in latestVersions.Where(candidate =>
+                     TenantVisibility.CanReplace(candidate.TenantId, writerTenantId)))
         {
-            latestVersion.IsLatest = false;
-            await workflowDefinitionStore.SaveAsync(latestVersion, cancellationToken);
+            var retired = latestVersion.ShallowClone();
+            retired.IsLatest = false;
+            await workflowDefinitionStore.SaveAsync(retired, cancellationToken);
         }
 
-        var draft = await GetDraftAsync(definitionId, VersionOptions.SpecificVersion(version), cancellationToken);
         draft!.Id = identityGenerator.GenerateId();
         draft.Version = (lastVersion?.Version ?? 0) + 1;
         draft.IsLatest = true;

@@ -1,9 +1,16 @@
+using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
+using Elsa.Tenants.Extensions;
+using Elsa.Tenants.Options;
 using Elsa.Testing.Shared.Multitenancy;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Management.Stores;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Elsa.Workflows.Management.UnitTests.Stores;
 
@@ -176,7 +183,7 @@ public class MemoryWorkflowDefinitionStoreTenantIsolationTests
         await tenantA.SaveAsync(Definition("def-a", "Original", "tenant-a", definitionId: "order"));
 
         var attempt = Definition("def-a", "Stolen", "tenant-b", definitionId: "hijacked");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => tenantB.SaveAsync(attempt));
+        await Assert.ThrowsAsync<WorkflowDefinitionEditConflictException>(() => tenantB.SaveAsync(attempt));
 
         var remaining = backing.FindById("def-a");
         Assert.NotNull(remaining);
@@ -193,7 +200,7 @@ public class MemoryWorkflowDefinitionStoreTenantIsolationTests
         var tenantB = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-b"));
         await host.SaveAsync(Definition("def-star", "Star", Tenant.AgnosticTenantId, definitionId: "shared"));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<WorkflowDefinitionEditConflictException>(() =>
             tenantB.SaveAsync(Definition("def-star", "Overwritten", null, definitionId: "shared")));
 
         var intact = backing.FindById("def-star");
@@ -247,7 +254,7 @@ public class MemoryWorkflowDefinitionStoreTenantIsolationTests
         var tenantB = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-b"));
         await tenantA.SaveAsync(Definition("def-a", "Original", "tenant-a", definitionId: "order-a"));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<WorkflowDefinitionEditConflictException>(() =>
             tenantB.SaveManyAsync([
                 Definition("def-b-new", "ShouldNotLand", "tenant-b", definitionId: "order-b"),
                 Definition("def-a", "Stolen", "tenant-b", definitionId: "order-a")
@@ -258,6 +265,100 @@ public class MemoryWorkflowDefinitionStoreTenantIsolationTests
         Assert.NotNull(intact);
         Assert.Equal("tenant-a", intact.TenantId);
         Assert.Equal("Original", intact.Name);
+    }
+
+    [Fact(DisplayName = "SaveManyAsync requires SharedTenantWriteScope before overwriting a * row")]
+    public async Task SaveManyAsync_WhenAgnosticRow_NamedTenantThrowsAndScopePreservesStar()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var host = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor(Tenant.AgnosticTenantId));
+        var tenantB = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-b"));
+        await host.SaveAsync(Definition("def-star", "Star", Tenant.AgnosticTenantId, definitionId: "shared"));
+
+        await Assert.ThrowsAsync<WorkflowDefinitionEditConflictException>(() =>
+            tenantB.SaveManyAsync([
+                Definition("def-b-new", "ShouldNotLand", "tenant-b", definitionId: "other"),
+                Definition("def-star", "Overwritten", null, definitionId: "shared")
+            ]));
+
+        Assert.Null(backing.FindById("def-b-new"));
+        Assert.Equal(Tenant.AgnosticTenantId, backing.FindById("def-star")?.TenantId);
+
+        using (SharedTenantWriteScope.Enter<WorkflowDefinition>())
+            await tenantB.SaveManyAsync([Definition("def-star", "UpdatedStar", null, definitionId: "shared")]);
+
+        var updated = backing.FindById("def-star");
+        Assert.NotNull(updated);
+        Assert.Equal(Tenant.AgnosticTenantId, updated.TenantId);
+        Assert.Equal("UpdatedStar", updated.Name);
+    }
+
+    [Fact(DisplayName = "DI-resolved store with registered ITenantAccessor and tenancy disabled keeps saves unstamped and unrestricted")]
+    public async Task SaveAsync_WhenRegisteredTenantAccessorAndTenancyDisabled_AllowsOverwriteAndKeepsNullTenantId()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(new MemoryStore<WorkflowDefinition>());
+        services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
+        services.Configure<TenantsOptions>(options => options.IsEnabled = false);
+        services.TryAddTenancyStatus();
+        services.AddScoped<MemoryWorkflowDefinitionStore>();
+        await using var provider = services.BuildServiceProvider();
+
+        var backing = provider.GetRequiredService<MemoryStore<WorkflowDefinition>>();
+        backing.Save(Definition("def-star", "Star", Tenant.AgnosticTenantId, definitionId: "shared"), x => x.Id);
+
+        using var scope = provider.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<MemoryWorkflowDefinitionStore>();
+        await store.SaveAsync(Definition("def-star", "Updated", tenantId: null, definitionId: "shared"));
+        await store.SaveAsync(Definition("def-new", "New", tenantId: null));
+
+        var updatedStar = backing.FindById("def-star");
+        Assert.NotNull(updatedStar);
+        Assert.Null(updatedStar.TenantId);
+        Assert.Equal("Updated", updatedStar.Name);
+        Assert.Null(backing.FindById("def-new")?.TenantId);
+    }
+
+    [Fact(DisplayName = "TryUpdateLatestAsync ignores ungranted * rows and succeeds inside SharedTenantWriteScope")]
+    public async Task TryUpdateLatestAsync_WhenOnlyAgnosticRowExists_RequiresSharedTenantWriteScope()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var host = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor(Tenant.AgnosticTenantId));
+        var tenantA = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-a"));
+        await host.SaveAsync(Definition("def-star", "Star", Tenant.AgnosticTenantId, definitionId: "shared"));
+
+        var denied = await tenantA.TryUpdateLatestAsync(
+            new WorkflowDefinitionFilter { DefinitionId = "shared", VersionOptions = VersionOptions.Latest },
+            _ => true,
+            current =>
+            {
+                var copy = current.ShallowClone();
+                copy.Name = "Hijacked";
+                return copy;
+            });
+
+        Assert.Equal(WorkflowDefinitionUpdateOutcome.NotFound, denied.Outcome);
+        Assert.Equal("Star", backing.FindById("def-star")?.Name);
+
+        using (SharedTenantWriteScope.Enter<WorkflowDefinition>())
+        {
+            var granted = await tenantA.TryUpdateLatestAsync(
+                new WorkflowDefinitionFilter { DefinitionId = "shared", VersionOptions = VersionOptions.Latest },
+                _ => true,
+                current =>
+                {
+                    var copy = current.ShallowClone();
+                    copy.Name = "UpdatedStar";
+                    return copy;
+                });
+
+            Assert.Equal(WorkflowDefinitionUpdateOutcome.Updated, granted.Outcome);
+        }
+
+        var stored = backing.FindById("def-star");
+        Assert.NotNull(stored);
+        Assert.Equal(Tenant.AgnosticTenantId, stored.TenantId);
+        Assert.Equal("UpdatedStar", stored.Name);
     }
 
     [Fact(DisplayName = "SaveAsync allows same-tenant updates and preserves the existing TenantId when omitted")]

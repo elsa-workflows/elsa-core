@@ -1364,4 +1364,57 @@ public class DefaultWorkflowDefinitionStorePopulatorTests
             }
         }
     }
+
+    [Fact(DisplayName = "Importing a tenant-specific override saves cleanly and leaves shared * latest/published flags intact")]
+    public async Task AddOrUpdateCoreAsync_TenantOverrideWithSharedVersion_LeavesSharedVersionUntouched()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var hostStore = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor(Tenant.AgnosticTenantId));
+        var tenantAccessor = new TestTenantAccessor("tenant-a");
+        var memoryStore = new MemoryWorkflowDefinitionStore(backing, tenantAccessor);
+
+        await hostStore.SaveAsync(new()
+        {
+            Id = "star-v1",
+            DefinitionId = "shared-order",
+            Name = "Shared",
+            Version = 1,
+            TenantId = Tenant.AgnosticTenantId,
+            IsLatest = true,
+            IsPublished = true,
+            MaterializerName = "Test"
+        });
+
+        var populator = new DefaultWorkflowDefinitionStorePopulator(
+            () => [],
+            Substitute.For<ITriggerIndexer>(),
+            memoryStore,
+            Substitute.For<IActivitySerializer>(),
+            Substitute.For<IPayloadSerializer>(),
+            Substitute.For<ISystemClock>(),
+            Substitute.For<IIdentityGraphService>(),
+            tenantAccessor,
+            Substitute.For<ILogger<DefaultWorkflowDefinitionStorePopulator>>());
+
+        var tenantWorkflow = new MaterializedWorkflow(new()
+        {
+            Identity = new("shared-order", 2, "tenant-a-v2", TenantId: "tenant-a"),
+            Publication = new(IsLatest: true, IsPublished: true),
+            WorkflowMetadata = new("TenantA")
+        }, "Test", "Test");
+
+        await populator.AddAsync(tenantWorkflow);
+
+        var shared = backing.FindById("star-v1");
+        Assert.NotNull(shared);
+        Assert.Equal(Tenant.AgnosticTenantId, shared.TenantId);
+        Assert.True(shared.IsLatest);
+        Assert.True(shared.IsPublished);
+
+        var imported = backing.FindById("tenant-a-v2");
+        Assert.NotNull(imported);
+        Assert.Equal("tenant-a", imported.TenantId);
+        Assert.True(imported.IsLatest);
+        Assert.True(imported.IsPublished);
+    }
 }

@@ -144,6 +144,41 @@ public class WorkflowDefinitionPublisherTenantOverrideTests
         await AssertPublishedAndLatest(store, "star-v1");
     }
 
+    [Fact(DisplayName = "Reverting a version in a tenant updates only the tenant's own latest version and leaves * intact")]
+    public async Task RevertVersionFromTenant_LeavesSharedLatestIntact()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var store = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-a"));
+        await store.SaveAsync(Definition("star-v1", Tenant.AgnosticTenantId, version: 1, isPublished: true, isLatest: true));
+        await store.SaveAsync(Definition("tenant-v1", "tenant-a", version: 1, isPublished: false, isLatest: false));
+        await store.SaveAsync(Definition("tenant-v2", "tenant-a", version: 2, isPublished: false, isLatest: true));
+
+        var publisher = CreatePublisherWithGeneratedId(store, "tenant-v3");
+        var reverted = await publisher.RevertVersionAsync(DefinitionId, 1);
+
+        Assert.Equal("tenant-v3", reverted.Id);
+        Assert.Equal("tenant-a", reverted.TenantId);
+        Assert.True(reverted.IsLatest);
+        Assert.False(backing.FindById("tenant-v2")!.IsLatest);
+        Assert.True(backing.FindById("star-v1")!.IsLatest);
+    }
+
+    private static WorkflowDefinitionPublisher CreatePublisherWithGeneratedId(MemoryWorkflowDefinitionStore store, string generatedId)
+    {
+        var workflowDefinitionService = Substitute.For<IWorkflowDefinitionService>();
+        workflowDefinitionService
+            .MaterializeWorkflowAsync(Arg.Any<WorkflowDefinition>(), Arg.Any<CancellationToken>())
+            .Returns(new WorkflowGraph(new(), new ActivityNode(new Workflow(), ""), []));
+        var validator = Substitute.For<IWorkflowValidator>();
+        validator.ValidateAsync(Arg.Any<Workflow>(), Arg.Any<CancellationToken>()).Returns([]);
+        var identityGenerator = Substitute.For<IIdentityGenerator>();
+        identityGenerator.GenerateId().Returns(generatedId);
+        return new(workflowDefinitionService, store,
+            validator, identityGenerator,
+            Substitute.For<IActivitySerializer>(), Substitute.For<IMediator>(),
+            Substitute.For<ISystemClock>(), Microsoft.Extensions.Options.Options.Create(new ManagementOptions()));
+    }
+
     private static MemoryWorkflowDefinitionStore CreateStore(string tenantId) =>
         new(new MemoryStore<WorkflowDefinition>(), new TestTenantAccessor(tenantId));
 
