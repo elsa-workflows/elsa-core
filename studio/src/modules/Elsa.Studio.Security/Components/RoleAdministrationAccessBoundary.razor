@@ -1,6 +1,7 @@
 @using Elsa.Studio.Contracts
 @using Microsoft.Extensions.DependencyInjection
 @inject IRoleAdministrationAccessService AccessService
+@inject IBackendApiClientProvider BackendApiClientProvider
 @inject IServiceProvider Services
 @implements IAsyncDisposable
 
@@ -25,7 +26,12 @@ else if (_access.State == RoleAdministrationAccessState.Unavailable)
 }
 else
 {
-    @ChildContent(DisplayedAccess)
+    @* Key authorized content on the backend that access was last checked against.
+       An environment switch remounts the list and editor so they reload from the new backend.
+       A permission re-check on the same URL keeps this key, so unsaved drafts survive. *@
+    <div @key="_checkedBackendUrl">
+        @ChildContent(DisplayedAccess)
+    </div>
 }
 
 @code {
@@ -35,6 +41,7 @@ else
     private readonly CancellationTokenSource _lifetime = new();
     private IPermissionSnapshotCache[] _caches = [];
     private RoleAdministrationAccess? _access;
+    private string? _checkedBackendUrl;
     private bool _accessLoading;
     private bool _reloadRequested;
     private bool _disposed;
@@ -83,6 +90,7 @@ else
             try
             {
                 _access = await AccessService.GetAsync(cancellationToken);
+                _checkedBackendUrl = BackendApiClientProvider.Url.AbsoluteUri;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -91,6 +99,7 @@ else
             catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
                 _access = RoleAdministrationAccess.Unavailable;
+                _checkedBackendUrl = BackendApiClientProvider.Url.AbsoluteUri;
             }
             finally
             {
