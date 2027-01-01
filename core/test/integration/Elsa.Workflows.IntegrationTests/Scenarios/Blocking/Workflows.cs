@@ -12,7 +12,7 @@ class BlockingSequentialWorkflow : WorkflowBase
             Activities =
             {
                 new WriteLine("Line 1"),
-                new Event(eventName: "Resume"){ Id = "Resume"},
+                new Event("Resume"){ Id = "Resume"},
                 new WriteLine("Line 2"),
                 new WriteLine("Line 3")
             }

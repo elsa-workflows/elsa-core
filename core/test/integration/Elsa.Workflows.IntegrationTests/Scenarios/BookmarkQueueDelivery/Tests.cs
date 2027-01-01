@@ -99,7 +99,7 @@ public class Tests
         protected override void Build(IWorkflowBuilder builder)
         {
             builder.WithDefinitionId("queue-delivery");
-            builder.Root = new Event(eventName: "deliver");
+            builder.Root = new Event("deliver");
         }
     }
 }

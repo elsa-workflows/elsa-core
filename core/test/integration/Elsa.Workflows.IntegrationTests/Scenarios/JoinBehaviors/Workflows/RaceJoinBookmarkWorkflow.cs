@@ -15,10 +15,10 @@ public class RaceJoinBookmarkWorkflow : WorkflowBase
     protected override void Build(IWorkflowBuilder builder)
     {
         var start = new WriteLine("Start");
-        var pay = new Event(eventName: "Pay") { Id = "Pay" };
-        var remind = new Event(eventName: "Remind") { Id = "Remind" };
+        var pay = new Event("Pay") { Id = "Pay" };
+        var remind = new Event("Remind") { Id = "Remind" };
         var join = new FlowJoin(); // WaitAny by default → MergeMode.Race
-        var after = new Event(eventName: "After") { Id = "After" };
+        var after = new Event("After") { Id = "After" };
         var end = new WriteLine("End");
 
         builder.Root = new Flowchart
@@ -49,8 +49,8 @@ public class RaceJoinBookmarkLoopWorkflow : WorkflowBase
         var passes = builder.WithVariable(0);
         var start = new WriteLine("Start");
         var check = new FlowDecision(context => passes.Get(context) >= 2);
-        var pay = new Event(eventName: "Pay") { Id = "Pay" };
-        var remind = new Event(eventName: "Remind") { Id = "Remind" };
+        var pay = new Event("Pay") { Id = "Pay" };
+        var remind = new Event("Remind") { Id = "Remind" };
         var join = new FlowJoin(); // WaitAny by default → MergeMode.Race
         var increment = new SetVariable<int>(passes, context => passes.Get(context) + 1);
         var end = new WriteLine("End");

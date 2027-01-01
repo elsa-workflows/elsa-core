@@ -105,7 +105,7 @@ public class CallStackPersistenceTests(ITestOutputHelper testOutputHelper)
     private static Workflow CreateWorkflow()
     {
         var a = new WriteLine("A") { Id = "A" };
-        var b = new Event(eventName: "B") { Id = "B" };
+        var b = new Event("B") { Id = "B" };
         var c = new WriteLine("C") { Id = "C" };
 
         return new()

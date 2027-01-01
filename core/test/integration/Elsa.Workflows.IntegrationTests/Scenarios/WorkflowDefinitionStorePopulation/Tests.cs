@@ -32,7 +32,7 @@ public class Tests
                 Id: "1",
                 TenantId: Tenant.DefaultTenantId
             ),
-            Root = new Event(eventName: "Foo")
+            Root = new Event("Foo")
             {
                 CanStartWorkflow = true
             }
