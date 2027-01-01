@@ -60,4 +60,35 @@ public class UserProviderExtensionsTests
         // Assert
         Assert.Equal("z-tenant", found?.Id);
     }
+
+    [Fact]
+    public async Task FindByNameAsyncKeepsAStoreMatchedNameWithDifferentCasing()
+    {
+        // Arrange
+        var user = new User { Id = "alice-id", Name = "Alice", TenantId = "tenant-a" };
+        var provider = Substitute.For<IUserProvider>();
+        provider.FindManyAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>()).Returns([user]);
+
+        // Act
+        var found = await provider.FindByNameAsync("alice");
+
+        // Assert
+        Assert.Equal("alice-id", found?.Id);
+    }
+
+    [Fact]
+    public async Task FindByNameAsyncPrefersAnExactNameMatchOverACaseVariantInTheSameTenantScope()
+    {
+        // Arrange
+        var exact = new User { Id = "exact", Name = "alice", TenantId = "tenant-a" };
+        var variant = new User { Id = "variant", Name = "Alice", TenantId = "tenant-a" };
+        var provider = Substitute.For<IUserProvider>();
+        provider.FindManyAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>()).Returns([variant, exact]);
+
+        // Act
+        var found = await provider.FindByNameAsync("alice");
+
+        // Assert
+        Assert.Equal("exact", found?.Id);
+    }
 }

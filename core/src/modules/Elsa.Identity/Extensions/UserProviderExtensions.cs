@@ -16,10 +16,11 @@ public static class UserProviderExtensions
     /// </summary>
     /// <remarks>
     /// Name lookups can see both the ambient tenant's own user and a tenant-agnostic (<c>*</c>) user with
-    /// the same name. The tenant-owned user is returned when both are visible. A <c>NULL</c> and a <c>''</c>
-    /// tenant ID both count as the default tenant, matching
-    /// <see cref="TenantsProviderExtensions.NormalizeTenantId"/>. When only one visible user matches, that
-    /// user is returned.
+    /// the same name. The store has already matched by name using its collation, so every returned row is
+    /// ranked rather than discarded: the tenant-owned user wins over a <c>*</c> user, and an ordinal exact
+    /// match wins over a case variant within that scope. A <c>NULL</c> and a <c>''</c> tenant ID both count
+    /// as the default tenant, matching <see cref="TenantsProviderExtensions.NormalizeTenantId"/>. When only
+    /// one visible user matches, that user is returned.
     /// </remarks>
     /// <param name="userProvider">The user provider.</param>
     /// <param name="name">The name.</param>
@@ -31,9 +32,11 @@ public static class UserProviderExtensions
         {
             Name = name
         }, cancellationToken)).ToList();
-        var named = users.Where(user => string.Equals(user.Name, name, StringComparison.Ordinal)).ToList();
-        return named.FirstOrDefault(user => user.TenantId.NormalizeTenantId() != Tenant.AgnosticTenantId)
-            ?? named.FirstOrDefault();
+
+        return users
+            .OrderBy(user => user.TenantId.NormalizeTenantId() == Tenant.AgnosticTenantId)
+            .ThenBy(user => !string.Equals(user.Name, name, StringComparison.Ordinal))
+            .FirstOrDefault();
     }
 
     /// <summary>
