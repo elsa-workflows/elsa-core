@@ -28,13 +28,13 @@ public class MongoUserStore(MongoDbStore<User> userMongoDbStore) : IUserStore
     /// <inheritdoc />
     public Task<User?> FindAsync(UserFilter filter, CancellationToken cancellationToken = default)
     {
-        return userMongoDbStore.FindAsync(query => Filter(query, filter), cancellationToken);
+        return userMongoDbStore.FindAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken);
     }
 
     /// <inheritdoc />
     public Task<IEnumerable<User>> FindManyAsync(UserFilter filter, CancellationToken cancellationToken = default)
     {
-        return userMongoDbStore.FindManyAsync(query => Filter(query, filter), cancellationToken);
+        return userMongoDbStore.FindManyAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken);
     }
 
     private static IQueryable<User> Filter(IQueryable<User> query, UserFilter filter)
