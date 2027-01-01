@@ -80,7 +80,7 @@ This allows multiple features to contribute endpoints before FastEndpoints is re
 
 ### Faulted workflows
 
-`GET` and `POST /workflow-definitions/{definitionId}/execute` return HTTP 200 when the workflow faults. Callers detect the fault from `workflowState.subStatus` (`"Faulted"`) and `workflowState.incidents`. A response the workflow wrote itself (for example `WriteHttpResponse` with a non-200 status) still takes precedence. HTTP Endpoint-triggered workflows still return 500 on a fault.
+`GET` and `POST /workflow-definitions/{definitionId}/execute` return HTTP 200 when the workflow faults. Callers detect the fault from `workflowState.subStatus` (`"Faulted"`) and `workflowState.incidents`. A response the workflow wrote itself (for example `WriteHttpResponse` with a non-200 status) still takes precedence. HTTP Endpoint-triggered workflows keep their existing fault status codes (500 for a fault, 408 for a timeout, 400 for a bad request).
 
 Callers that treat any non-2xx status as failure (scripts, `curl --fail`, `EnsureSuccessStatusCode`) must now check `subStatus` and `incidents` instead of relying on the HTTP status.
 
