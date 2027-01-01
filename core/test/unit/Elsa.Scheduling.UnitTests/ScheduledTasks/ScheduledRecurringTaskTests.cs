@@ -272,6 +272,38 @@ public class ScheduledRecurringTaskTests : IDisposable
         await _commandSender.Received(1).SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task Cancel_WhenRunningCommandFails_StopsSchedule()
+    {
+        // Arrange - a due recurring task whose command stays in flight until the test fails it.
+        var now = DefaultNow;
+        _systemClock.UtcNow.Returns(_ => now);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _commandSender
+            .SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                started.TrySetResult(call.Arg<CancellationToken>());
+                return finish.Task;
+            });
+        var task = CreateScheduledTask(startAt: DefaultNow);
+        var executionToken = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = executionToken.Register(() => cancelled.TrySetResult());
+
+        // Act - the schedule is cancelled during the execution, and then the command fails when the next run is already due.
+        task.Cancel();
+        Assert.False(executionToken.IsCancellationRequested);
+        now = DefaultNow + DefaultInterval;
+        finish.SetException(new InvalidOperationException("command failed"));
+
+        // Assert - the deferred cancellation is applied, so the task does not run again.
+        await Task.Delay(100);
+        await _commandSender.Received(1).SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>());
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     /// <summary>
     /// Runs the timer callback directly, because two overlapping ticks of the real timer cannot be forced reliably.
     /// </summary>

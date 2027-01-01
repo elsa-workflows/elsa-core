@@ -249,6 +249,34 @@ public class ScheduledSpecificInstantTaskTests : IDisposable
         await _commandSender.Received(1).SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task Cancel_WhenRunningCommandFails_AppliesDeferredCancellation()
+    {
+        // Arrange - a past-due task whose command stays in flight until the test fails it.
+        SetupSystemClock(DefaultNow);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _commandSender
+            .SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                started.TrySetResult(call.Arg<CancellationToken>());
+                return finish.Task;
+            });
+        var task = CreateScheduledTask(startAt: DefaultNow);
+        var executionToken = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = executionToken.Register(() => cancelled.TrySetResult());
+
+        // Act - the schedule is cancelled during the execution, and then the command fails.
+        task.Cancel();
+        Assert.False(executionToken.IsCancellationRequested);
+        finish.SetException(new InvalidOperationException("command failed"));
+
+        // Assert - the deferred cancellation is applied despite the failure.
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     /// <summary>
     /// Runs the timer callback directly, because two overlapping ticks of the real timer cannot be forced reliably.
     /// </summary>

@@ -182,12 +182,18 @@ public class ScheduledCronTask : IScheduledTask, IDisposable
                     if (!acquired) return;
 
                     _executing = true;
-                    await ScheduledTaskTenant.SendAsync(scope.ServiceProvider, _task, _tenant, cancellationToken);
-
-                    if (_cancellationRequested)
+                    try
                     {
-                        _cancellationRequested = false;
-                        _cancellationTokenSource.Cancel();
+                        await ScheduledTaskTenant.SendAsync(scope.ServiceProvider, _task, _tenant, cancellationToken);
+                    }
+                    finally
+                    {
+                        // Apply a deferred cancellation even if the command failed; otherwise the request is lost.
+                        if (_cancellationRequested && !_disposed)
+                        {
+                            _cancellationRequested = false;
+                            _cancellationTokenSource.Cancel();
+                        }
                     }
                 }
                 catch (ObjectDisposedException)
