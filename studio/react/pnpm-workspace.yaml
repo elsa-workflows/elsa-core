@@ -8,4 +8,8 @@ onlyBuiltDependencies:
 overrides:
   picomatch: file:./vendor/picomatch-build
   cross-spawn@7: ^7.1.1
-  "@typescript-eslint/typescript-estree>minimatch": ^11.0.8
+  "@typescript-eslint/typescript-estree>minimatch": ^11.0.25
+  semver@6: 6.3.2
+  semver@7: 7.8.6
+  js-yaml@4: ^4.3.3
+  parse5@8: 8.1.1
