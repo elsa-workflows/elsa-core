@@ -131,13 +131,14 @@ public partial class RoleListSurface : IAsyncDisposable
             return;
         }
 
+        var cancellationToken = _loadCancellation.Token;
         _deleteDialogOpen = true;
         try
         {
             var result = await DialogService.ShowRoleDeletionAsync(role, Access, _roles);
             if (!_disposed && result?.ShouldRefresh == true)
             {
-                await LoadRolesAsync(_loadCancellation.Token);
+                await LoadRolesAsync(cancellationToken);
             }
         }
         finally

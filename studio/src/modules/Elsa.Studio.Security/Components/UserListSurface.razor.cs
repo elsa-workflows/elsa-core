@@ -75,12 +75,24 @@ public partial class UserListSurface : IAsyncDisposable
         }
 
         var startedOn = BackendBoundWrite.CaptureUrl(ApiClientProvider);
+        var cancellationToken = _lifetime.Token;
         var confirmed = await DialogService.ShowMessageBoxAsync(
             "Delete user?",
             $"Delete {user.Name}? This cannot be undone.",
             yesText: "Delete",
             cancelText: "Cancel");
-        if (confirmed != true || !_deletingIds.Add(user.Id))
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        if (_disposed)
+        {
+            BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar);
+            return;
+        }
+
+        if (!_deletingIds.Add(user.Id))
         {
             return;
         }
@@ -89,17 +101,17 @@ public partial class UserListSurface : IAsyncDisposable
         StateHasChanged();
         try
         {
-            var api = await ApiClientProvider.GetApiAsync<IUsersApi>(_lifetime.Token);
+            var api = await ApiClientProvider.GetApiAsync<IUsersApi>(cancellationToken);
             if (BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
             {
                 return;
             }
 
-            await api.DeleteAsync(user.Id, _lifetime.Token);
+            await api.DeleteAsync(user.Id, cancellationToken);
             _users.Remove(user);
             Snackbar.Add("User deleted.", Severity.Success);
         }
-        catch (Exception exception) when (!_lifetime.IsCancellationRequested)
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             // Failures after disposal are dropped by the filter; everything else is mapped to a safe message.
             _actionError = IdentityApiErrorMapper.Describe(exception, IdentityApiErrorMapper.UserSubject);

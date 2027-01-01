@@ -769,9 +769,12 @@ else
     private async Task SaveAsync()
     {
         if (!CanSave || _form == null || _saving)
+        {
             return;
+        }
 
         var startedOn = BackendBoundWrite.CaptureUrl(ApiClientProvider);
+        var cancellationToken = _lifetime.Token;
         _saving = true;
         _saveError = null;
         try
@@ -785,10 +788,17 @@ else
 
             await _form.Validate();
             if (!_form.IsValid)
+            {
                 return;
+            }
+
+            if (BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
+            {
+                return;
+            }
 
             var permissions = RolePermissionAuthoring.NormalizePermissions(_direct.Concat(_advanced).Concat(_unresolved));
-            var api = await ApiClientProvider.GetApiAsync<IRolesApi>(_lifetime.Token);
+            var api = await ApiClientProvider.GetApiAsync<IRolesApi>(cancellationToken);
             if (BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
             {
                 return;
@@ -796,20 +806,20 @@ else
 
             if (_isCreate)
             {
-                var created = await api.CreateAsync(new CreateRoleRequest { Name = _name.Trim(), Permissions = permissions.ToArray() }, _lifetime.Token);
+                var created = await api.CreateAsync(new CreateRoleRequest { Name = _name.Trim(), Permissions = permissions.ToArray() }, cancellationToken);
                 Snackbar.Add("Role created.", Severity.Success);
                 NavigationManager.NavigateTo($"security/roles/{Uri.EscapeDataString(created.Id)}");
             }
             else
             {
-                var updated = await api.UpdateAsync(RoleId!, new UpdateRoleRequest { Name = _name.Trim(), Permissions = permissions.ToArray() }, _lifetime.Token);
+                var updated = await api.UpdateAsync(RoleId!, new UpdateRoleRequest { Name = _name.Trim(), Permissions = permissions.ToArray() }, cancellationToken);
                 Snackbar.Add("Role updated.", Severity.Success);
                 _role = new RoleSummary { Id = updated.Id, Name = updated.Name, Permissions = updated.Permissions, TenantId = updated.TenantId };
                 _name = updated.Name;
                 LoadStoredGrants(updated.Permissions);
             }
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
         catch (Exception exception)

@@ -521,6 +521,58 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
     }
 
     [Fact]
+    public async Task UserList_DeleteAfterEnvironmentSwitchRemountsThenConfirm_DoesNotThrowOrDeleteOnEitherBackend()
+    {
+        // Arrange
+        var usersA = new RecordingUsersApi
+        {
+            Users = [new UserSummary { Id = "user-1", Name = "Alice-A" }]
+        };
+        var usersB = new RecordingUsersApi
+        {
+            Users = [new UserSummary { Id = "user-1", Name = "Bob-B" }]
+        };
+        var backend = new SwitchableBackendApiClientProvider();
+        backend.Map(BackendA, usersA, EmptyRoles());
+        backend.Map(BackendB, usersB, EmptyRoles());
+        var access = new ControllableUserAccessService(ReadyUsers);
+        var cache = new TestPermissionSnapshotCache();
+        RegisterUserServices(access, backend, cache);
+        var dialogs = Render<MudDialogProvider>();
+
+        var cut = Render<UserAdministrationAccessBoundary>(parameters =>
+            parameters.Add(component => component.ChildContent, UserList));
+
+        cut.WaitForAssertion(() => Assert.Contains("Alice-A", cut.Markup));
+        cut.Find("button[aria-label='Delete user Alice-A']").Click();
+        dialogs.WaitForAssertion(() => Assert.Contains("Delete Alice-A?", dialogs.Markup));
+
+        // Act: let the new backend remount the list, then confirm the original dialog.
+        access.Block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Url = BackendB;
+        cache.Invalidate();
+        await access.WaitForCallAsync(2);
+        access.Block.SetResult();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Bob-B", cut.Markup);
+            Assert.DoesNotContain("Alice-A", cut.Markup);
+        });
+
+        var exception = await Record.ExceptionAsync(async () =>
+        {
+            await dialogs.InvokeAsync(() =>
+                dialogs.FindAll("button").Single(button => button.TextContent.Trim() == "Delete").Click());
+        });
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Equal(0, usersA.DeleteCalls);
+        Assert.Equal(0, usersB.DeleteCalls);
+    }
+
+    [Fact]
     public async Task DeleteRoleDialog_DeleteAfterEnvironmentSwitchBeforeConfirm_DoesNotDeleteOnEitherBackend()
     {
         // Arrange

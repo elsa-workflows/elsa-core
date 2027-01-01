@@ -172,6 +172,7 @@ public partial class DeleteRoleDialog : ComponentBase, IAsyncDisposable
         }
 
         _isSubmitting = true;
+        var cancellationToken = _lifetime?.Token ?? CancellationToken.None;
 
         try
         {
@@ -181,7 +182,6 @@ public partial class DeleteRoleDialog : ComponentBase, IAsyncDisposable
                 return;
             }
 
-            var cancellationToken = _lifetime?.Token ?? CancellationToken.None;
             var result = _state == DeleteRoleDialogViewState.SafeConfirmation
                 ? await DeletionService.DeleteAsync(RoleId, Access, cancellationToken)
                 : await DeletionService.RemediateAndDeleteAsync(RoleId, Access, new RoleDeletionConfirmation
@@ -198,11 +198,13 @@ public partial class DeleteRoleDialog : ComponentBase, IAsyncDisposable
                 }, cancellationToken);
 
             if (_closed || cancellationToken.IsCancellationRequested)
+            {
                 return;
+            }
 
             ApplyOperationResult(result);
         }
-        catch (OperationCanceledException) when (_lifetime?.IsCancellationRequested == true)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Disposal and cancellation are intentionally silent.
         }
