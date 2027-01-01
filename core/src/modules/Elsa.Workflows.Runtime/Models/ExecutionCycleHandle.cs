@@ -105,6 +105,12 @@ public sealed class ExecutionCycleHandle : IDisposable
     /// </summary>
     internal bool IsInterrupted => _isInterrupted;
 
+    /// <summary>
+    /// True after <see cref="TryCancel"/> (or <see cref="TryInterrupt"/>) has recorded the cycle, until
+    /// <see cref="Dispose"/>. Does not change cancellation behavior.
+    /// </summary>
+    internal bool IsCancelled => Volatile.Read(ref _lifecycleState) == CancelledState;
+
     /// <summary>Cancellation token passed into the workflow execution pipeline for this cycle.</summary>
     public CancellationToken CancellationToken => _cycleCts.Token;
 

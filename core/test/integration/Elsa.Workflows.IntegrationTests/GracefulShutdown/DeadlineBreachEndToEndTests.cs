@@ -1,4 +1,3 @@
-using System.Reflection;
 using Elsa.Common;
 using Elsa.Common.Models;
 using Elsa.Extensions;
@@ -69,11 +68,18 @@ public class DeadlineBreachEndToEndTests
             var handle = Assert.Single(_services.GetRequiredService<IExecutionCycleRegistry>().ListActiveCycles());
             var drainTask = _orchestrator.DrainAsync(DrainTrigger.HostStopSignal);
 
-            // Keep Hold gated until TryCancel has recorded the force-cancel, then release so
-            // the runner can commit Cancelled during drain Phase B. Completing Hold from the
-            // execution token (even queued) can dispose the cycle during TryCancel's callback
-            // and drop ExecutionCyclesForceCancelledCount to 0.
-            await WaitUntilTryCancelHasRecordedAsync(handle, TimeSpan.FromSeconds(5));
+            // Keep Hold gated until TryCancel has recorded, then release so the runner can
+            // commit Cancelled during drain Phase B. Completing Hold from the execution token
+            // can dispose the cycle during TryCancel's callback and drop the force-cancel count.
+            using (var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            {
+                while (!handle.IsCancelled)
+                {
+                    timeoutCts.Token.ThrowIfCancellationRequested();
+                    await Task.Delay(1, timeoutCts.Token);
+                }
+            }
+
             activityState.Hold.TrySetCanceled();
             outcome = await drainTask;
         }
@@ -152,39 +158,6 @@ public class DeadlineBreachEndToEndTests
         {
             RestartedIds.Add(workflowInstanceId);
             return Task.CompletedTask;
-        }
-    }
-
-    /// <summary>
-    /// Waits until <see cref="ExecutionCycleHandle.TryCancel"/> has published Cancelled (or the handle
-    /// has already disposed). The cycle CTS is cancelled immediately before that recording CAS; Hold
-    /// stays incomplete until this returns so Dispose cannot steal the transition.
-    /// </summary>
-    private static async Task WaitUntilTryCancelHasRecordedAsync(ExecutionCycleHandle handle, TimeSpan timeout)
-    {
-        using var timeoutCts = new CancellationTokenSource(timeout);
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, handle.CancellationToken).WaitAsync(timeoutCts.Token);
-        }
-        catch (OperationCanceledException) when (handle.CancellationToken.IsCancellationRequested)
-        {
-            // TryCancel cancelled the cycle CTS just before the recording CAS.
-        }
-
-        var field = typeof(ExecutionCycleHandle).GetField("_lifecycleState", BindingFlags.NonPublic | BindingFlags.Instance)
-            ?? throw new InvalidOperationException("ExecutionCycleHandle._lifecycleState is missing.");
-        var spun = new SpinWait();
-        while (true)
-        {
-            timeoutCts.Token.ThrowIfCancellationRequested();
-            var state = (int)field.GetValue(handle)!;
-            if (state >= 2)
-            {
-                return;
-            }
-
-            spun.SpinOnce();
         }
     }
 }

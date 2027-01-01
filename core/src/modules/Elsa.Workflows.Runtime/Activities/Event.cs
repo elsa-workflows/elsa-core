@@ -18,7 +18,7 @@ public class Event : Trigger<object?>
     public const string EventInputWorkflowInputKey = "__EventPayloadWorkflowInput";
 
     /// <inheritdoc />
-    internal Event([CallerFilePath] string? source = null, [CallerLineNumber] int? line = null) : base(source, line)
+    private Event([CallerFilePath] string? source = null, [CallerLineNumber] int? line = null) : base(source, line)
     {
     }
 
