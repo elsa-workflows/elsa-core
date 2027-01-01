@@ -46,40 +46,14 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_ComposesWorkflowAndDiagnosticsContributors()
     {
-        var provider = CreateProvider(
-            new TestContributor("diagnostics", 200)
-            {
-                Overview = new()
-                {
-                    Diagnostics = new()
-                    {
-                        StructuredLogs = new()
-                        {
-                            Capability = DashboardCapabilityStatus.Available,
-                            SourceCount = 2
-                        }
-                    }
-                }
-            },
-            new TestContributor("workflows", 100)
-            {
-                Overview = new()
-                {
-                    Runtime = new()
-                    {
-                        Status = DashboardRuntimeStatusKeys.AcceptingWork,
-                        IsAcceptingWork = true
-                    },
-                    WorkflowInstances = new()
-                    {
-                        Running = 3,
-                        Completed = 5,
-                        Faulted = 1
-                    }
-                }
-            });
-
-        var overview = await provider.GetOverviewAsync(new(DashboardRangeKeys.TwentyFourHours));
+        var overview = await GetOverviewAsync(
+            Configure("diagnostics", 200)
+                .StructuredLogs(new() { Capability = DashboardCapabilityStatus.Available, SourceCount = 2 })
+                .Build(),
+            Configure("workflows", 100)
+                .Runtime(new() { Status = DashboardRuntimeStatusKeys.AcceptingWork, IsAcceptingWork = true })
+                .WorkflowInstances(new() { Running = 3, Completed = 5, Faulted = 1 })
+                .Build());
 
         Assert.Equal(DashboardRuntimeStatusKeys.AcceptingWork, overview.Runtime.Status);
         Assert.Equal(3, overview.WorkflowInstances.Running);
@@ -95,9 +69,7 @@ public class DefaultDashboardProviderTests
     [MemberData(nameof(SinglePermissions))]
     public async Task GetOverviewAsync_WithCallerWhoMayReadOnlyOneSection_WithholdsEveryOtherSection(DashboardPermission permission, SectionAccess readable)
     {
-        var provider = CreateProvider(Declared());
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = x => x == permission });
+        var overview = await GetOverviewAsync(x => x == permission, Declared());
 
         readable.AssertOn(overview);
         Assert.Equal("Elsa.TestHost", overview.BackendName);
@@ -108,9 +80,7 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithCallerWhoMayReadTheWholeOverview_ReturnsEverything()
     {
-        var provider = CreateProvider(Declared());
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = _ => true });
+        var overview = await GetOverviewAsync(_ => true, Declared());
 
         SectionAccess.All.AssertOn(overview);
         Assert.Equal(3, overview.Metrics.Count);
@@ -120,10 +90,8 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithSectionsThatDeclareNoPermission_NeedsTheWholeOverviewPermission()
     {
-        var provider = CreateProvider(Undeclared());
-
-        var narrow = await provider.GetOverviewAsync(new() { CanRead = permission => permission == InstancesView });
-        var whole = await provider.GetOverviewAsync(new() { CanRead = permission => permission == WholeOverview });
+        var narrow = await GetOverviewAsync(permission => permission == InstancesView, Undeclared());
+        var whole = await GetOverviewAsync(permission => permission == WholeOverview, Undeclared());
 
         SectionAccess.None.AssertOn(narrow);
         Assert.Empty(narrow.Metrics);
@@ -134,9 +102,7 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithCallerWhoMayReadNothing_WithholdsEverySectionAndTheDeploymentNames()
     {
-        var provider = CreateProvider(Declared());
-
-        var overview = await provider.GetOverviewAsync(new(DashboardRangeKeys.SevenDays) { CanRead = _ => false });
+        var overview = await GetOverviewAsync(_ => false, DashboardRangeKeys.SevenDays, Declared());
 
         SectionAccess.None.AssertOn(overview);
         Assert.Null(overview.BackendName);
@@ -147,13 +113,12 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithCardOnlyTheCallerMayRead_InvokesTheContributorThatDeclaredItsPermission()
     {
-        var contributor = new TestContributor("cards", 1)
-        {
-            Overview = new() { Metrics = [new() { Id = "card", Label = "Card", Permission = InstancesView }] },
-            OverviewPermissions = new() { Runtime = RuntimeView, WorkflowInstances = InstancesView }
-        };
+        var contributor = Configure("cards", 1)
+            .Metrics([new() { Id = "card", Label = "Card", Permission = InstancesView }])
+            .Permissions(new() { Runtime = RuntimeView, WorkflowInstances = InstancesView })
+            .Build();
 
-        var overview = await CreateProvider(contributor).GetOverviewAsync(new() { CanRead = x => x == InstancesView });
+        var overview = await GetOverviewAsync(x => x == InstancesView, contributor);
 
         Assert.Equal(1, contributor.Invocations);
         Assert.Equal(["card"], overview.Metrics.Select(x => x.Id));
@@ -162,13 +127,12 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithCardPermissionTheContributorDidNotDeclare_SkipsItForACallerHoldingOnlyThatPermission()
     {
-        var contributor = new TestContributor("under-declared", 1)
-        {
-            Overview = new() { Metrics = [new() { Id = "card", Label = "Card", Permission = InstancesView }] },
-            OverviewPermissions = new() { Runtime = RuntimeView }
-        };
+        var contributor = Configure("under-declared", 1)
+            .Metrics([new() { Id = "card", Label = "Card", Permission = InstancesView }])
+            .Permissions(new() { Runtime = RuntimeView })
+            .Build();
 
-        var overview = await CreateProvider(contributor).GetOverviewAsync(new() { CanRead = x => x == InstancesView });
+        var overview = await GetOverviewAsync(x => x == InstancesView, contributor);
 
         Assert.Equal(0, contributor.Invocations);
         Assert.Empty(overview.Metrics);
@@ -185,9 +149,7 @@ public class DefaultDashboardProviderTests
     public async Task GetOverviewAsync_WithFailingInstanceStore_ReportsReadableSectionsAvailableOrUnavailableNeverUnauthorized(
         DashboardPermission permission, string instancesStatus, string runtimeStatus)
     {
-        var provider = CreateProvider(CreateWorkflowContributorWithFailingInstanceStore());
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = x => x == permission });
+        var overview = await GetOverviewAsync(x => x == permission, CreateWorkflowContributorWithFailingInstanceStore());
 
         Assert.Equal("Elsa.TestHost", overview.BackendName);
         Assert.Equal(instancesStatus, overview.WorkflowInstances.Capability.Status);
@@ -198,9 +160,7 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithFailingInstanceStoreAndCallerWhoMayReadNothing_WithholdsEverything()
     {
-        var provider = CreateProvider(CreateWorkflowContributorWithFailingInstanceStore());
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = _ => false });
+        var overview = await GetOverviewAsync(_ => false, CreateWorkflowContributorWithFailingInstanceStore());
 
         Assert.Null(overview.BackendName);
         Assert.Null(overview.EnvironmentName);
@@ -229,9 +189,9 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithContributorThatFailsForCallerWhoMayReadItsSection_ReportsItUnavailableNotUnauthorized()
     {
-        var provider = CreateProvider(new ThrowingContributor("broken", 1) { OverviewPermissions = new() { Runtime = RuntimeView, WorkflowInstances = InstancesView } });
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = x => x == InstancesView });
+        var overview = await GetOverviewAsync(
+            x => x == InstancesView,
+            new ThrowingContributor("broken", 1) { OverviewPermissions = new() { Runtime = RuntimeView, WorkflowInstances = InstancesView } });
 
         Assert.Equal("Elsa.TestHost", overview.BackendName);
         Assert.Equal(DashboardCapabilityStatus.Unavailable.Status, overview.WorkflowInstances.Capability.Status);
@@ -247,8 +207,7 @@ public class DefaultDashboardProviderTests
         var runtime = Substitute.For<IWorkflowRuntimeAdminService>();
         runtime.GetStatus().Returns(new RuntimeAdminStatus(QuiescenceState.Initial("generation"), [], 0));
 
-        var overview = await CreateProvider(new WorkflowDashboardContributor(store, runtime))
-            .GetOverviewAsync(new() { CanRead = x => x == RuntimeView });
+        var overview = await GetOverviewAsync(x => x == RuntimeView, new WorkflowDashboardContributor(store, runtime));
 
         await store.DidNotReceive().CountAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
         await store.DidNotReceive().SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
@@ -276,9 +235,10 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithOneInstanceContributorFailingAndAnotherSucceeding_ReportsUnavailableWithoutPartialTotals()
     {
-        var provider = CreateProvider(InstanceContributor("failed", 1, new() { Capability = DashboardCapabilityStatus.Unavailable }), InstanceContributor("healthy", 2, new() { Running = 5 }));
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = x => x == InstancesView });
+        var overview = await GetOverviewAsync(
+            x => x == InstancesView,
+            InstanceContributor("failed", 1, new() { Capability = DashboardCapabilityStatus.Unavailable }),
+            InstanceContributor("healthy", 2, new() { Running = 5 }));
 
         Assert.Equal(DashboardCapabilityStatus.Unavailable.Status, overview.WorkflowInstances.Capability.Status);
         Assert.NotNull(overview.WorkflowInstances.Capability.Reason);
@@ -288,14 +248,14 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithReadableContributorFailingAndAnUnreadableOneForTheSameSection_ReportsUnavailableNotUnauthorized()
     {
-        var unreadable = new TestContributor("unreadable", 2)
-        {
-            Overview = new() { WorkflowInstances = new() { Running = 9 } },
-            OverviewPermissions = new() { WorkflowInstances = WholeOverview, StructuredLogs = InstancesView }
-        };
-        var provider = CreateProvider(new ThrowingContributor("broken", 1) { OverviewPermissions = new() { WorkflowInstances = InstancesView } }, unreadable);
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = x => x == InstancesView });
+        var unreadable = Configure("unreadable", 2)
+            .WorkflowInstances(new() { Running = 9 })
+            .Permissions(new() { WorkflowInstances = WholeOverview, StructuredLogs = InstancesView })
+            .Build();
+        var overview = await GetOverviewAsync(
+            x => x == InstancesView,
+            new ThrowingContributor("broken", 1) { OverviewPermissions = new() { WorkflowInstances = InstancesView } },
+            unreadable);
 
         Assert.Equal(1, unreadable.Invocations);
         Assert.Equal(DashboardCapabilityStatus.Unavailable.Status, overview.WorkflowInstances.Capability.Status);
@@ -305,9 +265,10 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithOnlyUnreadableInstanceContributions_ReportsUnauthorized()
     {
-        var provider = CreateProvider(InstanceContributor("failed", 1, new() { Capability = DashboardCapabilityStatus.Unavailable }), InstanceContributor("healthy", 2, new() { Running = 5 }));
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = x => x == RuntimeView });
+        var overview = await GetOverviewAsync(
+            x => x == RuntimeView,
+            InstanceContributor("failed", 1, new() { Capability = DashboardCapabilityStatus.Unavailable }),
+            InstanceContributor("healthy", 2, new() { Running = 5 }));
 
         Assert.Equal(DashboardCapabilityStatus.Unauthorized.Status, overview.WorkflowInstances.Capability.Status);
         Assert.Equal(0, overview.WorkflowInstances.Running);
@@ -316,19 +277,19 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithEveryReadableInstanceContributorSucceeding_MergesTotalsAsAvailable()
     {
-        var provider = CreateProvider(InstanceContributor("a", 1, new() { Running = 5 }), InstanceContributor("b", 2, new() { Running = 3 }));
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = x => x == InstancesView });
+        var overview = await GetOverviewAsync(
+            x => x == InstancesView,
+            InstanceContributor("a", 1, new() { Running = 5 }),
+            InstanceContributor("b", 2, new() { Running = 3 }));
 
         Assert.Equal(DashboardCapabilityStatus.Available.Status, overview.WorkflowInstances.Capability.Status);
         Assert.Equal(8, overview.WorkflowInstances.Running);
     }
 
-    private static TestContributor InstanceContributor(string id, int order, DashboardWorkflowInstanceMetrics metrics) => new(id, order)
+    private static TestContributor InstanceContributor(string id, int order, DashboardWorkflowInstanceMetrics metrics)
     {
-        Overview = new() { WorkflowInstances = metrics },
-        OverviewPermissions = new() { WorkflowInstances = InstancesView }
-    };
+        return Configure(id, order).WorkflowInstances(metrics, InstancesView).Build();
+    }
 
     [Theory]
     [InlineData(true)]
@@ -337,9 +298,9 @@ public class DefaultDashboardProviderTests
     {
         var runtime = Substitute.For<IWorkflowRuntimeAdminService>();
         runtime.GetStatus().Returns<RuntimeAdminStatus>(_ => throw new InvalidOperationException("secret runtime error"));
-        var provider = CreateProvider(new WorkflowDashboardContributor(CreateWorkflowInstanceStoreWithMetrics(), runtime));
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = permission => permission == InstancesView || canReadRuntime && permission == RuntimeView });
+        var overview = await GetOverviewAsync(
+            permission => permission == InstancesView || canReadRuntime && permission == RuntimeView,
+            new WorkflowDashboardContributor(CreateWorkflowInstanceStoreWithMetrics(), runtime));
 
         Assert.Equal(DashboardRuntimeStatusKeys.Unavailable, overview.Runtime.Status);
         Assert.Equal(canReadRuntime ? DashboardCapabilityStatus.Unavailable.Status : DashboardCapabilityStatus.Unauthorized.Status, overview.Runtime.Capability.Status);
@@ -353,9 +314,9 @@ public class DefaultDashboardProviderTests
     {
         var runtime = Substitute.For<IWorkflowRuntimeAdminService>();
         runtime.GetStatus().Returns(new RuntimeAdminStatus(QuiescenceState.Initial("generation"), [new("source", IngressSourceState.Running, null, null)], 7));
-        var provider = CreateProvider(new WorkflowDashboardContributor(CreateWorkflowInstanceStoreWithMetrics(), runtime));
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = permission => permission == RuntimeView || permission == InstancesView });
+        var overview = await GetOverviewAsync(
+            permission => permission == RuntimeView || permission == InstancesView,
+            new WorkflowDashboardContributor(CreateWorkflowInstanceStoreWithMetrics(), runtime));
 
         Assert.Equal(DashboardRuntimeStatusKeys.AcceptingWork, overview.Runtime.Status);
         Assert.Equal(DashboardCapabilityStatus.Available.Status, overview.Runtime.Capability.Status);
@@ -426,9 +387,8 @@ public class DefaultDashboardProviderTests
     public async Task GetOverviewAsync_WithCallerWhoMayReadNothing_DoesNotInvokeContributorsThatDeclaredTheirPermissions()
     {
         var declared = Declared();
-        var provider = CreateProvider(declared);
 
-        await provider.GetOverviewAsync(new() { CanRead = _ => false });
+        await GetOverviewAsync(_ => false, declared);
 
         Assert.Equal(0, declared.Invocations);
     }
@@ -455,15 +415,12 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_SkipsOnlyTheContributorsWhoseEveryDeclaredPermissionIsUnreadable()
     {
-        var logsOnly = new TestContributor("logs", 2)
-        {
-            Overview = new() { Diagnostics = new() { StructuredLogs = new() { Capability = DashboardCapabilityStatus.Available, SourceCount = 2 } } },
-            OverviewPermissions = new() { StructuredLogs = StructuredLogsView }
-        };
+        var logsOnly = Configure("logs", 2)
+            .StructuredLogs(new() { Capability = DashboardCapabilityStatus.Available, SourceCount = 2 }, StructuredLogsView)
+            .Build();
         var declared = Declared();
-        var provider = CreateProvider(declared, logsOnly);
 
-        var overview = await provider.GetOverviewAsync(new() { CanRead = permission => permission == InstancesView });
+        var overview = await GetOverviewAsync(permission => permission == InstancesView, declared, logsOnly);
 
         Assert.Equal(1, declared.Invocations);
         Assert.Equal(0, logsOnly.Invocations);
@@ -474,9 +431,8 @@ public class DefaultDashboardProviderTests
     public async Task GetOverviewAsync_WithContributorThatDeclaredNothing_StillInvokesItAndFiltersAfterwards()
     {
         var undeclared = Undeclared();
-        var provider = CreateProvider(undeclared);
 
-        var overview = await provider.GetOverviewAsync(new() { CanRead = _ => false });
+        var overview = await GetOverviewAsync(_ => false, undeclared);
 
         Assert.Equal(1, undeclared.Invocations);
         SectionAccess.None.AssertOn(overview);
@@ -485,9 +441,9 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithCallerWhoMayReadNothing_DoesNotDiscloseWhichModulesAreInstalled()
     {
-        var provider = CreateProvider(new WorkflowDashboardContributor(Substitute.For<IWorkflowInstanceStore>(), Substitute.For<IWorkflowRuntimeAdminService>()));
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = _ => false });
+        var overview = await GetOverviewAsync(
+            _ => false,
+            new WorkflowDashboardContributor(Substitute.For<IWorkflowInstanceStore>(), Substitute.For<IWorkflowRuntimeAdminService>()));
 
         SectionAccess.None.AssertOn(overview);
         Assert.Null(overview.BackendName);
@@ -499,13 +455,12 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithCallerWhoMayReadTheWholeOverview_LeavesASectionNobodySuppliedNotInstalled()
     {
-        var provider = CreateProvider(new TestContributor("workflows", 1)
-        {
-            Overview = new() { Runtime = new() { Status = DashboardRuntimeStatusKeys.AcceptingWork }, WorkflowInstances = new() { Running = 3 } },
-            OverviewPermissions = new() { Runtime = RuntimeView, WorkflowInstances = InstancesView }
-        });
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = _ => true });
+        var overview = await GetOverviewAsync(
+            _ => true,
+            Configure("workflows", 1)
+                .Runtime(new() { Status = DashboardRuntimeStatusKeys.AcceptingWork }, RuntimeView)
+                .WorkflowInstances(new() { Running = 3 }, InstancesView)
+                .Build());
 
         Assert.Equal("Elsa.TestHost", overview.BackendName);
         Assert.Equal(DashboardCapabilityStatus.NotInstalled.Status, overview.Diagnostics.StructuredLogs.Capability.Status);
@@ -514,13 +469,12 @@ public class DefaultDashboardProviderTests
     [Fact]
     public async Task GetOverviewAsync_WithASectionItsContributorDidNotDeclare_NeedsTheWholeOverviewPermission()
     {
-        var provider = CreateProvider(new TestContributor("runtime-only", 1)
-        {
-            Overview = new() { Runtime = new() { Status = DashboardRuntimeStatusKeys.AcceptingWork }, WorkflowInstances = new() { Running = 3 } },
-            OverviewPermissions = new() { Runtime = RuntimeView }
-        });
-
-        var overview = await provider.GetOverviewAsync(new() { CanRead = permission => permission == RuntimeView });
+        var overview = await GetOverviewAsync(
+            permission => permission == RuntimeView,
+            Configure("runtime-only", 1)
+                .Runtime(new() { Status = DashboardRuntimeStatusKeys.AcceptingWork }, RuntimeView)
+                .WorkflowInstances(new() { Running = 3 })
+                .Build());
 
         Assert.Equal(DashboardRuntimeStatusKeys.AcceptingWork, overview.Runtime.Status);
         Assert.Equal(DashboardCapabilityStatus.Unauthorized.Status, overview.WorkflowInstances.Capability.Status);
@@ -785,6 +739,24 @@ public class DefaultDashboardProviderTests
 
         Assert.Contains(providerLogger.Entries, x => x.Level == LogLevel.Warning);
         Assert.Contains(contributorLogger.Entries, x => x.Level == LogLevel.Warning);
+    }
+
+    private Task<DashboardOverview> GetOverviewAsync(params IDashboardContributor[] contributors)
+    {
+        return GetOverviewAsync(canRead: null, range: null, contributors);
+    }
+
+    private Task<DashboardOverview> GetOverviewAsync(Func<DashboardPermission, bool>? canRead, params IDashboardContributor[] contributors)
+    {
+        return GetOverviewAsync(canRead, range: null, contributors);
+    }
+
+    private Task<DashboardOverview> GetOverviewAsync(
+        Func<DashboardPermission, bool>? canRead,
+        string? range,
+        params IDashboardContributor[] contributors)
+    {
+        return CreateProvider(contributors).GetOverviewAsync(new(range) { CanRead = canRead });
     }
 
     private DefaultDashboardProvider CreateProvider(params IDashboardContributor[] contributors) =>
