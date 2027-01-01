@@ -750,23 +750,41 @@ public class DefaultDashboardProviderTests
     }
 
     [Fact]
-    public void FeatureRegistrations_ResolveTheLoggerConstructors()
+    public async Task FeatureRegistrations_ResolveTheLoggerConstructors()
     {
+        var providerLogger = new CapturingLogger<DefaultDashboardProvider>();
+        var contributorLogger = new CapturingLogger<WorkflowDashboardContributor>();
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.CountAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns<long>(_ => throw new InvalidOperationException("Store down"));
+        store.SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns<IEnumerable<WorkflowInstanceSummary>>(_ => throw new InvalidOperationException("Store down"));
+        var runtime = Substitute.For<IWorkflowRuntimeAdminService>();
+        runtime.GetStatus().Returns(new RuntimeAdminStatus(QuiescenceState.Initial("generation"), [], 0));
+
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddSingleton<ILogger<DefaultDashboardProvider>>(providerLogger);
+        services.AddSingleton<ILogger<WorkflowDashboardContributor>>(contributorLogger);
         services.AddSingleton<ISystemClock>(new TestClock(_now));
         services.AddSingleton<IHostEnvironment>(new TestHostEnvironment());
-        services.AddSingleton(Substitute.For<IWorkflowInstanceStore>());
-        services.AddSingleton(Substitute.For<IWorkflowRuntimeAdminService>());
+        services.AddSingleton(store);
+        services.AddSingleton(runtime);
         services.AddDashboardApiServices();
         services.AddWorkflowRuntimeDashboard();
+        services.AddSingleton<IDashboardContributor>(new ThrowingContributor("broken", 1));
 
-        using var provider = services.BuildServiceProvider();
-        using var scope = provider.CreateScope();
+        using var serviceProvider = services.BuildServiceProvider();
+        using var scope = serviceProvider.CreateScope();
         var resolved = scope.ServiceProvider;
+        var dashboard = Assert.IsType<DefaultDashboardProvider>(resolved.GetRequiredService<IDashboardProvider>());
+        Assert.IsType<WorkflowDashboardContributor>(
+            Assert.Single(resolved.GetServices<IDashboardContributor>().OfType<WorkflowDashboardContributor>()));
 
-        Assert.IsType<DefaultDashboardProvider>(resolved.GetRequiredService<IDashboardProvider>());
-        Assert.IsType<WorkflowDashboardContributor>(resolved.GetRequiredService<IDashboardContributor>());
+        await dashboard.GetOverviewAsync(new(DashboardRangeKeys.TwentyFourHours));
+
+        Assert.Contains(providerLogger.Entries, x => x.Level == LogLevel.Warning);
+        Assert.Contains(contributorLogger.Entries, x => x.Level == LogLevel.Warning);
     }
 
     private DefaultDashboardProvider CreateProvider(params IDashboardContributor[] contributors) =>
