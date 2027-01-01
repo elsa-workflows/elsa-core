@@ -147,12 +147,18 @@ public class ScheduledSpecificInstantTask : IScheduledTask, IDisposable
                 acquired = await _executionSemaphore.WaitAsync(0, cancellationToken);
                 if (!acquired) return;
                 _executing = true;
-                await commandSender.SendAsync(new RunScheduledTask(_task), cancellationToken);
-
-                if (_cancellationRequested)
+                try
                 {
-                    _cancellationRequested = false;
-                    _cancellationTokenSource.Cancel();
+                    await commandSender.SendAsync(new RunScheduledTask(_task), cancellationToken);
+                }
+                finally
+                {
+                    // Apply a deferred cancellation even if the command failed; otherwise the request is lost.
+                    if (_cancellationRequested && !_disposed)
+                    {
+                        _cancellationRequested = false;
+                        _cancellationTokenSource.Cancel();
+                    }
                 }
             }
             catch (Exception e)
