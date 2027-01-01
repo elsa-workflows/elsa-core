@@ -100,7 +100,8 @@ public class MemoryAlterationJobStore : IAlterationJobStore
                 _store.FindById(job.Id),
                 _tenantAccessor,
                 tenantIdsById,
-                AlterationStoreConflict.HiddenJobId);
+                AlterationStoreConflict.HiddenJobId,
+                protectWhenTenancyOff: true);
         }
 
         _store.SaveMany(jobs, x => x.Id);

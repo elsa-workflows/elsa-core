@@ -212,6 +212,40 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
         Assert.Equal("plan-null", found.Id);
     }
 
+    [Fact(DisplayName = "SaveAsync with no accessor refuses to overwrite a * row")]
+    public async Task SaveAsync_NoAccessor_DoesNotOverwriteAgnosticRow()
+    {
+        var backing = new MemoryStore<AlterationPlan>();
+        backing.Save(Plan("plan-star", Tenant.AgnosticTenantId), x => x.Id);
+        var store = new MemoryAlterationPlanStore(backing);
+        var incoming = Plan("plan-star", "tenant-a");
+        incoming.Status = AlterationPlanStatus.Completed;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(incoming));
+        var remaining = backing.FindById("plan-star");
+
+        Assert.NotNull(remaining);
+        Assert.Equal(Tenant.AgnosticTenantId, remaining.TenantId);
+        Assert.Equal(AlterationPlanStatus.Pending, remaining.Status);
+    }
+
+    [Fact(DisplayName = "SaveAsync with no accessor keeps a stored null TenantId")]
+    public async Task SaveAsync_NoAccessor_KeepsNullTenantIdOnExistingRow()
+    {
+        var backing = new MemoryStore<AlterationPlan>();
+        backing.Save(Plan("plan-null", tenantId: null), x => x.Id);
+        var store = new MemoryAlterationPlanStore(backing);
+        var incoming = Plan("plan-null", "tenant-a");
+        incoming.Status = AlterationPlanStatus.Completed;
+
+        await store.SaveAsync(incoming);
+        var stored = backing.FindById("plan-null");
+
+        Assert.NotNull(stored);
+        Assert.Null(stored.TenantId);
+        Assert.Equal(AlterationPlanStatus.Completed, stored.Status);
+    }
+
     [Fact(DisplayName = "CountAsync on a named tenant hides null TenantId rows")]
     public async Task CountAsync_WhenAmbientIsNamed_HidesNullTenantId()
     {

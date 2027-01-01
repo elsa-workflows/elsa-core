@@ -66,7 +66,8 @@ public static class TenantVisibility
     /// <summary>
     /// Restricts <paramref name="queryable"/> to rows the writer may delete or replace.
     /// Unlike <see cref="WhereVisibleToTenant{T}(IQueryable{T}, string, bool)"/>, this excludes <c>*</c>
-    /// for a named tenant. When <paramref name="tenantAccessor"/> is null, tenancy is off and every row is returned.
+    /// for a named tenant unless a <see cref="SharedTenantWriteScope"/> is active for <typeparamref name="T"/>.
+    /// When <paramref name="tenantAccessor"/> is null, tenancy is off and every row is returned.
     /// </summary>
     public static IQueryable<T> WhereOwnedByTenant<T>(this IQueryable<T> queryable, ITenantAccessor? tenantAccessor)
         where T : Entity
@@ -77,7 +78,31 @@ public static class TenantVisibility
         }
 
         var tenant = tenantAccessor.TenantId;
-        return queryable.Where(record => record.TenantId == tenant || record.TenantId == null && tenant == Tenant.DefaultTenantId);
+        var canWriteShared = SharedTenantWriteScope.IsGranted(typeof(T));
+        return queryable.Where(record =>
+            record.TenantId == tenant
+            || record.TenantId == null && tenant == Tenant.DefaultTenantId
+            || canWriteShared && record.TenantId == Tenant.AgnosticTenantId);
+    }
+
+    /// <summary>
+    /// Whether the writer may delete or replace a row with <paramref name="entityTenantId"/>.
+    /// A null accessor is tenancy-off (always true). A <c>*</c> row is owned by an agnostic writer
+    /// or while a <see cref="SharedTenantWriteScope"/> is active for <paramref name="entityType"/>.
+    /// </summary>
+    public static bool CanWrite(string? entityTenantId, ITenantAccessor? tenantAccessor, Type entityType)
+    {
+        if (tenantAccessor == null)
+        {
+            return true;
+        }
+
+        if (CanReplace(entityTenantId, tenantAccessor.TenantId))
+        {
+            return true;
+        }
+
+        return entityTenantId == Tenant.AgnosticTenantId && SharedTenantWriteScope.IsGranted(entityType);
     }
 
     /// <summary>
@@ -117,13 +142,17 @@ public static class TenantVisibility
     /// Stamps the write tenant and refuses a replace that would take a row from another tenant
     /// or from <c>*</c>. A repeated ID in one batch is an update of the row established by the
     /// earlier item, even when that row was absent before the batch started.
+    /// When <paramref name="protectWhenTenancyOff"/> is true and the accessor is null, an
+    /// existing-row check still runs (memory alteration stores). Runtime callers leave it false
+    /// so tenancy-off stays as on main.
     /// </summary>
     public static void ClaimWrite(
         Entity record,
         Entity? existing,
         ITenantAccessor? tenantAccessor,
         IDictionary<string, string?> tenantIdsById,
-        Func<string, InvalidOperationException> conflict)
+        Func<string, InvalidOperationException> conflict,
+        bool protectWhenTenancyOff = false)
     {
         // Unconditional so a named tenant cannot insert '*'. Matches EF ApplyTenantId
         // (core/src/modules/Elsa.Persistence.EFCore.Common/EntityHandlers/ApplyTenantId.cs:37).
@@ -131,6 +160,11 @@ public static class TenantVisibility
 
         if (tenantAccessor == null)
         {
+            if (protectWhenTenancyOff)
+            {
+                ProtectExisting(record, existing, tenantIdsById, conflict, Tenant.DefaultTenantId);
+            }
+
             return;
         }
 
@@ -159,5 +193,43 @@ public static class TenantVisibility
         }
 
         tenantIdsById.Add(record.Id, record.TenantId);
+    }
+
+    /// <summary>
+    /// Memory alteration stores used this check even with no accessor: refuse a disallowed replace
+    /// and keep the stored <see cref="Entity.TenantId"/>. Runtime ClaimWrite leaves this path off
+    /// so tenancy-off stays as on main.
+    /// </summary>
+    private static void ProtectExisting(
+        Entity record,
+        Entity? existing,
+        IDictionary<string, string?> tenantIdsById,
+        Func<string, InvalidOperationException> conflict,
+        string ambientTenantId)
+    {
+        if (tenantIdsById.TryGetValue(record.Id, out var stagedTenantId))
+        {
+            if (!CanReplaceOwnedRow(stagedTenantId, record.TenantId, ambientTenantId))
+            {
+                throw conflict(record.Id);
+            }
+
+            record.TenantId = stagedTenantId;
+            return;
+        }
+
+        if (existing == null)
+        {
+            tenantIdsById.Add(record.Id, record.TenantId);
+            return;
+        }
+
+        if (!CanReplaceOwnedRow(existing.TenantId, record.TenantId, ambientTenantId))
+        {
+            throw conflict(record.Id);
+        }
+
+        record.TenantId = existing.TenantId;
+        tenantIdsById.Add(record.Id, existing.TenantId);
     }
 }

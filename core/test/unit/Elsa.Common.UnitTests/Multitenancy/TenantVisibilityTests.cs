@@ -121,6 +121,38 @@ public class TenantVisibilityTests
     }
 
     [Fact]
+    public void WhereOwnedByTenant_WhenSharedTenantWriteScope_IncludesAgnosticRows()
+    {
+        var queryable = new[]
+        {
+            Entity("tenant-a"),
+            Entity(Tenant.AgnosticTenantId)
+        }.AsQueryable();
+
+        using (SharedTenantWriteScope.Enter<TestEntity>())
+        {
+            var owned = queryable.WhereOwnedByTenant(new TestTenantAccessor("tenant-a")).Select(x => x.TenantId).ToList();
+
+            Assert.Equal(2, owned.Count);
+            Assert.Contains("tenant-a", owned);
+            Assert.Contains(Tenant.AgnosticTenantId, owned);
+        }
+    }
+
+    [Fact]
+    public void CanWrite_WhenSharedTenantWriteScope_AllowsAgnosticRow()
+    {
+        var accessor = new TestTenantAccessor("tenant-a");
+
+        using (SharedTenantWriteScope.Enter<TestEntity>())
+        {
+            Assert.True(TenantVisibility.CanWrite(Tenant.AgnosticTenantId, accessor, typeof(TestEntity)));
+        }
+
+        Assert.False(TenantVisibility.CanWrite(Tenant.AgnosticTenantId, accessor, typeof(TestEntity)));
+    }
+
+    [Fact]
     public void GetWriteTenant_WhenNamedTenantWritesAgnostic_Throws()
     {
         var record = Entity(Tenant.AgnosticTenantId);

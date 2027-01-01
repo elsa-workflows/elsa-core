@@ -40,7 +40,8 @@ public class MemoryAlterationPlanStore : IAlterationPlanStore
                 _store.FindById(plan.Id),
                 _tenantAccessor,
                 tenantIdsById,
-                AlterationStoreConflict.HiddenPlanId);
+                AlterationStoreConflict.HiddenPlanId,
+                protectWhenTenancyOff: true);
             _store.Save(plan, x => x.Id);
         }
 

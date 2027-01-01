@@ -359,6 +359,40 @@ public class MemoryAlterationJobStoreTenantIsolationTests
         Assert.Equal("job-null", found[0].Id);
     }
 
+    [Fact(DisplayName = "SaveAsync with no accessor refuses to overwrite a * row")]
+    public async Task SaveAsync_NoAccessor_DoesNotOverwriteAgnosticRow()
+    {
+        var backing = new MemoryStore<AlterationJob>();
+        backing.Save(Job("job-star", Tenant.AgnosticTenantId), x => x.Id);
+        var store = new MemoryAlterationJobStore(backing);
+        var incoming = Job("job-star", "tenant-a");
+        incoming.Status = AlterationJobStatus.Completed;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(incoming));
+        var remaining = backing.FindById("job-star");
+
+        Assert.NotNull(remaining);
+        Assert.Equal(Tenant.AgnosticTenantId, remaining.TenantId);
+        Assert.Equal(AlterationJobStatus.Pending, remaining.Status);
+    }
+
+    [Fact(DisplayName = "SaveAsync with no accessor keeps a stored null TenantId")]
+    public async Task SaveAsync_NoAccessor_KeepsNullTenantIdOnExistingRow()
+    {
+        var backing = new MemoryStore<AlterationJob>();
+        backing.Save(Job("job-null", tenantId: null), x => x.Id);
+        var store = new MemoryAlterationJobStore(backing);
+        var incoming = Job("job-null", "tenant-a");
+        incoming.Status = AlterationJobStatus.Completed;
+
+        await store.SaveAsync(incoming);
+        var stored = backing.FindById("job-null");
+
+        Assert.NotNull(stored);
+        Assert.Null(stored.TenantId);
+        Assert.Equal(AlterationJobStatus.Completed, stored.Status);
+    }
+
     [Fact(DisplayName = "FindManyAsync on a named tenant hides null TenantId rows")]
     public async Task FindManyAsync_WhenAmbientIsNamed_HidesNullTenantId()
     {
