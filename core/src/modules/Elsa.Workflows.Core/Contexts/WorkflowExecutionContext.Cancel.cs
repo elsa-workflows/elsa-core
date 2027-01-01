@@ -18,7 +18,7 @@ public partial class WorkflowExecutionContext
 
     /// <summary>
     /// Live probe set by the tenant execution-time limit middleware on an inline child for the duration of Next.
-    /// Cleared in a finally so the execution context does not keep the parent timeout scope alive.
+    /// Replaced by a constant in a finally: true if the timeout fired, otherwise null, so the context doesn't keep the parent timeout scope alive.
     /// </summary>
     internal Func<bool>? TenantTimeoutProbe { get; set; }
 
