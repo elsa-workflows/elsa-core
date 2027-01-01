@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
 using Elsa.Identity.HostedServices;
@@ -100,14 +101,46 @@ public class IdentityBootstrapDiagnosticTests
     [Fact]
     public async Task ReportsWhenOnlyALaterDuplicateCanSignIn()
     {
-        // ConfigurationBasedUserProvider returns the first entry for a name. A later duplicate with
-        // credentials is never used for login, so it must not suppress the empty-store error.
+        // Same-rank duplicates keep configuration order: both entries are tenant-owned, so the later
+        // duplicate with credentials is never used for login and must not suppress the empty-store error.
         var later = SignInUser();
         later.Id = "2";
         var logger = await StartAsync(configuredUsers:
         [
             new() { Id = "1", Name = "admin" },
             later
+        ]);
+
+        Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task StaysQuietWhenALaterTenantOwnedDuplicateCanSignIn()
+    {
+        // A tenant-owned user wins over a tenant-agnostic user with the same name, even when the
+        // agnostic entry is listed first.
+        var later = SignInUser();
+        later.Id = "2";
+        var logger = await StartAsync(configuredUsers:
+        [
+            new() { Id = "1", Name = "admin", TenantId = Tenant.AgnosticTenantId },
+            later
+        ]);
+
+        Assert.Empty(logger.Entries);
+    }
+
+    [Fact]
+    public async Task ReportsWhenALaterTenantOwnedDuplicateWithoutCredentialsIsSelected()
+    {
+        // The tenant-owned entry is the one login would select, even when an earlier agnostic entry
+        // could sign in.
+        var agnostic = SignInUser();
+        agnostic.TenantId = Tenant.AgnosticTenantId;
+        var logger = await StartAsync(configuredUsers:
+        [
+            agnostic,
+            new() { Id = "2", Name = "admin" }
         ]);
 
         Assert.Single(logger.Entries, x => x.Level == LogLevel.Error);
