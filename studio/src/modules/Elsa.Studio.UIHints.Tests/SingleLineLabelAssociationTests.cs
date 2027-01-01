@@ -57,13 +57,24 @@ public sealed class SingleLineLabelAssociationTests : BunitContext, IAsyncLifeti
         Assert.Equal(inputId, AssertLabelNamesTheInnerInput(cut, "Text", "updated").Id);
     }
 
-    [Fact(DisplayName = "The association holds in read-only mode")]
-    public void LabelFor_MatchesTheInnerInputId_WhenReadOnly()
+    [Fact(DisplayName = "The association holds across a read-only transition")]
+    public void LabelFor_SurvivesReadOnlyTransition()
     {
-        var cut = RenderEditor("locked", readOnly: true);
+        var cut = RenderEditor("locked");
+        var inputId = AssertLabelNamesTheInnerInput(cut, "Text", "locked").Id;
 
-        var input = AssertLabelNamesTheInnerInput(cut, "Text", "locked");
-        Assert.True(input.HasAttribute("readonly") || input.HasAttribute("disabled"));
+        cut.Render(parameters => parameters.Add(x => x.EditorContext, NewContext("locked", readOnly: true)));
+
+        var readOnlyInput = AssertLabelNamesTheInnerInput(cut, "Text", "locked");
+        Assert.Equal(inputId, readOnlyInput.Id);
+        Assert.True(readOnlyInput.HasAttribute("readonly") || readOnlyInput.HasAttribute("disabled"));
+
+        cut.Render(parameters => parameters.Add(x => x.EditorContext, NewContext("locked")));
+
+        var editableAgain = AssertLabelNamesTheInnerInput(cut, "Text", "locked");
+        Assert.Equal(inputId, editableAgain.Id);
+        Assert.False(editableAgain.HasAttribute("readonly"));
+        Assert.False(editableAgain.HasAttribute("disabled"));
     }
 
     private IRenderedComponent<SingleLine> RenderEditor(string value, bool readOnly = false)
