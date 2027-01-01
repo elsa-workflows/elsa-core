@@ -13,6 +13,30 @@ namespace Elsa.Workflows.Runtime.UnitTests.Services;
 
 public class DefaultActivityExecutionManagerTests
 {
+    [Fact(DisplayName = "With no ITenancyStatus, a named tenant cannot DeleteMany a * record")]
+    public async Task DeleteManyAsync_WhenTenancyStatusMissing_DoesNotDeleteAgnosticRecord()
+    {
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        backing.Save(Record("ae-a", "tenant-a"), x => x.Id);
+        backing.Save(Record("ae-star", Tenant.AgnosticTenantId), x => x.Id);
+        var tenantAccessor = new TestTenantAccessor("tenant-a");
+        var store = new MemoryActivityExecutionStore(backing, tenantAccessor, tenancyStatus: null);
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new DefaultActivityExecutionManager(store, notifications, tenantAccessor);
+
+        var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
+
+        Assert.Equal(1, deleted);
+        Assert.Null(backing.FindById("ae-a"));
+        Assert.NotNull(backing.FindById("ae-star"));
+        await notifications.Received(1).SendAsync(
+            Arg.Is<ActivityExecutionRecordDeleted>(notification => notification.Record.Id == "ae-a"),
+            Arg.Any<CancellationToken>());
+        await notifications.DidNotReceive().SendAsync(
+            Arg.Is<ActivityExecutionRecordDeleted>(notification => notification.Record.Id == "ae-star"),
+            Arg.Any<CancellationToken>());
+    }
+
     [Fact(DisplayName = "DeleteManyAsync counts and notifies only records that were actually deleted")]
     public async Task DeleteManyAsync_CountsAndNotifiesOnlyDeletedRecords()
     {

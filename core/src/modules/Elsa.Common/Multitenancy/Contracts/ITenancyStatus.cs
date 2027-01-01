@@ -2,7 +2,7 @@ namespace Elsa.Common.Multitenancy;
 
 /// <summary>
 /// Reports whether tenant isolation is in effect, matching <c>TenantsOptions.IsEnabled</c>.
-/// Absence of this service means tenancy is off.
+/// Registered by the Tenants module and by features that read TenantsOptions. Callers that relax tenant isolation must treat a missing registration as enforced.
 /// </summary>
 public interface ITenancyStatus
 {

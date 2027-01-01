@@ -39,14 +39,14 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
 
     /// <summary>
     /// Initializes the store with ambient tenant isolation and the host tenancy switch.
-    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and delete ownership is not enforced.
+    /// When <paramref name="tenancyStatus"/> is null, ownership is enforced. Only a registered status that reports false relaxes ownership.
     /// </summary>
     [ActivatorUtilitiesConstructor]
     public MemoryActivityExecutionStore(
         MemoryStore<ActivityExecutionRecord> store,
         ITenantAccessor tenantAccessor,
         ITenancyStatus? tenancyStatus = null)
-        : this(store, tenantAccessor, tenancyStatus?.IsEnabled == true)
+        : this(store, tenantAccessor, tenancyStatus?.IsEnabled ?? true)
     {
     }
 

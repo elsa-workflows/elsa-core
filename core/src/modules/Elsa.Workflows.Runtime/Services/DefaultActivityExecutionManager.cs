@@ -30,7 +30,7 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
     /// <summary>
     /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership
     /// and <paramref name="tenancyStatus"/> for whether ownership is enforced.
-    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and ownership checks pass for every record.
+    /// When <paramref name="tenancyStatus"/> is null, ownership is enforced. Only a registered status that reports false relaxes ownership.
     /// </summary>
     [ActivatorUtilitiesConstructor]
     public DefaultActivityExecutionManager(
@@ -42,7 +42,7 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
         this.store = store;
         this.notificationSender = notificationSender;
         this.tenantAccessor = tenantAccessor;
-        tenancyEnabled = tenancyStatus?.IsEnabled == true;
+        tenancyEnabled = tenancyStatus?.IsEnabled ?? true;
     }
 
     /// <inheritdoc />
