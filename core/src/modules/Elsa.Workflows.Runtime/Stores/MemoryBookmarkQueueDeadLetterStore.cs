@@ -87,7 +87,7 @@ public class MemoryBookmarkQueueDeadLetterStore(MemoryStore<BookmarkQueueDeadLet
     {
         lock (store.Sync)
         {
-            var entity = MemoryRuntimeRecordOwnership.Owned(store.Queryable, tenantAccessor).FirstOrDefault(x => x.Id == id);
+            var entity = store.Queryable.WhereOwnedByTenant(tenantAccessor).FirstOrDefault(x => x.Id == id);
             if (entity == null || !entity.CanReplay || entity.ReplayedAt != null)
                 return Task.FromResult<BookmarkQueueDeadLetterItem?>(null);
 
@@ -117,7 +117,7 @@ public class MemoryBookmarkQueueDeadLetterStore(MemoryStore<BookmarkQueueDeadLet
         Page<BookmarkQueueDeadLetterItem> entities;
         lock (store.Sync)
         {
-            var page = store.Query(query => MemoryRuntimeRecordOwnership.Visible(query, tenantAccessor).OrderBy(orderBy)).Paginate(pageArgs);
+            var page = store.Query(query => query.WhereVisibleToTenant(tenantAccessor).OrderBy(orderBy)).Paginate(pageArgs);
             entities = page with { Items = page.Items.Select(Clone).ToList() };
         }
 
@@ -166,24 +166,24 @@ public class MemoryBookmarkQueueDeadLetterStore(MemoryStore<BookmarkQueueDeadLet
     {
         lock (store.Sync)
         {
-            var ids = store.Query(query => filter.Apply(MemoryRuntimeRecordOwnership.Owned(query, tenantAccessor))).Select(x => x.Id).ToList();
+            var ids = store.Query(query => filter.Apply(query.WhereOwnedByTenant(tenantAccessor))).Select(x => x.Id).ToList();
             return Task.FromResult(store.DeleteMany(ids));
         }
     }
 
     private IQueryable<BookmarkQueueDeadLetterItem> Filter(IQueryable<BookmarkQueueDeadLetterItem> query, BookmarkQueueDeadLetterFilter filter) =>
-        filter.Apply(MemoryRuntimeRecordOwnership.Visible(query, tenantAccessor, filter.TenantAgnostic));
+        filter.Apply(query.WhereVisibleToTenant(tenantAccessor, filter.TenantAgnostic));
 
     private BookmarkQueueDeadLetterItem PrepareWrite(BookmarkQueueDeadLetterItem record)
     {
         var copy = Clone(record);
-        copy.TenantId = MemoryRuntimeRecordOwnership.GetWriteTenant(record, tenantAccessor);
-        MemoryRuntimeRecordOwnership.DemandOwner(store.FindById(record.Id), tenantAccessor);
+        copy.TenantId = TenantVisibility.GetWriteTenant(record, tenantAccessor);
+        TenantVisibility.DemandOwner(store.FindById(record.Id), tenantAccessor);
         return copy;
     }
 
     private BookmarkQueueDeadLetterItem? FindOriginal(BookmarkQueueDeadLetterItem record) =>
-        MemoryRuntimeRecordOwnership.Owned(store.Queryable, tenantAccessor)
+        store.Queryable.WhereOwnedByTenant(tenantAccessor)
             .FirstOrDefault(existing => existing.OriginalQueueItemId == record.OriginalQueueItemId);
 
     private static BookmarkQueueDeadLetterItem Clone(BookmarkQueueDeadLetterItem item)

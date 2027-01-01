@@ -13,7 +13,7 @@ namespace Elsa.Alterations.Core.Stores;
 /// Ambient tenant is applied here rather than in callers.
 /// EF owns that via <c>SetTenantIdFilter</c> / <c>ApplyTenantId</c>; Memory must compensate.
 /// Alterations contracts have no TenantAgnostic flag, so isolation always applies (EF query filter).
-/// Writes go through MemoryRuntimeRecordOwnership.ClaimWrite.
+/// Writes go through <see cref="TenantVisibility.ClaimWrite"/>.
 /// </remarks>
 public class MemoryAlterationPlanStore : IAlterationPlanStore
 {
@@ -35,7 +35,7 @@ public class MemoryAlterationPlanStore : IAlterationPlanStore
         lock (_store.Sync)
         {
             var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
-            MemoryRuntimeRecordOwnership.ClaimWrite(
+            TenantVisibility.ClaimWrite(
                 plan,
                 _store.FindById(plan.Id),
                 _tenantAccessor,

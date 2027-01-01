@@ -20,7 +20,7 @@ public class WorkflowInstanceManager(
     WorkflowStateMapper workflowStateMapper,
     IWorkflowStateExtractor workflowStateExtractor,
     IWorkflowStateSerializer workflowStateSerializer,
-    ITenantAccessor? tenantAccessor = null)
+    ITenantAccessor tenantAccessor)
     : IWorkflowInstanceManager
 {
     /// <inheritdoc />
@@ -168,5 +168,5 @@ public class WorkflowInstanceManager(
     }
 
     private bool Owns(string? tenantId) =>
-        tenantAccessor == null || TenantVisibility.CanReplace(tenantId, tenantAccessor.TenantId);
+        TenantVisibility.CanReplace(tenantId, tenantAccessor.TenantId);
 }

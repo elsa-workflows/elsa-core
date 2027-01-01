@@ -1,5 +1,6 @@
 using Elsa.Common.Entities;
 using Elsa.Common.Multitenancy;
+using Elsa.Testing.Shared.Multitenancy;
 
 namespace Elsa.Common.UnitTests.Multitenancy;
 
@@ -101,6 +102,33 @@ public class TenantVisibilityTests
 
         Assert.Single(visible);
         Assert.Null(visible[0].TenantId);
+    }
+
+    [Fact]
+    public void WhereOwnedByTenant_WhenNamed_ExcludesAgnosticRows()
+    {
+        var queryable = new[]
+        {
+            Entity("tenant-a"),
+            Entity("tenant-b"),
+            Entity(Tenant.AgnosticTenantId),
+            Entity(null)
+        }.AsQueryable();
+
+        var owned = queryable.WhereOwnedByTenant(new TestTenantAccessor("tenant-a")).Select(x => x.TenantId).ToList();
+
+        Assert.Equal("tenant-a", Assert.Single(owned));
+    }
+
+    [Fact]
+    public void GetWriteTenant_WhenNamedTenantWritesAgnostic_Throws()
+    {
+        var record = Entity(Tenant.AgnosticTenantId);
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            TenantVisibility.GetWriteTenant(record, new TestTenantAccessor("tenant-a")));
+
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
     }
 
     private static TestEntity Entity(string? tenantId) => new()

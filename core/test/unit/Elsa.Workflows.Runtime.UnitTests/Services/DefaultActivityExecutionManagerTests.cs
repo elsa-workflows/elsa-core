@@ -19,9 +19,10 @@ public class DefaultActivityExecutionManagerTests
         var backing = new MemoryStore<ActivityExecutionRecord>();
         backing.Save(Record("ae-a", "tenant-a"), x => x.Id);
         backing.Save(Record("ae-star", Tenant.AgnosticTenantId), x => x.Id);
-        var store = new MemoryActivityExecutionStore(backing, new TestTenantAccessor("tenant-a"));
+        var tenantAccessor = new TestTenantAccessor("tenant-a");
+        var store = new MemoryActivityExecutionStore(backing, tenantAccessor);
         var notifications = Substitute.For<INotificationSender>();
-        var manager = new DefaultActivityExecutionManager(store, notifications);
+        var manager = new DefaultActivityExecutionManager(store, notifications, tenantAccessor);
 
         var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
 

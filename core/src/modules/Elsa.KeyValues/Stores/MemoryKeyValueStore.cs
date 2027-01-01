@@ -17,9 +17,9 @@ namespace Elsa.KeyValues.Stores;
 /// <see cref="SerializedKeyValuePair"/> is keyed by <c>Id</c> (= <c>Key</c>) alone; <c>TenantId</c>
 /// is a filter, not part of the primary key. Callers that need tenant-scoped names must encode
 /// the tenant into the key. A composite <c>(TenantId, Key)</c> identity is out of scope.
-/// Save uses MemoryRuntimeRecordOwnership.ClaimWrite so a named tenant cannot take over
+/// Save uses <see cref="TenantVisibility.ClaimWrite"/> so a named tenant cannot take over
 /// another tenant's key or a <c>*</c> key (EF: PK collision / ApplyTenantId). Delete uses
-/// MemoryRuntimeRecordOwnership.Owned so a named tenant cannot remove a <c>*</c> key
+/// <c>WhereOwnedByTenant</c> so a named tenant cannot remove a <c>*</c> key
 /// (EF: <c>WhereTenantCanWrite</c>).
 /// </remarks>
 public class MemoryKeyValueStore : IKeyValueStore
@@ -42,7 +42,7 @@ public class MemoryKeyValueStore : IKeyValueStore
         lock (_store.Sync)
         {
             var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
-            MemoryRuntimeRecordOwnership.ClaimWrite(
+            TenantVisibility.ClaimWrite(
                 keyValuePair,
                 _store.FindById(keyValuePair.Id),
                 _tenantAccessor,
@@ -93,7 +93,7 @@ public class MemoryKeyValueStore : IKeyValueStore
     {
         var records = _tenantAccessor == null
             ? _store.Queryable.WhereVisibleToTenant(CurrentTenantId)
-            : MemoryRuntimeRecordOwnership.Owned(_store.Queryable, _tenantAccessor);
+            : _store.Queryable.WhereOwnedByTenant(_tenantAccessor);
         var ids = records.Where(x => x.Key == key).Select(x => x.Id).ToList();
         return _store.DeleteMany(ids);
     }

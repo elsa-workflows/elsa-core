@@ -98,7 +98,7 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
     {
         lock (_store.Sync)
         {
-            var ids = _store.Query(query => filter.Apply(MemoryRuntimeRecordOwnership.Owned(query, _tenantAccessor)))
+            var ids = _store.Query(query => filter.Apply(query.WhereOwnedByTenant(_tenantAccessor)))
                 .Select(record => record.Id).ToList();
             return Task.FromResult(_store.DeleteMany(ids));
         }
@@ -113,7 +113,7 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
             var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
             foreach (var record in list)
             {
-                MemoryRuntimeRecordOwnership.ClaimWrite(
+                TenantVisibility.ClaimWrite(
                     record,
                     _store.FindById(record.Id),
                     _tenantAccessor,
@@ -139,7 +139,7 @@ public class MemoryWorkflowExecutionLogStore : IWorkflowExecutionLogStore
     /// EF owns that via <c>SetTenantIdFilter</c>; Memory must compensate.
     /// </remarks>
     private IQueryable<WorkflowExecutionLogRecord> Filter(IQueryable<WorkflowExecutionLogRecord> query, WorkflowExecutionLogRecordFilter filter) =>
-        filter.Apply(MemoryRuntimeRecordOwnership.Visible(query, _tenantAccessor));
+        filter.Apply(query.WhereVisibleToTenant(_tenantAccessor));
 
     private static InvalidOperationException HiddenId(string id) =>
         new($"A workflow execution log record with ID '{id}' already exists and is owned by another tenant or is tenant-agnostic.");
