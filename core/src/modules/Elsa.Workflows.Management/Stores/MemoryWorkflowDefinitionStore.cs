@@ -99,6 +99,7 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
     {
         lock (store.Sync)
         {
+            PrepareForSave(definition, new Dictionary<string, string?>(StringComparer.Ordinal), stampNewTenant: true);
             EnsureVersionKeyAvailable(definition);
             store.Save(definition, GetId);
         }
@@ -235,6 +236,10 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
         lock (store.Sync)
         {
             var definitionList = definitions.ToList();
+            var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
+            foreach (var definition in definitionList)
+                PrepareForSave(definition, tenantIdsById, stampNewTenant: false);
+
             EnsureBatchVersionKeysUnique(definitionList);
 
             foreach (var definition in definitionList)
@@ -338,8 +343,44 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
 
     private string CurrentTenantId => tenantAccessor?.TenantId ?? Tenant.DefaultTenantId;
 
-    private bool CanWrite(string? tenantId) => TenantVisibility.CanReplace(tenantId, CurrentTenantId) ||
-        tenantId == Tenant.AgnosticTenantId && SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition));
+    private bool CanWrite(string? tenantId) =>
+        TenantVisibility.CanWrite(tenantId, tenantAccessor, typeof(WorkflowDefinition));
+
+    private void PrepareForSave(WorkflowDefinition definition, IDictionary<string, string?> tenantIdsById, bool stampNewTenant)
+    {
+        var hasExisting = tenantIdsById.TryGetValue(definition.Id, out var existingTenantId);
+        if (!hasExisting && store.FindById(definition.Id) is { } existing)
+        {
+            hasExisting = true;
+            existingTenantId = existing.TenantId;
+        }
+
+        if (hasExisting && !CanWrite(existingTenantId))
+            throw HiddenId(definition.Id);
+
+        if (tenantAccessor == null)
+        {
+            tenantIdsById[definition.Id] = definition.TenantId;
+            return;
+        }
+
+        if (hasExisting)
+        {
+            if (definition.TenantId == null)
+                definition.TenantId = existingTenantId;
+            else if (definition.TenantId.NormalizeTenantId() != existingTenantId.NormalizeTenantId())
+                throw HiddenId(definition.Id);
+        }
+        else if (stampNewTenant)
+        {
+            definition.TenantId ??= CurrentTenantId;
+        }
+
+        tenantIdsById[definition.Id] = definition.TenantId;
+    }
+
+    private static InvalidOperationException HiddenId(string id) =>
+        new($"A workflow definition with ID '{id}' already exists and is owned by another tenant or is tenant-agnostic.");
 
     /// <remarks>
     /// Memory counterpart of the EF unique index <c>IX_WorkflowDefinition_DefinitionId_TenantId_Version</c>.

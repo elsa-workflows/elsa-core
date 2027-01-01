@@ -156,14 +156,123 @@ public class MemoryWorkflowDefinitionStoreTenantIsolationTests
     [Fact(DisplayName = "FindManyAsync on a named tenant hides null TenantId rows")]
     public async Task FindManyAsync_WhenAmbientIsNamed_HidesNullTenantId()
     {
-        var store = CreateStore("tenant-a");
-        await store.SaveAsync(Definition("def-null", "Null", tenantId: null));
+        var backing = new MemoryStore<WorkflowDefinition>();
+        backing.Save(Definition("def-null", "Null", tenantId: null), x => x.Id);
+        var store = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-a"));
         await store.SaveAsync(Definition("def-a", "A", "tenant-a"));
 
         var found = (await store.FindManyAsync(new WorkflowDefinitionFilter())).ToList();
 
         Assert.Single(found);
         Assert.Equal("def-a", found[0].Id);
+    }
+
+    [Fact(DisplayName = "SaveAsync by another tenant leaves the owning tenant's row untouched")]
+    public async Task SaveAsync_WhenOtherTenantOwnsId_ThrowsAndLeavesRowUntouched()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var tenantA = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-a"));
+        var tenantB = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-b"));
+        await tenantA.SaveAsync(Definition("def-a", "Original", "tenant-a", definitionId: "order"));
+
+        var attempt = Definition("def-a", "Stolen", "tenant-b", definitionId: "hijacked");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => tenantB.SaveAsync(attempt));
+
+        var remaining = backing.FindById("def-a");
+        Assert.NotNull(remaining);
+        Assert.Equal("tenant-a", remaining.TenantId);
+        Assert.Equal("Original", remaining.Name);
+        Assert.Equal("order", remaining.DefinitionId);
+    }
+
+    [Fact(DisplayName = "SaveAsync requires SharedTenantWriteScope before overwriting a * row")]
+    public async Task SaveAsync_WhenAgnosticRow_NamedTenantThrowsAndScopePreservesStar()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var host = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor(Tenant.AgnosticTenantId));
+        var tenantB = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-b"));
+        await host.SaveAsync(Definition("def-star", "Star", Tenant.AgnosticTenantId, definitionId: "shared"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            tenantB.SaveAsync(Definition("def-star", "Overwritten", null, definitionId: "shared")));
+
+        var intact = backing.FindById("def-star");
+        Assert.NotNull(intact);
+        Assert.Equal(Tenant.AgnosticTenantId, intact.TenantId);
+        Assert.Equal("Star", intact.Name);
+
+        using (SharedTenantWriteScope.Enter<WorkflowDefinition>())
+            await tenantB.SaveAsync(Definition("def-star", "UpdatedStar", null, definitionId: "shared"));
+
+        var updated = backing.FindById("def-star");
+        Assert.NotNull(updated);
+        Assert.Equal(Tenant.AgnosticTenantId, updated.TenantId);
+        Assert.Equal("UpdatedStar", updated.Name);
+    }
+
+    [Fact(DisplayName = "SaveAsync stamps a missing TenantId with the ambient tenant when tenancy is enabled")]
+    public async Task SaveAsync_WhenTenantIdIsNull_StampsAmbientTenant()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var store = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-a"));
+        var definition = Definition("def-new", "Stamped", tenantId: null);
+
+        await store.SaveAsync(definition);
+
+        Assert.Equal("tenant-a", definition.TenantId);
+        Assert.Equal("tenant-a", backing.FindById("def-new")?.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveAsync leaves tenancy-off saves unaffected")]
+    public async Task SaveAsync_WhenTenancyIsOff_AllowsOverwriteAndKeepsNullTenantId()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        backing.Save(Definition("def-a", "Original", "tenant-a", definitionId: "order"), x => x.Id);
+        var store = new MemoryWorkflowDefinitionStore(backing);
+
+        var updated = Definition("def-a", "Updated", tenantId: null, definitionId: "order");
+        await store.SaveAsync(updated);
+
+        var stored = backing.FindById("def-a");
+        Assert.NotNull(stored);
+        Assert.Null(stored.TenantId);
+        Assert.Equal("Updated", stored.Name);
+    }
+
+    [Fact(DisplayName = "SaveManyAsync rejects a batch containing another tenant's Id without partial writes")]
+    public async Task SaveManyAsync_WhenMixedBatchContainsForeignId_ThrowsWithoutPartialWrites()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var tenantA = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-a"));
+        var tenantB = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-b"));
+        await tenantA.SaveAsync(Definition("def-a", "Original", "tenant-a", definitionId: "order-a"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            tenantB.SaveManyAsync([
+                Definition("def-b-new", "ShouldNotLand", "tenant-b", definitionId: "order-b"),
+                Definition("def-a", "Stolen", "tenant-b", definitionId: "order-a")
+            ]));
+
+        Assert.Null(backing.FindById("def-b-new"));
+        var intact = backing.FindById("def-a");
+        Assert.NotNull(intact);
+        Assert.Equal("tenant-a", intact.TenantId);
+        Assert.Equal("Original", intact.Name);
+    }
+
+    [Fact(DisplayName = "SaveAsync allows same-tenant updates and preserves the existing TenantId when omitted")]
+    public async Task SaveAsync_WhenSameTenantUpdatesRow_UpdatesAndPreservesTenantId()
+    {
+        var backing = new MemoryStore<WorkflowDefinition>();
+        var tenantA = new MemoryWorkflowDefinitionStore(backing, new TestTenantAccessor("tenant-a"));
+        await tenantA.SaveAsync(Definition("def-a", "Original", "tenant-a", definitionId: "order"));
+
+        await tenantA.SaveAsync(Definition("def-a", "Updated", tenantId: null, definitionId: "order"));
+
+        var stored = backing.FindById("def-a");
+        Assert.NotNull(stored);
+        Assert.Equal("tenant-a", stored.TenantId);
+        Assert.Equal("Updated", stored.Name);
     }
 
     private static MemoryWorkflowDefinitionStore CreateStore(string tenantId) =>
