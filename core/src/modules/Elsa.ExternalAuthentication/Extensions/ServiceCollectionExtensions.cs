@@ -9,6 +9,7 @@ using Elsa.ExternalAuthentication.Services;
 using Elsa.ExternalAuthentication.Stores.InMemory;
 using Elsa.ExternalAuthentication.Validation;
 using Elsa.Identity.Contracts;
+using Elsa.Tenants.Extensions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -63,6 +64,7 @@ public static class ServiceCollectionExtensions
         // role-deletion contributor's tenant boundary -- so it depends on an accessor whether or not a host
         // enabled multitenancy. TryAdd keeps a host's own registration.
         services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
+        services.TryAddTenancyStatus();
         // Callback state restore also needs a tenant catalog when MultitenancyFeature is off. TryAdd keeps a
         // host's own registration; MultitenancyFeature uses Add* and wins regardless of registration order.
         services.TryAddSingleton<ITenantsProvider, DefaultTenantsProvider>();

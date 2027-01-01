@@ -35,6 +35,10 @@ public sealed class PreviewSignInService(
 
     public async ValueTask<PreviewInitiationResult> InitiateAsync(string connectionId, long expectedRevision, string tenantId, ClaimsPrincipal administrator, CancellationToken cancellationToken = default)
     {
+        if (!management.CanManageHostConnections(administrator))
+        {
+            return new PreviewInitiationResult.Forbidden();
+        }
         var lookup = await management.FindAsync(connectionId, tenantId, cancellationToken);
         if (lookup is not ManagementConnectionLookupResult.Found(var connection)) return new PreviewInitiationResult.NotFound();
         if (connection.Connection.Revision != expectedRevision) return new PreviewInitiationResult.PreconditionFailed(connection.Connection.Revision);
@@ -150,6 +154,10 @@ public sealed class PreviewSignInService(
 
     public async ValueTask<TakeResult<PreviewResult>> TakeResultAsync(string previewHandle, string tenantId, ClaimsPrincipal administrator, CancellationToken cancellationToken = default)
     {
+        if (!management.CanManageHostConnections(administrator))
+        {
+            return new TakeResult<PreviewResult>.NotFound();
+        }
         var adminId = ActorId(administrator);
         if (adminId is null) return new TakeResult<PreviewResult>.NotFound();
         var result = await results.TryTakeAsync(handles.Hash(previewHandle), adminId, cancellationToken);

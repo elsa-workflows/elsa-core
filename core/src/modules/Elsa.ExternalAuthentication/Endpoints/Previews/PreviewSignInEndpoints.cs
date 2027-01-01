@@ -19,6 +19,11 @@ internal sealed class InitiatePreview(PreviewSignInService previews, ITenantAcce
 
     public override async Task HandleAsync(CancellationToken cancellationToken)
     {
+        if (!Connections.ConnectionEndpointSupport.CanManageHostConnections(HttpContext))
+        {
+            await Connections.ConnectionEndpointSupport.SendHostAuthorityRequiredAsync(HttpContext, cancellationToken);
+            return;
+        }
         if (!Connections.ConnectionEndpointSupport.TryGetExpectedRevision(HttpContext, out var revision))
         {
             HttpContext.Response.StatusCode = StatusCodes.Status428PreconditionRequired;
@@ -107,6 +112,11 @@ internal sealed class GetPreviewResult(PreviewSignInService previews, ITenantAcc
 
     public override async Task HandleAsync(CancellationToken cancellationToken)
     {
+        if (!Connections.ConnectionEndpointSupport.CanManageHostConnections(HttpContext))
+        {
+            await Connections.ConnectionEndpointSupport.SendHostAuthorityRequiredAsync(HttpContext, cancellationToken);
+            return;
+        }
         var result = await previews.TakeResultAsync(Route<string>("previewHandle")!, tenantAccessor.TenantId, User, cancellationToken);
         if (result is TakeResult<PreviewResult>.Taken { Value: var preview })
         {

@@ -23,7 +23,7 @@ public sealed class RoleMongoFixture : IAsyncLifetime
             return;
         }
 
-        _container = new MongoDbBuilder().WithImage("mongo:7.0.24").Build();
+        _container = MongoTestContainers.CreateStandalone();
         await _container.StartAsync();
     }
 

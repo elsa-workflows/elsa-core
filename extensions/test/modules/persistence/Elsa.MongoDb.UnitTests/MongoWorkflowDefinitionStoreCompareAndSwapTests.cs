@@ -605,7 +605,7 @@ public sealed class MongoWorkflowDefinitionStoreCompareAndSwapTests : IDisposabl
     [Fact]
     public async Task TryUpdateLatestAsync_WhenServerIsStandalone_CanSaveADraftButCannotSplitAPublishedVersion()
     {
-        await using var container = new MongoDbBuilder().WithImage("mongo:7.0.24").Build();
+        await using var container = MongoTestContainers.CreateStandalone();
         await container.StartAsync();
         await MongoContainerProof.VerifyAndCaptureAsync(container, expectedReplicaSet: null);
         using var client = new MongoClient(container.GetConnectionString());
