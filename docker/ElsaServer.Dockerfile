@@ -1,4 +1,8 @@
 ﻿FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+# Release version stamped into the assemblies (AssemblyVersion, FileVersion,
+# InformationalVersion). The publish workflow passes the image tag; local builds
+# without --build-arg VERSION keep the SDK default.
+ARG VERSION=
 WORKDIR /source
 
 # copy sources.
@@ -15,8 +19,8 @@ RUN dotnet restore "./core/src/apps/Elsa.Server.Web/Elsa.Server.Web.csproj"
 
 # build and publish (UseAppHost=false creates platform independent binaries).
 WORKDIR /source/core/src/apps/Elsa.Server.Web
-RUN dotnet build "Elsa.Server.Web.csproj" -c Release -o /app/build
-RUN dotnet publish "Elsa.Server.Web.csproj" -c Release -o /app/publish /p:UseAppHost=false --no-restore -f net10.0
+RUN dotnet build "Elsa.Server.Web.csproj" -c Release -o /app/build ${VERSION:+-p:Version=$VERSION}
+RUN dotnet publish "Elsa.Server.Web.csproj" -c Release -o /app/publish /p:UseAppHost=false --no-restore -f net10.0 ${VERSION:+-p:Version=$VERSION}
 
 # move binaries into smaller base image.
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
