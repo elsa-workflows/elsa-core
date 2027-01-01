@@ -15,4 +15,8 @@
 	  <ProjectReference Include="..\Elsa.Workflows.Runtime\Elsa.Workflows.Runtime.csproj" />
 	</ItemGroup>
 
+	<ItemGroup>
+		<InternalsVisibleTo Include="Elsa.Scheduling.UnitTests" />
+	</ItemGroup>
+
 </Project>
