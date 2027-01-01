@@ -17,6 +17,7 @@ using Elsa.ExternalAuthentication.Options;
 using Elsa.ExternalAuthentication.Services;
 using Elsa.ExternalAuthentication.Stores.InMemory;
 using Elsa.Identity.Contracts;
+using Elsa.Tenants.Options;
 using Elsa.Mediator.Contracts;
 using FastEndpoints;
 using Microsoft.AspNetCore.Authentication;
@@ -146,6 +147,54 @@ public class HostConnectionAuthorityTests : IAsyncLifetime
             await _app.StopAsync();
             await _app.DisposeAsync();
         }
+    }
+
+[Fact]
+    public async Task TenantBoundAdministratorIsRefusedWhenTenancyOptionsEnabledWithoutTenantsFeature()
+    {
+        var currentUser = CreateTenantBoundActor("tenant-a", includesHostClaim: false);
+        var store = new InMemoryIdentityProviderConnectionStore();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddAuthentication(TestAuthHandler.SchemeName)
+            .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddFastEndpoints(options =>
+        {
+            options.Assemblies = [typeof(ExternalAuthenticationFeature).Assembly];
+            options.Filter = endpoint => endpoint.Namespace is "Elsa.ExternalAuthentication.Endpoints.Connections";
+        });
+        builder.Services.AddExternalAuthenticationServices(options =>
+        {
+            options.EnableDatabaseConnections = true;
+            options.AllowedAdapterTypes = [];
+            options.AllowedUnlinkedIdentityPolicyTypes = [];
+            options.AllowedPermissionGrantSourceTypes = [];
+            options.FinalLoginPathGuard.IsEnabled = false;
+            options.Redirects.ExternalCallbackBaseUri = new Uri("https://elsa.example/elsa/api/");
+        });
+        builder.Services.Configure<TenantsOptions>(options => options.IsEnabled = true);
+        builder.Services.AddSingleton<Func<ClaimsPrincipal>>(() => currentUser);
+        builder.Services.AddSingleton<IIdentityProviderConnectionStore>(store);
+        builder.Services.AddSingleton<IExternalAuthenticationAdapterRegistry>(new SingleAdapterRegistry(new TestAdapter()));
+        builder.Services.AddSingleton<IAdapterSettingsMigrationService>(new PassthroughMigrationService());
+        builder.Services.AddSingleton<IRoleAuthorizationService>(Substitute.For<IRoleAuthorizationService>());
+        builder.Services.AddSingleton<IUserProvider>(Substitute.For<IUserProvider>());
+        builder.Services.AddSingleton<IRoleProvider>(Substitute.For<IRoleProvider>());
+        builder.Services.AddSingleton<INotificationSender>(Substitute.For<INotificationSender>());
+        builder.Services.AddSingleton<Elsa.Common.ISystemClock>(new Elsa.Common.Services.SystemClock());
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.UseFastEndpoints();
+        await app.StartAsync();
+
+        using var client = app.GetTestClient();
+        var response = await client.PostAsJsonAsync("/external-authentication/connections", CreateConnectionRequest("other-idp"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty((await store.FindAsync(new())).Items);
     }
 
     [Fact]
