@@ -60,7 +60,7 @@ internal class Logout(SessionRevoker sessionRevoker, IOptions<IdentityTokenOptio
             return;
         }
 
-        await sessionRevoker.RevokeAsync(SessionRevoker.GetSession(refreshToken, request.RefreshToken), cancellationToken);
+        await sessionRevoker.RevokeAsync(SignInSessionReader.GetSession(refreshToken, request.RefreshToken), cancellationToken);
         await Send.NoContentAsync(cancellationToken);
     }
 
