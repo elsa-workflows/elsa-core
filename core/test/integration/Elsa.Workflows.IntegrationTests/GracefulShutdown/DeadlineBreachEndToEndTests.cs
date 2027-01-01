@@ -1,3 +1,4 @@
+using System.Reflection;
 using Elsa.Common;
 using Elsa.Common.Models;
 using Elsa.Extensions;
@@ -58,16 +59,23 @@ public class DeadlineBreachEndToEndTests
         });
 
         var workflowTask = Task.Run(() => _workflowRunner.RunAsync(workflow));
-        await activityState.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
-
         DrainOutcome outcome;
         try
         {
             // Act
-            // The activity is gated on Hold until cancelled. Drain's 50 ms deadline can expire
-            // only while the execution cycle is still live, so a slow runner cannot finish the
-            // workflow before DrainAsync runs (the previous wall-clock 500 ms delay could).
-            outcome = await _orchestrator.DrainAsync(DrainTrigger.HostStopSignal);
+            // Started sits inside try/finally so a timeout still releases Hold.
+            await activityState.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            var handle = Assert.Single(_services.GetRequiredService<IExecutionCycleRegistry>().ListActiveCycles());
+            var drainTask = _orchestrator.DrainAsync(DrainTrigger.HostStopSignal);
+
+            // Keep Hold gated until TryCancel has recorded the force-cancel, then release so
+            // the runner can commit Cancelled during drain Phase B. Completing Hold from the
+            // execution token (even queued) can dispose the cycle during TryCancel's callback
+            // and drop ExecutionCyclesForceCancelledCount to 0.
+            await WaitUntilTryCancelHasRecordedAsync(handle, TimeSpan.FromSeconds(5));
+            activityState.Hold.TrySetCanceled();
+            outcome = await drainTask;
         }
         finally
         {
@@ -146,6 +154,39 @@ public class DeadlineBreachEndToEndTests
             return Task.CompletedTask;
         }
     }
+
+    /// <summary>
+    /// Waits until <see cref="ExecutionCycleHandle.TryCancel"/> has published Cancelled (or the handle
+    /// has already disposed). The cycle CTS is cancelled immediately before that recording CAS; Hold
+    /// stays incomplete until this returns so Dispose cannot steal the transition.
+    /// </summary>
+    private static async Task WaitUntilTryCancelHasRecordedAsync(ExecutionCycleHandle handle, TimeSpan timeout)
+    {
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, handle.CancellationToken).WaitAsync(timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (handle.CancellationToken.IsCancellationRequested)
+        {
+            // TryCancel cancelled the cycle CTS just before the recording CAS.
+        }
+
+        var field = typeof(ExecutionCycleHandle).GetField("_lifecycleState", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("ExecutionCycleHandle._lifecycleState is missing.");
+        var spun = new SpinWait();
+        while (true)
+        {
+            timeoutCts.Token.ThrowIfCancellationRequested();
+            var state = (int)field.GetValue(handle)!;
+            if (state >= 2)
+            {
+                return;
+            }
+
+            spun.SpinOnce();
+        }
+    }
 }
 
 /// <summary>Shared state for <see cref="ObservableActivity"/>: signals when execution started and the natural-completion / cancelled outcome.</summary>
@@ -157,8 +198,8 @@ public sealed class ObservableActivityState
 
     /// <summary>
     /// When <see cref="ObservableActivity.State"/> is set, the activity waits on this instead of
-    /// <see cref="ObservableActivity.DelayMs"/>. The test leaves it incomplete so the activity can
-    /// finish only by cancellation.
+    /// <see cref="ObservableActivity.DelayMs"/>. The test completes it after TryCancel has recorded
+    /// the force-cancel (or if startup fails) so the cycle cannot dispose during TryCancel.
     /// </summary>
     public TaskCompletionSource Hold { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
@@ -185,17 +226,10 @@ public class ObservableActivity : CodeActivity
         {
             if (State is not null)
             {
-                // Observe cancellation on the thread pool so ExecutionCycleHandle.TryCancel can
-                // return true before this activity unwinds. WaitAsync(token) would throw inline
-                // on the cancel callback, dispose the cycle during TryCancel, and the drain
-                // would report forceCancelled=0.
-                using (context.CancellationToken.Register(static state =>
-                {
-                    ThreadPool.UnsafeQueueUserWorkItem(static hold => ((TaskCompletionSource)hold!).TrySetCanceled(), state);
-                }, State.Hold))
-                {
-                    await State.Hold.Task;
-                }
+                // Do not observe the execution token. Completing here from that token would
+                // unwind the cycle during TryCancel's callback, before the force-cancel is
+                // recorded. The test releases Hold only after TryCancel has recorded.
+                await State.Hold.Task;
             }
             else
             {
