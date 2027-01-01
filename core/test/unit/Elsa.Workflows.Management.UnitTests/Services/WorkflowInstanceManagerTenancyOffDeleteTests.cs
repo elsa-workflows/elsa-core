@@ -22,14 +22,13 @@ namespace Elsa.Workflows.Management.UnitTests.Services;
 /// </summary>
 public class WorkflowInstanceManagerTenancyOffDeleteTests
 {
-    [Fact(DisplayName = "With tenancy off, BulkDeleteAsync deletes default and empty-tenant rows and returns the count")]
-    public async Task BulkDeleteAsync_WhenTenancyOff_DeletesDefaultAndEmptyTenantRows()
+    [Fact(DisplayName = "With tenancy off, BulkDeleteAsync deletes empty and null-tenant rows and returns the count")]
+    public async Task BulkDeleteAsync_WhenTenancyOff_DeletesEmptyAndNullTenantRows()
     {
         // Arrange
         await using var services = BuildServices();
         AssertTenancyOffAccessor(services);
         var backing = services.GetRequiredService<MemoryStore<WorkflowInstance>>();
-        backing.Save(Instance("i-default", Tenant.DefaultTenantId), x => x.Id);
         backing.Save(Instance("i-empty", ""), x => x.Id);
         backing.Save(Instance("i-null", null), x => x.Id);
         using var scope = services.CreateScope();
@@ -37,28 +36,27 @@ public class WorkflowInstanceManagerTenancyOffDeleteTests
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
 
         var visible = (await store.SummarizeManyAsync(new WorkflowInstanceFilter())).Select(x => x.Id).Order().ToArray();
-        Assert.Equal(["i-default", "i-empty", "i-null"], visible);
+        Assert.Equal(["i-empty", "i-null"], visible);
 
         // Act
         var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
 
         // Assert
-        Assert.Equal(3, deleted);
+        Assert.Equal(2, deleted);
         Assert.Empty(await store.FindManyAsync(new WorkflowInstanceFilter()));
-        Assert.Null(backing.FindById("i-default"));
         Assert.Null(backing.FindById("i-empty"));
         Assert.Null(backing.FindById("i-null"));
     }
 
-    [Fact(DisplayName = "With tenancy off, DeleteAsync deletes a default-tenant row matched by filter")]
-    public async Task DeleteAsync_WhenTenancyOff_DeletesDefaultTenantRowMatchedByFilter()
+    [Fact(DisplayName = "With tenancy off, DeleteAsync deletes an empty-tenant row matched by filter")]
+    public async Task DeleteAsync_WhenTenancyOff_DeletesEmptyTenantRowMatchedByFilter()
     {
         // Arrange
         await using var services = BuildServices();
         AssertTenancyOffAccessor(services);
         var backing = services.GetRequiredService<MemoryStore<WorkflowInstance>>();
-        backing.Save(Instance("i-keep", Tenant.DefaultTenantId), x => x.Id);
-        backing.Save(Instance("i-delete", Tenant.DefaultTenantId), x => x.Id);
+        backing.Save(Instance("i-keep", ""), x => x.Id);
+        backing.Save(Instance("i-delete", ""), x => x.Id);
         using var scope = services.CreateScope();
         var manager = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceManager>();
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();

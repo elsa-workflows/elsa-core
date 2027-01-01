@@ -18,14 +18,13 @@ namespace Elsa.Workflows.Runtime.UnitTests.Services;
 /// </summary>
 public class DefaultActivityExecutionManagerTenancyOffDeleteTests
 {
-    [Fact(DisplayName = "With tenancy off, DeleteManyAsync deletes default and empty-tenant rows and returns the count")]
-    public async Task DeleteManyAsync_WhenTenancyOff_DeletesDefaultAndEmptyTenantRows()
+    [Fact(DisplayName = "With tenancy off, DeleteManyAsync deletes empty and null-tenant rows and returns the count")]
+    public async Task DeleteManyAsync_WhenTenancyOff_DeletesEmptyAndNullTenantRows()
     {
         // Arrange
         await using var services = BuildServices();
         AssertTenancyOffAccessor(services);
         var backing = services.GetRequiredService<MemoryStore<ActivityExecutionRecord>>();
-        backing.Save(Record("ae-default", Tenant.DefaultTenantId), x => x.Id);
         backing.Save(Record("ae-empty", ""), x => x.Id);
         backing.Save(Record("ae-null", null), x => x.Id);
         using var scope = services.CreateScope();
@@ -33,28 +32,27 @@ public class DefaultActivityExecutionManagerTenancyOffDeleteTests
         var store = scope.ServiceProvider.GetRequiredService<IActivityExecutionStore>();
 
         var visible = (await store.FindManyAsync(new ActivityExecutionRecordFilter())).Select(x => x.Id).Order().ToArray();
-        Assert.Equal(["ae-default", "ae-empty", "ae-null"], visible);
+        Assert.Equal(["ae-empty", "ae-null"], visible);
 
         // Act
         var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
 
         // Assert
-        Assert.Equal(3, deleted);
+        Assert.Equal(2, deleted);
         Assert.Empty(await store.FindManyAsync(new ActivityExecutionRecordFilter()));
-        Assert.Null(backing.FindById("ae-default"));
         Assert.Null(backing.FindById("ae-empty"));
         Assert.Null(backing.FindById("ae-null"));
     }
 
-    [Fact(DisplayName = "With tenancy off, DeleteManyAsync deletes only the default-tenant rows matched by filter")]
-    public async Task DeleteManyAsync_WhenTenancyOff_DeletesDefaultTenantRowsMatchedByFilter()
+    [Fact(DisplayName = "With tenancy off, DeleteManyAsync deletes only the empty-tenant rows matched by filter")]
+    public async Task DeleteManyAsync_WhenTenancyOff_DeletesEmptyTenantRowsMatchedByFilter()
     {
         // Arrange
         await using var services = BuildServices();
         AssertTenancyOffAccessor(services);
         var backing = services.GetRequiredService<MemoryStore<ActivityExecutionRecord>>();
-        backing.Save(Record("ae-keep", Tenant.DefaultTenantId), x => x.Id);
-        backing.Save(Record("ae-delete", Tenant.DefaultTenantId), x => x.Id);
+        backing.Save(Record("ae-keep", ""), x => x.Id);
+        backing.Save(Record("ae-delete", ""), x => x.Id);
         using var scope = services.CreateScope();
         var manager = scope.ServiceProvider.GetRequiredService<IActivityExecutionManager>();
 

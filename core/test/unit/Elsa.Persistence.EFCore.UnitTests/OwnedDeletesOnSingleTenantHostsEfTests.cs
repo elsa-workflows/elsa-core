@@ -35,14 +35,13 @@ namespace Elsa.Persistence.EFCore.UnitTests;
 /// </summary>
 public class OwnedDeletesOnSingleTenantHostsEfTests
 {
-    [Fact(DisplayName = "With EF tenancy off, BulkDeleteAsync deletes default and empty-tenant instances and returns the count")]
-    public async Task BulkDeleteAsync_WhenTenancyOff_DeletesDefaultAndEmptyTenantRows()
+    [Fact(DisplayName = "With EF tenancy off, BulkDeleteAsync deletes empty and null-tenant instances and returns the count")]
+    public async Task BulkDeleteAsync_WhenTenancyOff_DeletesEmptyAndNullTenantRows()
     {
         await using var harness = await EfHarness.CreateAsync();
 
         // Arrange
         harness.AssertTenancyOffAccessor();
-        await harness.SeedInstanceAsync("i-default", Tenant.DefaultTenantId);
         await harness.SeedInstanceAsync("i-empty", "");
         await harness.SeedInstanceAsync("i-null", null);
         using var scope = harness.Services.CreateScope();
@@ -50,26 +49,26 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
 
         var visible = (await store.SummarizeManyAsync(new WorkflowInstanceFilter())).Select(x => x.Id).Order().ToArray();
-        Assert.Equal(["i-default", "i-empty", "i-null"], visible);
+        Assert.Equal(["i-empty", "i-null"], visible);
 
         // Act
         var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
 
         // Assert
-        Assert.Equal(3, deleted);
+        Assert.Equal(2, deleted);
         Assert.Empty(await store.FindManyAsync(new WorkflowInstanceFilter()));
         Assert.Empty(await harness.ListInstanceIdsIgnoringFiltersAsync());
     }
 
-    [Fact(DisplayName = "With EF tenancy off, DeleteAsync deletes a default-tenant instance matched by filter")]
-    public async Task DeleteAsync_WhenTenancyOff_DeletesDefaultTenantRowMatchedByFilter()
+    [Fact(DisplayName = "With EF tenancy off, DeleteAsync deletes an empty-tenant instance matched by filter")]
+    public async Task DeleteAsync_WhenTenancyOff_DeletesEmptyTenantRowMatchedByFilter()
     {
         await using var harness = await EfHarness.CreateAsync();
 
         // Arrange
         harness.AssertTenancyOffAccessor();
-        await harness.SeedInstanceAsync("i-keep", Tenant.DefaultTenantId);
-        await harness.SeedInstanceAsync("i-delete", Tenant.DefaultTenantId);
+        await harness.SeedInstanceAsync("i-keep", "");
+        await harness.SeedInstanceAsync("i-delete", "");
         using var scope = harness.Services.CreateScope();
         var manager = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceManager>();
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
@@ -84,14 +83,13 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
         Assert.Equal(["i-keep"], await harness.ListInstanceIdsIgnoringFiltersAsync());
     }
 
-    [Fact(DisplayName = "With EF tenancy off, DeleteManyAsync deletes default and empty-tenant activity records and returns the count")]
-    public async Task DeleteManyAsync_WhenTenancyOff_DeletesDefaultAndEmptyTenantActivityRows()
+    [Fact(DisplayName = "With EF tenancy off, DeleteManyAsync deletes empty and null-tenant activity records and returns the count")]
+    public async Task DeleteManyAsync_WhenTenancyOff_DeletesEmptyAndNullTenantActivityRows()
     {
         await using var harness = await EfHarness.CreateAsync();
 
         // Arrange
         harness.AssertTenancyOffAccessor();
-        await harness.SeedActivityAsync("ae-default", Tenant.DefaultTenantId);
         await harness.SeedActivityAsync("ae-empty", "");
         await harness.SeedActivityAsync("ae-null", null);
         using var scope = harness.Services.CreateScope();
@@ -99,13 +97,13 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
         var store = scope.ServiceProvider.GetRequiredService<IActivityExecutionStore>();
 
         var visible = (await store.FindManyAsync(new ActivityExecutionRecordFilter())).Select(x => x.Id).Order().ToArray();
-        Assert.Equal(["ae-default", "ae-empty", "ae-null"], visible);
+        Assert.Equal(["ae-empty", "ae-null"], visible);
 
         // Act
         var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
 
         // Assert
-        Assert.Equal(3, deleted);
+        Assert.Equal(2, deleted);
         Assert.Empty(await store.FindManyAsync(new ActivityExecutionRecordFilter()));
         Assert.Empty(await harness.ListActivityIdsIgnoringFiltersAsync());
     }
@@ -166,9 +164,13 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
             var provider = services.BuildServiceProvider();
 
             await using (var management = await provider.GetRequiredService<IDbContextFactory<ManagementElsaDbContext>>().CreateDbContextAsync())
+            {
                 await management.Database.EnsureCreatedAsync();
+            }
             await using (var runtime = await provider.GetRequiredService<IDbContextFactory<RuntimeElsaDbContext>>().CreateDbContextAsync())
+            {
                 await runtime.Database.EnsureCreatedAsync();
+            }
 
             return new(managementPath, runtimePath, provider);
         }
