@@ -173,13 +173,21 @@ public class WorkflowDefinitionManager(
     private async Task EnsureLastVersionIsLatestAsync(string definitionId, string? ownerTenantId, CancellationToken cancellationToken)
     {
         var normalizedOwnerTenantId = ownerTenantId.NormalizeTenantId();
-        var versions = await store.FindManyAsync(new WorkflowDefinitionFilter
+        var summaries = await store.FindSummariesAsync(new WorkflowDefinitionFilter
         {
             DefinitionId = definitionId
         }, cancellationToken);
-        var lastVersion = versions
+        var lastSummary = summaries
             .Where(x => x.TenantId.NormalizeTenantId() == normalizedOwnerTenantId)
             .MaxBy(x => x.Version);
+
+        if (lastSummary is null || lastSummary.IsLatest)
+            return;
+
+        var lastVersion = await store.FindAsync(new WorkflowDefinitionFilter
+        {
+            Id = lastSummary.Id
+        }, cancellationToken);
 
         if (lastVersion is null || lastVersion.IsLatest)
             return;
