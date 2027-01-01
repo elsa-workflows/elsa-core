@@ -155,6 +155,50 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
     }
 
     [Fact]
+    public void RoleList_AfterEnvironmentSwitch_ReloadsFromTheNewBackendAndDropsOldRecords()
+    {
+        // Arrange
+        var rolesA = new RecordingRolesApi
+        {
+            Roles = [new RoleSummary { Id = "role-a", Name = "Auditors-A" }]
+        };
+        var rolesB = new RecordingRolesApi
+        {
+            Roles = [new RoleSummary { Id = "role-b", Name = "Operators-B" }]
+        };
+        var backend = new SwitchableBackendApiClientProvider();
+        backend.Map(BackendA, rolesA);
+        backend.Map(BackendB, rolesB);
+        var cache = new TestPermissionSnapshotCache();
+        RegisterRoleServices(new TestRoleAccessService(ReadyRoles), backend, cache);
+
+        var cut = Render<RoleAdministrationAccessBoundary>(parameters =>
+            parameters.Add(component => component.ChildContent, RoleList));
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Auditors-A", cut.Markup);
+            Assert.DoesNotContain("Operators-B", cut.Markup);
+        });
+        Assert.Equal(1, rolesA.ListCalls);
+        Assert.Equal(0, rolesB.ListCalls);
+
+        // Act
+        backend.Url = BackendB;
+        cache.Invalidate();
+
+        // Assert
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Operators-B", cut.Markup);
+            Assert.DoesNotContain("Auditors-A", cut.Markup);
+            Assert.DoesNotContain("role-a", cut.Markup);
+        });
+        Assert.Equal(1, rolesA.ListCalls);
+        Assert.Equal(1, rolesB.ListCalls);
+    }
+
+    [Fact]
     public void UserEditor_WhenPermissionIsRecheckedOnTheSameBackend_KeepsTheUnsavedDraft()
     {
         // Arrange
@@ -368,6 +412,14 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
             builder.OpenComponent<UserEditorSurface>(0);
             builder.AddAttribute(1, nameof(UserEditorSurface.Id), id);
             builder.AddAttribute(2, nameof(UserEditorSurface.Access), access);
+            builder.CloseComponent();
+        };
+
+    private static RenderFragment<RoleAdministrationAccess> RoleList =>
+        access => builder =>
+        {
+            builder.OpenComponent<RoleListSurface>(0);
+            builder.AddAttribute(1, nameof(RoleListSurface.Access), access);
             builder.CloseComponent();
         };
 
