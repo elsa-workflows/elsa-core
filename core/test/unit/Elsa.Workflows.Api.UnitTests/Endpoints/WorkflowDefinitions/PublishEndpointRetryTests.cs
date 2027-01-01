@@ -23,7 +23,7 @@ namespace Elsa.Workflows.Api.UnitTests.Endpoints.WorkflowDefinitions;
 /// reconciles the per-tenant copies of its triggers, so a tenant whose fan-out failed during the original publish is repaired.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public class PublishEndpointRetryTests : IAsyncLifetime
+public class PublishEndpointRetryTests : FastEndpointsHostTests
 {
     private const string Permission = "workflows/definitions:write,workflows/definitions:delete,workflows/definitions/versions:delete,workflows/definitions/versions:revert,workflows/definitions:publish,workflows/definitions:retract";
     private const string DefinitionId = "retry-definition";
@@ -31,7 +31,7 @@ public class PublishEndpointRetryTests : IAsyncLifetime
     private readonly ITriggerIndexer _triggerIndexer = Substitute.For<ITriggerIndexer>();
     private AuthorizationTestHost _host = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         _host = await AuthorizationTestHost.StartAsync<WorkflowsApiFeature>(
             type => type.Namespace?.StartsWith("Elsa.Workflows.Api.Endpoints.WorkflowDefinitions.", StringComparison.Ordinal) == true,
@@ -43,9 +43,8 @@ public class PublishEndpointRetryTests : IAsyncLifetime
             });
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         await _host.DisposeAsync();
     }
 

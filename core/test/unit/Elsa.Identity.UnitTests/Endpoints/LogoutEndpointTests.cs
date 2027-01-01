@@ -28,7 +28,7 @@ namespace Elsa.Identity.UnitTests.Endpoints;
 /// in-memory revocation store.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public sealed class LogoutEndpointTests : IAsyncLifetime
+public sealed class LogoutEndpointTests : FastEndpointsHostTests
 {
     private static readonly User Alice = new() { Id = "alice-id", Name = "alice" };
     private static readonly User Bob = new() { Id = "bob-id", Name = "bob" };
@@ -37,7 +37,7 @@ public sealed class LogoutEndpointTests : IAsyncLifetime
     private HttpClient _client = null!;
     private IdentityTokenOptions _tokenOptions = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
@@ -71,9 +71,8 @@ public sealed class LogoutEndpointTests : IAsyncLifetime
         _client = _app.GetTestClient();
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         _client.Dispose();
         await _app.StopAsync();
         await _app.DisposeAsync();

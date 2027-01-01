@@ -8,8 +8,8 @@ namespace Elsa.UnitTests.Shared;
 ///
 /// Sharing one collection makes those classes run one at a time, and <c>DisableParallelization</c> keeps them from
 /// overlapping any other collection. Any class in an assembly this file is linked into that builds an endpoint host or
-/// uses <c>Factory.Create</c> belongs in this collection, and one that builds a host also has to call
-/// <see cref="FastEndpointsResolver.Reset"/> when it disposes that host.
+/// uses <c>Factory.Create</c> belongs in this collection. A class that builds a host also inherits
+/// <see cref="FastEndpointsHostTests"/>, which calls <see cref="FastEndpointsResolver.Reset"/> when it disposes that host.
 /// </summary>
 [CollectionDefinition(nameof(FastEndpointsCollection), DisableParallelization = true)]
 public class FastEndpointsCollection;

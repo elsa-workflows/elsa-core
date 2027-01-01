@@ -12,7 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Elsa.Diagnostics.StructuredLogs.IntegrationTests;
 
 [Collection(nameof(FastEndpointsCollection))]
-public class StructuredLogsEndpointTests : IAsyncLifetime
+public class StructuredLogsEndpointTests : FastEndpointsHostTests
 {
     private const string ViewPermission = "diagnostics/structured-logs:view";
     private const string Namespace = "Elsa.Diagnostics.StructuredLogs.Endpoints";
@@ -20,7 +20,7 @@ public class StructuredLogsEndpointTests : IAsyncLifetime
     private TestTenantAccessor _tenantAccessor = new("tenant-a");
     private AuthorizationTestHost _host = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         _host = await AuthorizationTestHost.StartAsync<StructuredLogsFeature>(
             type => type.Namespace?.StartsWith(Namespace, StringComparison.Ordinal) == true,
@@ -31,9 +31,8 @@ public class StructuredLogsEndpointTests : IAsyncLifetime
             });
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         await _host.DisposeAsync();
     }
 

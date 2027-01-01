@@ -17,12 +17,12 @@ using NSubstitute;
 namespace Elsa.Workflows.Api.UnitTests.Endpoints.WorkflowDefinitions;
 
 [Collection(nameof(FastEndpointsCollection))]
-public class BulkDispatchEndpointTests : IAsyncLifetime
+public class BulkDispatchEndpointTests : FastEndpointsHostTests
 {
     private readonly IWorkflowDispatcher _dispatcher = Substitute.For<IWorkflowDispatcher>();
     private AuthorizationTestHost _host = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         var definitions = Substitute.For<IWorkflowDefinitionService>();
         var workflow = Workflow.FromActivity(new WriteLine("Hello"));
@@ -42,9 +42,8 @@ public class BulkDispatchEndpointTests : IAsyncLifetime
             });
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         await _host.DisposeAsync();
     }
 

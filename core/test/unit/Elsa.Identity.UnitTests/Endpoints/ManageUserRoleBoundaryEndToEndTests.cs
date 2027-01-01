@@ -26,7 +26,7 @@ namespace Elsa.Identity.UnitTests.Endpoints;
 /// only act on users whose current (existing) roles the caller could assign.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public sealed class ManageUserRoleBoundaryEndToEndTests : IAsyncLifetime
+public sealed class ManageUserRoleBoundaryEndToEndTests : FastEndpointsHostTests
 {
     private readonly User Admin = NewUser("admin-id", "admin", "admin");
     private readonly User OtherAdmin = NewUser("other-admin-id", "other-admin", "admin");
@@ -37,7 +37,7 @@ public sealed class ManageUserRoleBoundaryEndToEndTests : IAsyncLifetime
     private WebApplication _app = null!;
     private HttpClient _client = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
@@ -78,9 +78,8 @@ public sealed class ManageUserRoleBoundaryEndToEndTests : IAsyncLifetime
         _client = _app.GetTestClient();
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         _client.Dispose();
         await _app.StopAsync();
         await _app.DisposeAsync();

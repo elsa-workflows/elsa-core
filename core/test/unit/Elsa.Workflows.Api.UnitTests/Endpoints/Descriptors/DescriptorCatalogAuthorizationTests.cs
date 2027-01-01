@@ -26,7 +26,7 @@ namespace Elsa.Workflows.Api.UnitTests.Endpoints.Descriptors;
 /// permission that already lets the caller read every version of a definition.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public class DescriptorCatalogAuthorizationTests : IAsyncLifetime
+public class DescriptorCatalogAuthorizationTests : FastEndpointsHostTests
 {
     private const string VersionsPath = "/workflow-definitions/my-definition/versions";
     private const string TypeName = "Elsa.Test";
@@ -73,13 +73,12 @@ public class DescriptorCatalogAuthorizationTests : IAsyncLifetime
     private readonly IActivityRegistryPopulator _registryPopulator = Substitute.For<IActivityRegistryPopulator>();
     private AuthorizationTestHost _host = null!;
 
-    public async Task InitializeAsync() => _host = await AuthorizationTestHost.StartAsync<WorkflowsApiFeature>(
+    public override async Task InitializeAsync() => _host = await AuthorizationTestHost.StartAsync<WorkflowsApiFeature>(
         endpoint => endpoint.Name == "ListVersions" || CatalogNamespaces.Any(x => endpoint.Namespace?.StartsWith(x, StringComparison.Ordinal) == true),
         ConfigureServices);
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         await _host.DisposeAsync();
     }
 
