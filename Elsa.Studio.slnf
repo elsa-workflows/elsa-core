@@ -173,6 +173,7 @@
       "studio/src/modules/Elsa.Studio.Security.Tests/Elsa.Studio.Security.Tests.csproj",
       "studio/src/modules/Elsa.Studio.Security/Elsa.Studio.Security.csproj",
       "studio/src/modules/Elsa.Studio.Settings/Elsa.Studio.Settings.csproj",
+      "studio/src/modules/Elsa.Studio.UIHints.Tests/Elsa.Studio.UIHints.Tests.csproj",
       "studio/src/modules/Elsa.Studio.UIHints/Elsa.Studio.UIHints.csproj",
       "studio/src/modules/Elsa.Studio.UserTasks.Tests/Elsa.Studio.UserTasks.Tests.csproj",
       "studio/src/modules/Elsa.Studio.UserTasks/Elsa.Studio.UserTasks.csproj",
