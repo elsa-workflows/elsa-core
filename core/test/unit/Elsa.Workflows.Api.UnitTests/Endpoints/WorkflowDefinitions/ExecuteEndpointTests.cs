@@ -106,14 +106,18 @@ public class ExecuteEndpointTests : IAsyncLifetime
         Assert.DoesNotContain(errors, error => error.Contains(NoPublishedVersionMessage));
     }
 
-    [Fact]
-    public async Task Post_FaultedWorkflow_ReturnsOkWithWorkflowState()
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("POST")]
+    public async Task Execute_FaultedWorkflow_ReturnsOkWithWorkflowState(string method)
     {
         // Arrange
         var definitionId = await SavePublishedFaultingDefinitionAsync();
+        var httpMethod = new HttpMethod(method);
+        HttpContent? content = method == "POST" ? JsonContent.Create(new { }) : null;
 
         // Act
-        using var response = await ExecuteAsync(HttpMethod.Post, definitionId, JsonContent.Create(new { }));
+        using var response = await ExecuteAsync(httpMethod, definitionId, content);
         var body = await response.Content.ReadAsStringAsync();
         using var document = JsonDocument.Parse(body);
         var workflowState = document.RootElement.GetProperty("workflowState");

@@ -104,10 +104,9 @@ public class PostTests(App app) : AppComponentTest(app)
     {
         // Arrange
         var definitionId = await PublishFaultingWorkflowAsync();
-        var client = WorkflowServer.CreateHttpClient();
 
         // Act
-        using var response = await client.PostAsJsonAsync(string.Format(Url, definitionId), new { });
+        using var response = await PostAsync(definitionId);
         var model = await response.ReadAsJsonAsync<Response>(WorkflowServer.Services);
 
         // Assert
