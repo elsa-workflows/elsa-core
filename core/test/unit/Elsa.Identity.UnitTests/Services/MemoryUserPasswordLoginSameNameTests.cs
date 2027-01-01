@@ -2,6 +2,7 @@ using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Models;
 using Elsa.Identity.Providers;
 using Elsa.Identity.Services;
 using Elsa.Testing.Shared.Multitenancy;
@@ -19,6 +20,13 @@ public class MemoryUserPasswordLoginSameNameTests
         var store = new MemoryUserStore(new MemoryStore<User>(), tenantAccessor);
         await store.SaveAsync(UserWithPassword("a-shared", "alice", Tenant.AgnosticTenantId, "shared-password", hasher));
         await store.SaveAsync(UserWithPassword("z-tenant", "alice", "tenant-a", "tenant-password", hasher));
+        var seeded = (await store.FindManyAsync(new UserFilter
+        {
+            Name = "alice",
+            TenantAgnostic = true
+        })).ToList();
+        Assert.Contains(seeded, user => user.Id == "a-shared");
+        Assert.Contains(seeded, user => user.Id == "z-tenant");
         var validator = new DefaultUserCredentialsValidator(new StoreBasedUserProvider(store), hasher);
 
         // Act

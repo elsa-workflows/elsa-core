@@ -1,6 +1,7 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Models;
 using Elsa.Identity.Providers;
 using Elsa.Identity.Services;
 using Elsa.Persistence.EFCore;
@@ -76,6 +77,14 @@ public sealed class EfCoreUserPasswordLoginSameNameTests : IAsyncLifetime
         {
             await _userStore.SaveAsync(UserWithPassword("z-tenant", "alice", "tenant-a", "tenant-password", hasher));
         }
+
+        var seeded = (await _userStore.FindManyAsync(new UserFilter
+        {
+            Name = "alice",
+            TenantAgnostic = true
+        })).ToList();
+        Assert.Contains(seeded, user => user.Id == "a-shared");
+        Assert.Contains(seeded, user => user.Id == "z-tenant");
 
         var validator = new DefaultUserCredentialsValidator(new StoreBasedUserProvider(_userStore), hasher);
 

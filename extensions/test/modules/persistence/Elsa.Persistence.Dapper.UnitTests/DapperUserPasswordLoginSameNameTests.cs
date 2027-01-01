@@ -1,6 +1,7 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Models;
 using Elsa.Identity.Providers;
 using Elsa.Identity.Services;
 using Elsa.Persistence.Dapper.Migrations.Identity;
@@ -43,6 +44,14 @@ public sealed class DapperUserPasswordLoginSameNameTests : IDisposable
         {
             await _store.SaveAsync(UserWithPassword("z-tenant", "alice", "tenant-a", "tenant-password", hasher));
         }
+
+        var seeded = (await _store.FindManyAsync(new UserFilter
+        {
+            Name = "alice",
+            TenantAgnostic = true
+        })).ToList();
+        Assert.Contains(seeded, user => user.Id == "a-shared");
+        Assert.Contains(seeded, user => user.Id == "z-tenant");
 
         var validator = new DefaultUserCredentialsValidator(new StoreBasedUserProvider(_store), hasher);
 
