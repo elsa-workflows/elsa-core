@@ -124,7 +124,7 @@ public class ScheduledRecurringTask : IScheduledTask, IDisposable
         };
     }
 
-    private async Task OnTimerElapsedAsync()
+    internal async Task OnTimerElapsedAsync()
     {
         _timer?.Dispose();
         _timer = null;

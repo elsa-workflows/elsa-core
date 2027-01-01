@@ -1,4 +1,3 @@
-using System.Reflection;
 using Elsa.Common;
 using Elsa.Mediator.Contracts;
 using Elsa.Scheduling.Options;
@@ -239,7 +238,7 @@ public class ScheduledSpecificInstantTaskTests : IDisposable
         await using var registration = executionToken.Register(() => cancelled.TrySetResult());
 
         // Act - a second tick finds the semaphore taken, then the schedule is cancelled.
-        await InvokeTimerElapsedAsync(task);
+        await task.OnTimerElapsedAsync();
         task.Cancel();
 
         // Assert - the running execution is not cancelled; the cancellation is applied once it completes.
@@ -275,16 +274,6 @@ public class ScheduledSpecificInstantTaskTests : IDisposable
 
         // Assert - the deferred cancellation is applied despite the failure.
         await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
-    }
-
-    /// <summary>
-    /// Runs the timer callback directly, because two overlapping ticks of the real timer cannot be forced reliably.
-    /// </summary>
-    private static Task InvokeTimerElapsedAsync(ScheduledSpecificInstantTask task)
-    {
-        var method = typeof(ScheduledSpecificInstantTask).GetMethod("OnTimerElapsedAsync", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(method);
-        return (Task)method.Invoke(task, null)!;
     }
 
     private async Task WaitForErrorLoggedAsync()

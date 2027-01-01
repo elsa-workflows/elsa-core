@@ -1,4 +1,3 @@
-using System.Reflection;
 using Elsa.Common;
 using Elsa.Mediator.Contracts;
 using Elsa.Scheduling.ScheduledTasks;
@@ -262,7 +261,7 @@ public class ScheduledRecurringTaskTests : IDisposable
 
         // Act - a tick for the next interval finds the semaphore taken, then the schedule is cancelled.
         now = DefaultNow + DefaultInterval;
-        await InvokeTimerElapsedAsync(task);
+        await task.OnTimerElapsedAsync();
         task.Cancel();
 
         // Assert - the running execution is not cancelled; the cancellation is applied once it completes.
@@ -302,16 +301,6 @@ public class ScheduledRecurringTaskTests : IDisposable
         await Task.Delay(100);
         await _commandSender.Received(1).SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>());
         await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
-    }
-
-    /// <summary>
-    /// Runs the timer callback directly, because two overlapping ticks of the real timer cannot be forced reliably.
-    /// </summary>
-    private static Task InvokeTimerElapsedAsync(ScheduledRecurringTask task)
-    {
-        var method = typeof(ScheduledRecurringTask).GetMethod("OnTimerElapsedAsync", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(method);
-        return (Task)method.Invoke(task, null)!;
     }
 
     private async Task WaitForErrorLoggedAsync()
