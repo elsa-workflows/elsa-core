@@ -12,10 +12,10 @@ public class FaultyWorkflow : WorkflowBase
     {
         var start = new WriteLine("Start");
         var step1A = new WriteLine("Step 1a");
-        var event1 = new Event("Event 1");
+        var event1 = new Event(eventName: "Event 1");
         var step1B = new WriteLine("Step 1b");
         var step2A = new WriteLine("Step 2a");
-        var event2 = new Event("Event 2");
+        var event2 = new Event(eventName: "Event 2");
         var step2B = new WriteLine("Step 2b");
         var fault = Fault.Create("Whoops!", "Test", "Test");
 

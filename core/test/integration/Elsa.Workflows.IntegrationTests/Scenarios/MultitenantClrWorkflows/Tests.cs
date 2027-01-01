@@ -72,7 +72,7 @@ public class Tests
 
         protected override void Build(IWorkflowBuilder builder)
         {
-            builder.Root = new Event(EventName) { CanStartWorkflow = true };
+            builder.Root = new Event(eventName: EventName) { CanStartWorkflow = true };
         }
     }
 }

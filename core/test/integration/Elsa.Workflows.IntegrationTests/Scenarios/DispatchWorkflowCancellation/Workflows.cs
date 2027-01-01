@@ -16,7 +16,7 @@ public class BlockingChildWorkflow : WorkflowBase
             Activities =
             {
                 new WriteLine("Child started"),
-                new Event("NeverPublished") { Id = BlockingActivityId }
+                new Event(eventName: "NeverPublished") { Id = BlockingActivityId }
             }
         };
     }
@@ -39,7 +39,7 @@ public class FinishingChildWorkflow : WorkflowBase
             Activities =
             {
                 new DispatchWorkflow { WorkflowDefinitionId = new(nameof(FireAndForgetChildWorkflow)) },
-                new Event("FinishChild") { Id = FinishActivityId }
+                new Event(eventName: "FinishChild") { Id = FinishActivityId }
             }
         };
     }
@@ -82,7 +82,7 @@ public class DispatchAndWaitInForkWorkflow : WorkflowBase
                 WorkflowDefinitionId = new(childDefinitionId),
                 WaitForCompletion = new(true)
             },
-            new Event("ProceedParent") { Id = ProceedActivityId }
+            new Event(eventName: "ProceedParent") { Id = ProceedActivityId }
         }
     };
 }
@@ -184,7 +184,7 @@ public class DispatchAndWaitInLoopWorkflow : WorkflowBase
                     new If(context => context.GetVariable<int>("CurrentIndex") == LastIteration)
                     {
                         Then = new WriteLine("Last iteration moves on"),
-                        Else = new Event("NeverPublished")
+                        Else = new Event(eventName: "NeverPublished")
                     }
                 }
             }

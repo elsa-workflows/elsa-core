@@ -96,7 +96,7 @@ public class BackgroundActivityPrePipelineFailureTests : IAsyncLifetime
             {
                 Activities =
                 {
-                    new Event("Resume") { Id = WaitActivityId },
+                    new Event(eventName: "Resume") { Id = WaitActivityId },
                     new WriteLine("Done")
                 }
             }));

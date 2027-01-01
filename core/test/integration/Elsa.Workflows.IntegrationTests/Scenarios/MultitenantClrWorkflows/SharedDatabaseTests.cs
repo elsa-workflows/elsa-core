@@ -79,7 +79,7 @@ public class SharedDatabaseTests(ITestOutputHelper testOutputHelper)
             builder.WithOutput<string>("Result", "The greeting");
             builder.Outcomes = ["Done"];
             builder.WithCustomProperty("Category", "Test");
-            builder.Root = new Event("multitenant-clr-rich-event") { CanStartWorkflow = true };
+            builder.Root = new Event(eventName: "multitenant-clr-rich-event") { CanStartWorkflow = true };
         }
     }
 }

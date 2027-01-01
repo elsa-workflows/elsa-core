@@ -309,5 +309,5 @@ public class HostStopSiblingWorkflow : WorkflowBase
 public class HostStopResumeWorkflow : WorkflowBase
 {
     protected override void Build(IWorkflowBuilder builder) =>
-        builder.Root = new Sequence { Activities = { new HostStopStep { StepName = "before" }, new Event("host-stop-go"), new HostStopHang(), new HostStopStep { StepName = "after" } } };
+        builder.Root = new Sequence { Activities = { new HostStopStep { StepName = "before" }, new Event(eventName: "host-stop-go"), new HostStopHang(), new HostStopStep { StepName = "after" } } };
 }

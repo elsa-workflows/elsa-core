@@ -30,7 +30,7 @@ public class ConsumeOrderShippedEventWorkflow : WorkflowBase
         {
             Activities =
             {
-                new Event(PublishOrderShippedEventWorkflow.EventName)
+                new Event(eventName: PublishOrderShippedEventWorkflow.EventName)
                 {
                     CanStartWorkflow = true
                 }

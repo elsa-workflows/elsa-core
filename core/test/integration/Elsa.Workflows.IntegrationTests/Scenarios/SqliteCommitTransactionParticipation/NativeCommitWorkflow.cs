@@ -17,12 +17,12 @@ internal sealed class NativeCommitWorkflow : WorkflowBase
                 {
                     Id = "SetInitialValue"
                 },
-                new Event("first") { Id = "FirstEvent" },
+                new Event(eventName: "first") { Id = "FirstEvent" },
                 new SetVariable<string>(value, "resumed")
                 {
                     Id = "SetResumedValue"
                 },
-                new Event("second") { Id = "SecondEvent" }
+                new Event(eventName: "second") { Id = "SecondEvent" }
             }
         };
     }

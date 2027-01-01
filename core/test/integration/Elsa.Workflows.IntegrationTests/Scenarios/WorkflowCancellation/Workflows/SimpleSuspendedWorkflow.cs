@@ -12,7 +12,7 @@ public class SimpleSuspendedWorkflow : WorkflowBase
             Activities =
             {
                 new Start(),
-                new Event("BlockingEvent"),
+                new Event(eventName: "BlockingEvent"),
                 new WriteLine("Workflow was not properly blocked")
             },
         };

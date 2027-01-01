@@ -15,7 +15,7 @@ class NamedVariableSurvivesSuspendWorkflow : WorkflowBase
             {
                 new SetVariable<string>(message, "hello"),
                 new WriteLine(context => $"before suspend: {message.Get(context) ?? "<null>"}"),
-                new Event("Resume") { Id = "Resume" },
+                new Event(eventName: "Resume") { Id = "Resume" },
                 new WriteLine(context => $"after resume: {message.Get(context) ?? "<null>"}")
             }
         };

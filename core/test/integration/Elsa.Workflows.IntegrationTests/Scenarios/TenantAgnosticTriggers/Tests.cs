@@ -228,8 +228,8 @@ public class Tests(ITestOutputHelper testOutputHelper) : IAsyncDisposable
     public async Task ActivationCleansUpCopiesButKeepsOverrideRows()
     {
         var services = Build(false);
-        var sharedVersion = await SeedDefinitionAsync(Tenant.AgnosticTenantId, "shared-v1", new Event("shared-event") { Id = "event", CanStartWorkflow = true });
-        var ownVersion = await SeedDefinitionAsync("a", "a-v1", new Event("own-event") { Id = "event", CanStartWorkflow = true });
+        var sharedVersion = await SeedDefinitionAsync(Tenant.AgnosticTenantId, "shared-v1", new Event(eventName: "shared-event") { Id = "event", CanStartWorkflow = true });
+        var ownVersion = await SeedDefinitionAsync("a", "a-v1", new Event(eventName: "own-event") { Id = "event", CanStartWorkflow = true });
         var copyOfA = SeedRow("a", sharedVersion, "shared-event");
         var copyOfB = SeedRow("b", sharedVersion, "shared-event");
         var ownRowOfA = SeedRow("a", ownVersion, "own-event");
@@ -555,7 +555,7 @@ public class Tests(ITestOutputHelper testOutputHelper) : IAsyncDisposable
 
     private static HttpEndpoint HttpActivity(string path) => new() { Id = "http", Path = new(path), CanStartWorkflow = true };
     private static Timer TimerActivity() => new(TimeSpan.FromHours(1)) { Id = "timer", CanStartWorkflow = true };
-    private static Event EventActivity(string name) => new(name) { Id = $"event-{name}", CanStartWorkflow = true };
+    private static Event EventActivity(string name) => new(eventName: name) { Id = $"event-{name}", CanStartWorkflow = true };
 
     /// <summary>
     /// A trigger that counts how often the trigger indexer derives its payload.
@@ -583,7 +583,7 @@ public class Tests(ITestOutputHelper testOutputHelper) : IAsyncDisposable
     private class EventWorkflow : WorkflowBase
     {
         public const string EventName = "tenant-agnostic-event";
-        protected override void Build(IWorkflowBuilder builder) => builder.Root = new Event(EventName) { CanStartWorkflow = true };
+        protected override void Build(IWorkflowBuilder builder) => builder.Root = new Event(eventName: EventName) { CanStartWorkflow = true };
     }
 
     private class TimerWorkflow : WorkflowBase

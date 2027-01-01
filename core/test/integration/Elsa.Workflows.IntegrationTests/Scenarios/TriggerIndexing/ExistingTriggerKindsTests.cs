@@ -43,7 +43,7 @@ public class ExistingTriggerKindsTests
         var startAt = new DateTimeOffset(2035, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var interval = TimeSpan.FromHours(3);
         var triggers = await IndexAsync(
-            new Event("order-received")
+            new Event(eventName: "order-received")
             {
                 Id = "event"
             },

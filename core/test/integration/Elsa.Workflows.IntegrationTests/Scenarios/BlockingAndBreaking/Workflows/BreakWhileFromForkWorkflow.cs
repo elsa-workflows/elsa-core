@@ -33,7 +33,7 @@ public class BreakWhileFromForkWorkflow : WorkflowBase
                                         Activities =
                                         {
                                             new WriteLine("Branch 1"),
-                                            new Event("Branch 1") { Id = "Branch 1" },
+                                            new Event(eventName: "Branch 1") { Id = "Branch 1" },
                                             new WriteLine("Branch 1 - Resumed"),
 
                                             // This should break the while loop, no matter how high up in the tree it is.
@@ -45,7 +45,7 @@ public class BreakWhileFromForkWorkflow : WorkflowBase
                                         Activities =
                                         {
                                             new WriteLine("Branch 2"),
-                                            new Event("Branch 2") { Id = "Branch 2" },
+                                            new Event(eventName: "Branch 2") { Id = "Branch 2" },
                                             new WriteLine("Branch 2 - Resumed"),
                                         }
                                     }

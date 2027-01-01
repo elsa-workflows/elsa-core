@@ -220,7 +220,7 @@ public class CooperativeDrainCancellationTests(ITestOutputHelper testOutputHelpe
 
     public class SuspendedWorkflow : WorkflowBase
     {
-        protected override void Build(IWorkflowBuilder builder) => builder.Root = new Event("cooperative-cancel-go");
+        protected override void Build(IWorkflowBuilder builder) => builder.Root = new Event(eventName: "cooperative-cancel-go");
     }
 }
 

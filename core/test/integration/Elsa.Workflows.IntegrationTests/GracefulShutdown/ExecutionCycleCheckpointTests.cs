@@ -88,7 +88,7 @@ public class ExecutionCycleCheckpointTests(ITestOutputHelper output)
         IActivity outcome = expectedSubStatus switch
         {
             WorkflowSubStatus.Finished => new WriteLine("Completed"),
-            WorkflowSubStatus.Suspended => new Event("execution-cycle-suspension"),
+            WorkflowSubStatus.Suspended => new Event(eventName: "execution-cycle-suspension"),
             WorkflowSubStatus.Faulted => Fault.Create("test", "ExecutionCycle", "System", "Expected workflow fault"),
             _ => throw new ArgumentOutOfRangeException(nameof(expectedSubStatus))
         };

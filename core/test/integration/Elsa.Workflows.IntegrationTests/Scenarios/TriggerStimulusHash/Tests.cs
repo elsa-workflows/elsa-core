@@ -96,7 +96,7 @@ public class Tests(ITestOutputHelper testOutputHelper)
             {
                 Activities =
                 {
-                    new Event(EventName) { CanStartWorkflow = true },
+                    new Event(eventName: EventName) { CanStartWorkflow = true },
                     new RecordTriggerStimulusHash()
                 }
             };

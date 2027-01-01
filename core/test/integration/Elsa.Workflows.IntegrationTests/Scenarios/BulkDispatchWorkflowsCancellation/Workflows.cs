@@ -68,7 +68,7 @@ public class BulkDispatchAndWaitInForkWorkflow : WorkflowBase
                 WorkflowDefinitionId = new(childDefinitionId),
                 Items = new(Enumerable.Range(0, childCount).Cast<object>().ToArray())
             },
-            new Event("ProceedParent") { Id = ProceedActivityId }
+            new Event(eventName: "ProceedParent") { Id = ProceedActivityId }
         }
     };
 }
