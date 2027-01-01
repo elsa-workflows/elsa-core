@@ -39,6 +39,26 @@ public class DefaultActivityExecutionManagerTests
             Arg.Any<CancellationToken>());
     }
 
+    [Fact(DisplayName = "The obsolete constructor still deletes a visible record, including *")]
+    public async Task DeleteManyAsync_ObsoleteConstructor_DeletesVisibleRecordsIncludingAgnostic()
+    {
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        backing.Save(Record("ae-star", Tenant.AgnosticTenantId), x => x.Id);
+        var store = new MemoryActivityExecutionStore(backing);
+        var notifications = Substitute.For<INotificationSender>();
+#pragma warning disable CS0618 // The released constructor must keep deleting visible records, including *.
+        var manager = new DefaultActivityExecutionManager(store, notifications);
+#pragma warning restore CS0618
+
+        var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
+
+        Assert.Equal(1, deleted);
+        Assert.Null(backing.FindById("ae-star"));
+        await notifications.Received(1).SendAsync(
+            Arg.Is<ActivityExecutionRecordDeleted>(notification => notification.Record.Id == "ae-star"),
+            Arg.Any<CancellationToken>());
+    }
+
     private static ActivityExecutionRecord Record(string id, string? tenantId) =>
         new()
         {

@@ -9,20 +9,58 @@ using Elsa.Workflows.Management.Mappers;
 using Elsa.Workflows.Management.Notifications;
 using Elsa.Workflows.Management.Options;
 using Elsa.Workflows.State;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Workflows.Management.Services;
 
 /// <inheritdoc />
-public class WorkflowInstanceManager(
-    IWorkflowInstanceStore store,
-    IWorkflowInstanceFactory workflowInstanceFactory,
-    INotificationSender notificationSender,
-    WorkflowStateMapper workflowStateMapper,
-    IWorkflowStateExtractor workflowStateExtractor,
-    IWorkflowStateSerializer workflowStateSerializer,
-    ITenantAccessor tenantAccessor)
-    : IWorkflowInstanceManager
+public class WorkflowInstanceManager : IWorkflowInstanceManager
 {
+    private readonly IWorkflowInstanceStore store;
+    private readonly IWorkflowInstanceFactory workflowInstanceFactory;
+    private readonly INotificationSender notificationSender;
+    private readonly WorkflowStateMapper workflowStateMapper;
+    private readonly IWorkflowStateExtractor workflowStateExtractor;
+    private readonly IWorkflowStateSerializer workflowStateSerializer;
+    private readonly ITenantAccessor? tenantAccessor;
+
+    /// <summary>
+    /// Initializes a manager that does not consult an ambient tenant. Ownership checks then pass for every instance.
+    /// </summary>
+    [Obsolete("Use the constructor that accepts an ITenantAccessor. Removed in the next major version.")]
+    public WorkflowInstanceManager(
+        IWorkflowInstanceStore store,
+        IWorkflowInstanceFactory workflowInstanceFactory,
+        INotificationSender notificationSender,
+        WorkflowStateMapper workflowStateMapper,
+        IWorkflowStateExtractor workflowStateExtractor,
+        IWorkflowStateSerializer workflowStateSerializer)
+        : this(store, workflowInstanceFactory, notificationSender, workflowStateMapper, workflowStateExtractor, workflowStateSerializer, null!)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public WorkflowInstanceManager(
+        IWorkflowInstanceStore store,
+        IWorkflowInstanceFactory workflowInstanceFactory,
+        INotificationSender notificationSender,
+        WorkflowStateMapper workflowStateMapper,
+        IWorkflowStateExtractor workflowStateExtractor,
+        IWorkflowStateSerializer workflowStateSerializer,
+        ITenantAccessor tenantAccessor)
+    {
+        this.store = store;
+        this.workflowInstanceFactory = workflowInstanceFactory;
+        this.notificationSender = notificationSender;
+        this.workflowStateMapper = workflowStateMapper;
+        this.workflowStateExtractor = workflowStateExtractor;
+        this.workflowStateSerializer = workflowStateSerializer;
+        this.tenantAccessor = tenantAccessor;
+    }
+
     /// <inheritdoc />
     public async Task<WorkflowInstance?> FindByIdAsync(string instanceId, CancellationToken cancellationToken = default)
     {
@@ -168,5 +206,5 @@ public class WorkflowInstanceManager(
     }
 
     private bool Owns(string? tenantId) =>
-        TenantVisibility.CanReplace(tenantId, tenantAccessor.TenantId);
+        tenantAccessor == null || TenantVisibility.CanReplace(tenantId, tenantAccessor.TenantId);
 }

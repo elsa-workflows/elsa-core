@@ -52,4 +52,23 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
         await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
     }
+
+    [Fact(DisplayName = "The obsolete constructor still deletes a visible instance")]
+    public async Task DeleteAsync_ObsoleteConstructor_DeletesVisibleInstance()
+    {
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.FindAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<WorkflowInstance?>(new WorkflowInstance { Id = "i-star", TenantId = Tenant.AgnosticTenantId }));
+        var notifications = Substitute.For<INotificationSender>();
+#pragma warning disable CS0618 // The released constructor must keep deleting visible instances, including *.
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!);
+#pragma warning restore CS0618
+
+        var deleted = await manager.DeleteAsync(new() { Id = "i-star" });
+
+        Assert.True(deleted);
+        await store.Received(1).DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
+        await notifications.Received(1).SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+        await notifications.Received(1).SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
+    }
 }
