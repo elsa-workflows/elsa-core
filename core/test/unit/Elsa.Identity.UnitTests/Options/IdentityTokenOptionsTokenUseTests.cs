@@ -152,6 +152,16 @@ public class IdentityTokenOptionsTokenUseTests
         IEnumerable<Claim>? additionalClaims = null,
         IServiceProvider? requestServices = null)
     {
+        var context = await InvokeOnTokenValidatedAsync(jwtBearerOptions, actualTokenUse, additionalClaims, requestServices);
+        return context.Result ?? AuthenticateResult.Success(new AuthenticationTicket(context.Principal!, JwtBearerDefaults.AuthenticationScheme));
+    }
+
+    public static async Task<TokenValidatedContext> InvokeOnTokenValidatedAsync(
+        JwtBearerOptions jwtBearerOptions,
+        string? actualTokenUse,
+        IEnumerable<Claim>? additionalClaims = null,
+        IServiceProvider? requestServices = null)
+    {
         var identityOptions = new IdentityTokenOptions
         {
             SigningKey = IdentityTokenTestConstants.SigningKey
@@ -168,7 +178,7 @@ public class IdentityTokenOptionsTokenUseTests
 
         await jwtBearerOptions.Events.TokenValidated(context);
 
-        return context.Result ?? AuthenticateResult.Success(new AuthenticationTicket(principal, JwtBearerDefaults.AuthenticationScheme));
+        return context;
     }
 
     private static string CreateToken(IdentityTokenOptions options, string? tokenUse, IEnumerable<Claim>? additionalClaims)

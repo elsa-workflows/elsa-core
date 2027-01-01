@@ -17,6 +17,7 @@ using JetBrains.Annotations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace Elsa.Identity.Features;
 
@@ -243,6 +244,8 @@ public class IdentityFeature : FeatureBase
             .AddScoped<IAccessTokenIssuer>(sp => ActivatorUtilities.CreateInstance<DefaultAccessTokenIssuer>(sp))
             .AddScoped<IIdentityRefreshTokenService, DefaultIdentityRefreshTokenService>()
             .AddScoped<SessionRevoker>()
+            .AddScoped(sp => ActivatorUtilities.CreateInstance<ElsaTokenValidatedHandler>(
+                sp, sp.GetRequiredService<IOptions<IdentityTokenOptions>>().Value))
             .AddScoped<IUserCredentialsValidator, DefaultUserCredentialsValidator>()
             .AddScoped<IApplicationCredentialsValidator, DefaultApplicationCredentialsValidator>()
             .AddScoped<IApiKeyGenerator>(sp => sp.GetRequiredService<DefaultApiKeyGeneratorAndParser>())
