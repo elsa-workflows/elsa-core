@@ -35,6 +35,7 @@ import { readCallTarget, useCallGraphService } from "../call-graph";
 import { WorkflowEditorProvider, type WorkflowEditorContextValue } from "../editor-context";
 import { toModel, useWorkflowDefinition, useWorkflowDefinitionMutations, useWorkflowDefinitions } from "../hooks";
 import { WorkflowDefinitionRoutes } from "../routes";
+import { revealValidationError } from "../reveal-validation-error";
 import { href } from "@elsa-workflows/react-studio-sdk/routing";
 import { useUnsavedChanges } from "@elsa-workflows/react-studio-sdk/unsaved-changes";
 
@@ -170,12 +171,13 @@ function EditorWorkspace({
         return saved;
       } catch (e) {
         toast.error(describeError(e));
+        revealValidationError(store, e);
         return undefined;
       } finally {
         setSaving(false);
       }
     },
-    [currentModel, mutations.save, readOnly, callGraph, definition.definitionId, _t],
+    [currentModel, mutations.save, readOnly, callGraph, definition.definitionId, store, _t],
   );
 
   // Autosave after a pause in editing.
