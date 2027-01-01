@@ -1,3 +1,4 @@
+using System.Reflection;
 using Elsa.Common;
 using Elsa.Mediator.Contracts;
 using Elsa.Scheduling.ScheduledTasks;
@@ -258,6 +259,47 @@ public class ScheduledCronTaskTests : IDisposable
             Arg.Any<object>(),
             Arg.Is<Exception>(e => e is InvalidOperationException),
             Arg.Any<Func<object, Exception?, string>>());
+    }
+
+    [Fact]
+    public async Task Cancel_AfterOverlappingTick_DefersCancellationUntilExecutionCompletes()
+    {
+        // Arrange - a due cron task whose command stays in flight until the test completes it.
+        SetupSystemClock(DefaultNow);
+        SetupCronParser(DefaultNow);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _commandSender
+            .SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                started.TrySetResult(call.Arg<CancellationToken>());
+                return finish.Task;
+            });
+        var task = CreateScheduledTask();
+        var executionToken = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = executionToken.Register(() => cancelled.TrySetResult());
+
+        // Act - a second tick finds the semaphore taken, then the schedule is cancelled.
+        await InvokeTimerElapsedAsync(task);
+        task.Cancel();
+
+        // Assert - the running execution is not cancelled; the cancellation is applied once it completes.
+        Assert.False(executionToken.IsCancellationRequested);
+        finish.SetResult();
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await _commandSender.Received(1).SendAsync(Arg.Any<ICommand>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
+    /// Runs the timer callback directly, because two overlapping ticks of the real timer cannot be forced reliably.
+    /// </summary>
+    private static Task InvokeTimerElapsedAsync(ScheduledCronTask task)
+    {
+        var method = typeof(ScheduledCronTask).GetMethod("OnTimerElapsedAsync", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(method);
+        return (Task)method.Invoke(task, null)!;
     }
 
     private async Task WaitForErrorLoggedAsync()

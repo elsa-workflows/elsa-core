@@ -159,9 +159,13 @@ public class ScheduledRecurringTask : IScheduledTask, IDisposable
             }
             finally
             {
-                _executing = false;
-                if (acquired && !_disposed)
-                    _executionSemaphore.Release();
+                // A tick that did not acquire the semaphore must not clear the flag of the execution that holds it.
+                if (acquired)
+                {
+                    _executing = false;
+                    if (!_disposed)
+                        _executionSemaphore.Release();
+                }
             }
         }
 
