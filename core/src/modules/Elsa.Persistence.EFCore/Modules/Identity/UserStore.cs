@@ -24,13 +24,13 @@ public class EFCoreUserStore(EntityStore<IdentityElsaDbContext, User> userStore)
     /// <inheritdoc />
     public async Task<IEnumerable<User>> FindManyAsync(UserFilter filter, CancellationToken cancellationToken = default)
     {
-        return await userStore.QueryAsync(query => Filter(query, filter), cancellationToken);
+        return await userStore.QueryAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task<User?> FindAsync(UserFilter filter, CancellationToken cancellationToken = default)
     {
-        return await userStore.FindAsync(query => Filter(query, filter), cancellationToken);
+        return await userStore.FindAsync(query => Filter(query, filter), filter.TenantAgnostic, cancellationToken);
     }
     
     private static IQueryable<User> Filter(IQueryable<User> query, UserFilter filter) => filter.Apply(query);

@@ -100,6 +100,21 @@ public class MemoryApplicationStoreUniquenessTests
         Assert.Equal("tenant-a", (await store.FindAsync(new ApplicationFilter { Id = "app-1" }))!.TenantId);
     }
 
+    [Fact(DisplayName = "SaveAsync treats a null tenant and an empty tenant as the same uniqueness tenant")]
+    public async Task SaveAsync_WhenNullAndEmptyTenantShareAName_Throws()
+    {
+        var backing = new MemoryStore<Application>();
+        backing.Save(CreateApplication("app-1", "Studio", "client-1", tenantId: null), x => x.Id);
+        var store = new MemoryApplicationStore(backing, new TestTenantAccessor(Tenant.DefaultTenantId));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.SaveAsync(CreateApplication("app-2", "Studio", "client-2", Tenant.DefaultTenantId)));
+
+        Assert.Contains("already exists", exception.Message);
+        Assert.Equal("app-1", (await store.FindAsync(new ApplicationFilter { Id = "app-1" }))!.Id);
+        Assert.Null(await store.FindAsync(new ApplicationFilter { Id = "app-2" }));
+    }
+
     [Fact(DisplayName = "SaveAsync allows the same name for * and a tenant-scoped application")]
     public async Task SaveAsync_WhenAgnosticAndTenantScopedShareName_Succeeds()
     {

@@ -6,6 +6,7 @@ using Elsa.Identity.HostedServices;
 using Elsa.Identity.Models;
 using Elsa.Identity.Options;
 using Elsa.Identity.Services;
+using Elsa.Workflows;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Elsa.Common.Multitenancy;
@@ -103,6 +104,45 @@ public class AdminUserInitializerTests
 
         await roleManager.DidNotReceiveWithAnyArgs().CreateRoleAsync(default!);
         await AssertAdminUserCreatedWithRoleAsync(userManager, "generated-role");
+    }
+
+    [Fact]
+    public async Task ExecuteAsyncFindsTheTrimmedAdminUserOnASecondStartWhenAdminUserNameIsPadded()
+    {
+        // Arrange
+        var tenantAccessor = TestTenantAccessor.Default;
+        var userStore = new MemoryUserStore(new MemoryStore<User>(), tenantAccessor);
+        var identityGenerator = Substitute.For<IIdentityGenerator>();
+        identityGenerator.GenerateId().Returns("user-1");
+        var secretGenerator = Substitute.For<ISecretGenerator>();
+        secretGenerator.Generate(Arg.Any<int>()).Returns("generated-secret");
+        var userManager = new UserManager(identityGenerator, secretGenerator, new DefaultSecretHasher(), userStore, tenantAccessor);
+        var roleStore = await CreateRoleStoreAsync(["*"]);
+        var options = Microsoft.Extensions.Options.Options.Create(new DefaultAdminUserOptions
+        {
+            AdminUserName = " admin ",
+            AdminPassword = "password",
+            AdminRoleName = "admin",
+            AdminRolePermissions = ["*"]
+        });
+        var initializer = new AdminUserInitializer(
+            userStore,
+            roleStore,
+            userManager,
+            Substitute.For<IRoleManager>(),
+            options,
+            NullLogger<AdminUserInitializer>.Instance);
+
+        // Act
+        await initializer.ExecuteAsync(CancellationToken.None);
+        await initializer.ExecuteAsync(CancellationToken.None);
+
+        // Assert
+        var users = (await userStore.FindManyAsync(new UserFilter { Name = "admin" })).ToList();
+        Assert.Single(users);
+        Assert.Equal("admin", users[0].Name);
+        Assert.Equal("user-1", users[0].Id);
+        identityGenerator.Received(1).GenerateId();
     }
 
     private static Task AssertAdminUserCreatedWithRoleAsync(IUserManager userManager, string roleId) =>

@@ -69,7 +69,7 @@ public class MemoryUserStore : IUserStore
     }
 
     private IQueryable<User> Filter(IQueryable<User> queryable, UserFilter filter) =>
-        filter.Apply(queryable.WhereVisibleToTenant(_tenantAccessor.TenantId));
+        filter.Apply(queryable.WhereVisibleToTenant(_tenantAccessor.TenantId, filter.TenantAgnostic));
 
     private bool IsVisible(Entity entity) => TenantVisibility.IsVisible(entity.TenantId, _tenantAccessor.TenantId);
 

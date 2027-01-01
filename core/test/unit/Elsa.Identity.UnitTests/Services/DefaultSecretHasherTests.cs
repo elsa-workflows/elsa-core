@@ -342,6 +342,12 @@ public class DefaultSecretHasherTests
 
         public Task DeleteAsync(ApplicationFilter filter, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
+        public Task<IEnumerable<Application>> FindManyAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
+        {
+            var applications = filter.Apply(new[] { _application }.AsQueryable()).ToList();
+            return Task.FromResult<IEnumerable<Application>>(applications);
+        }
+
         public Task<Application?> FindAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
         {
             var application = filter.Apply(new[] { _application }.AsQueryable()).FirstOrDefault();

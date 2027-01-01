@@ -30,14 +30,14 @@ internal class DapperUserStore(Store<UserRecord> store) : IUserStore
     /// <inheritdoc />
     public async Task<User?> FindAsync(UserFilter filter, CancellationToken cancellationToken = default)
     {
-        var record = await store.FindAsync(q => ApplyFilter(q, filter), cancellationToken);
+        var record = await store.FindAsync(q => ApplyFilter(q, filter), filter.TenantAgnostic, cancellationToken);
         return record == null ? null : Map(record);
     }
 
     /// <inheritdoc />
     public async Task<IEnumerable<User>> FindManyAsync(UserFilter filter, CancellationToken cancellationToken = default)
     {
-        var records = await store.FindManyAsync(q => ApplyFilter(q, filter), cancellationToken).ToList();
+        var records = await store.FindManyAsync(q => ApplyFilter(q, filter), filter.TenantAgnostic, cancellationToken).ToList();
         return records.Select(Map);
     }
 
@@ -47,6 +47,13 @@ internal class DapperUserStore(Store<UserRecord> store) : IUserStore
             .Is(nameof(UserRecord.Id), filter.Id)
             .Is(nameof(UserRecord.Name), filter.Name)
             ;
+
+        // Bind as @FilterTenantId so it cannot collide with ApplyWriteTenantScope's @TenantId on delete/update.
+        if (filter.TenantId != null)
+        {
+            query.Sql.AppendLine($"and {query.Dialect.QuoteIdentifier(nameof(UserRecord.TenantId))} = @FilterTenantId");
+            query.Parameters.Add("@FilterTenantId", filter.TenantId);
+        }
     }
 
     private UserRecord Map(User source)

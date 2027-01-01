@@ -1,5 +1,6 @@
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Models;
 using Elsa.Identity.Services;
 using Elsa.Testing.Shared.Multitenancy;
 using Elsa.Workflows;
@@ -18,6 +19,7 @@ public class UserManagerTests
         var identityGenerator = Substitute.For<IIdentityGenerator>();
         identityGenerator.GenerateId().Returns("user-1");
         _secretGenerator.Generate(Arg.Any<int>()).Returns("generated-secret");
+        _userStore.FindManyAsync(Arg.Any<UserFilter>(), Arg.Any<CancellationToken>()).Returns([]);
         _manager = new(identityGenerator, _secretGenerator, new DefaultSecretHasher(), _userStore, new TestTenantAccessor("tenant-a"));
     }
 
