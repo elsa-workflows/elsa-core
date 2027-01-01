@@ -1,5 +1,7 @@
+using Elsa.Common;
 using Elsa.Dashboard.Abstractions.Contracts;
 using Elsa.Dashboard.Abstractions.Models;
+using Elsa.Dashboard.Api.Extensions;
 using Elsa.Dashboard.Api.Services;
 using Elsa.Diagnostics.ConsoleLogs.Dashboard;
 using Elsa.Diagnostics.ConsoleLogs.Dashboard.Extensions;
@@ -13,6 +15,7 @@ using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Dashboard;
 using Elsa.Workflows.Runtime.Dashboard.Extensions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using static Elsa.Dashboard.Api.UnitTests.TestContributor;
@@ -744,6 +747,26 @@ public class DefaultDashboardProviderTests
         AssertRegisteredContributor<StructuredLogsDashboardContributor>(services);
         AssertRegisteredContributor<ConsoleLogsDashboardContributor>(services);
         Assert.Equal(3, services.Count(x => x.ServiceType == typeof(IDashboardContributor)));
+    }
+
+    [Fact]
+    public void FeatureRegistrations_ResolveTheLoggerConstructors()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<ISystemClock>(new TestClock(_now));
+        services.AddSingleton<IHostEnvironment>(new TestHostEnvironment());
+        services.AddSingleton(Substitute.For<IWorkflowInstanceStore>());
+        services.AddSingleton(Substitute.For<IWorkflowRuntimeAdminService>());
+        services.AddDashboardApiServices();
+        services.AddWorkflowRuntimeDashboard();
+
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var resolved = scope.ServiceProvider;
+
+        Assert.IsType<DefaultDashboardProvider>(resolved.GetRequiredService<IDashboardProvider>());
+        Assert.IsType<WorkflowDashboardContributor>(resolved.GetRequiredService<IDashboardContributor>());
     }
 
     private DefaultDashboardProvider CreateProvider(params IDashboardContributor[] contributors) =>

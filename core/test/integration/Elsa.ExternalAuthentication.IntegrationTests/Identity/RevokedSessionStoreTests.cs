@@ -160,9 +160,10 @@ public sealed class SqliteRevokedSessionStoreTests : RevokedSessionStoreTests
 
         using var grant = SharedTenantWriteScope.Enter<RevokedSession>();
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => Store.AddOrExtendAsync(Revocation("session-a", Now.AddHours(3))));
+            () => Store.AddOrExtendAsync(Revocation("session-a", Now.AddHours(3))).WaitAsync(TimeSpan.FromSeconds(10)));
 
         Assert.Contains("session-a", exception.Message);
+        Assert.Contains("after 3 attempts", exception.Message);
     }
 
     // Another node's logout inserts a revocation of the same session after this one found none, just before its insert.
