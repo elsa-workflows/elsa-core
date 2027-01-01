@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Elsa.Authorization;
+using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Endpoints.Applications.Create;
@@ -82,6 +83,33 @@ public class CreateApplicationRoleBoundaryTests
         await _applicationStore.Received(1).SaveAsync(
             Arg.Is<Application>(x => x.Id == "app-1" && x.Roles.SequenceEqual(roles ?? Array.Empty<string>())),
             Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task DuplicateNameInTheSameTenantIsConflictAndDoesNotGenerateCredentials()
+    {
+        _applicationStore.FindAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new Application { Id = "existing", Name = "Application", TenantId = "tenant-a" });
+        var endpoint = CreateEndpoint();
+
+        await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
+        _identityGenerator.DidNotReceiveWithAnyArgs().GenerateId();
+        await _applicationStore.DidNotReceiveWithAnyArgs().SaveAsync(default!);
+    }
+
+    [Fact]
+    public async Task ATenantAgnosticApplicationWithTheSameNameDoesNotBlockCreate()
+    {
+        _applicationStore.FindAsync(Arg.Any<ApplicationFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new Application { Id = "shared", Name = "Application", TenantId = Tenant.AgnosticTenantId });
+        var endpoint = CreateEndpoint();
+
+        await endpoint.HandleAsync(new Request { Name = "Application" }, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status200OK, endpoint.HttpContext.Response.StatusCode);
+        await _applicationStore.Received(1).SaveAsync(Arg.Any<Application>(), Arg.Any<CancellationToken>());
     }
 
     private Create CreateEndpoint(params string[] callerPermissions)

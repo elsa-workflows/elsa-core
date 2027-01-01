@@ -9,6 +9,11 @@ namespace Elsa.Identity.Services;
 /// <summary>
 /// Default implementation of <see cref="IUserManager"/>.
 /// </summary>
+/// <remarks>
+/// User names are unique only per tenant. A name is checked for duplicates within the current tenant only, so two
+/// tenants can each hold a user with the same name. A <c>NULL</c> and a <c>''</c> tenant ID both count as the default
+/// tenant, because unique indexes do not protect those rows on PostgreSQL, SQLite and MySQL.
+/// </remarks>
 public class UserManager(
     IIdentityGenerator identityGenerator,
     ISecretGenerator secretGenerator,
@@ -24,6 +29,15 @@ public class UserManager(
         ICollection<string>? roles = null,
         CancellationToken cancellationToken = default)
     {
+        // Trimmed so the duplicate check below and the store's per-tenant name index agree: SQL Server, for one,
+        // ignores trailing spaces when comparing, which would otherwise turn a near-duplicate into a 500.
+        name = name.Trim();
+
+        if (await FindSameNamedUserAsync(name, cancellationToken) is { } sameNamedUser)
+        {
+            throw new InvalidOperationException($"A user named '{sameNamedUser.Name}' already exists.");
+        }
+
         var id = identityGenerator.GenerateId();
         var isPasswordGenerated = string.IsNullOrWhiteSpace(password);
         var plainTextPassword = isPasswordGenerated ? secretGenerator.Generate() : password!.Trim();
@@ -44,5 +58,20 @@ public class UserManager(
         await userStore.SaveAsync(user, cancellationToken);
 
         return new CreateUserResult(user, plainTextPassword, isPasswordGenerated);
+    }
+
+    /// <summary>
+    /// Finds a user owned by the current tenant whose name matches <paramref name="name"/> exactly.
+    /// Tenant-agnostic users are visible to the tenant but owned by none, and the stores' per-tenant name
+    /// uniqueness lets a tenant hold its own user of the same name, so they do not count. Unique indexes do not
+    /// protect <c>NULL</c>-tenant rows on PostgreSQL, SQLite and MySQL, so this check treats a <c>NULL</c> and a
+    /// <c>''</c> tenant ID as the same tenant through the store's own visibility rules.
+    /// </summary>
+    private async Task<User?> FindSameNamedUserAsync(string name, CancellationToken cancellationToken)
+    {
+        var tenantUsers = await userStore.FindManyAsync(new UserFilter { Name = name }, cancellationToken);
+        return tenantUsers
+            .Where(x => x.TenantId != Tenant.AgnosticTenantId)
+            .FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
     }
 }
