@@ -90,18 +90,37 @@ public class MemoryWorkflowExecutionLogStoreTenantIsolationTests
     public async Task SaveManyAsync_WhenRepeatedNewId_UpdatesPayloadAndKeepsFirstTenantId()
     {
         // Arrange
-        var store = CreateStore("tenant-a");
+        var backing = new MemoryStore<WorkflowExecutionLogRecord>();
+        backing.Save(Record("el-new", tenantId: null, eventName: "Queued"), x => x.Id);
+        var store = CreateStore(Tenant.DefaultTenantId, backing);
         var first = Record("el-new", tenantId: null, eventName: "Started");
         var second = Record("el-new", tenantId: null, eventName: "Completed");
 
         // Act
         await store.SaveManyAsync([first, second]);
-        var found = await store.FindAsync(new WorkflowExecutionLogRecordFilter { Id = "el-new" });
+        var stored = backing.FindById("el-new");
 
         // Assert
-        Assert.NotNull(found);
-        Assert.Equal("Completed", found.EventName);
-        Assert.Equal("tenant-a", found.TenantId);
+        Assert.NotNull(stored);
+        Assert.Equal("Completed", stored.EventName);
+        Assert.Null(stored.TenantId);
+        Assert.Null(first.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveManyAsync treats a repeated Id that did not exist before the batch as an update")]
+    public async Task SaveManyAsync_WhenRepeatedIdDidNotExistBeforeBatch_UpdatesPayloadAndKeepsFirstTenantId()
+    {
+        var backing = new MemoryStore<WorkflowExecutionLogRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var first = Record("el-new", tenantId: null, eventName: "Started");
+        var second = Record("el-new", tenantId: null, eventName: "Completed");
+
+        await store.SaveManyAsync([first, second]);
+        var stored = backing.FindById("el-new");
+
+        Assert.NotNull(stored);
+        Assert.Equal("Completed", stored.EventName);
+        Assert.Equal("tenant-a", stored.TenantId);
         Assert.Equal("tenant-a", first.TenantId);
     }
 
@@ -184,25 +203,38 @@ public class MemoryWorkflowExecutionLogStoreTenantIsolationTests
         Assert.Equal("tenant-a", found.TenantId);
     }
 
-    [Fact(DisplayName = "SaveAsync stamps the ambient tenant when TenantId is unset and does not overwrite *")]
-    public async Task SaveAsync_StampsAmbientTenant_AndDoesNotOverwriteAgnostic()
+    [Fact(DisplayName = "SaveAsync stamps the ambient tenant when TenantId is unset and keeps an explicit TenantId")]
+    public async Task SaveAsync_StampsAmbientTenant_AndKeepsExplicitTenantId()
     {
         // Arrange
         var store = CreateStore("tenant-a");
         var unset = Record("el-new", tenantId: null);
-        var agnostic = Record("el-star", Tenant.AgnosticTenantId);
         var explicitTenant = Record("el-a", "tenant-a");
 
         // Act
         await store.SaveAsync(unset);
-        await store.SaveAsync(agnostic);
         await store.SaveAsync(explicitTenant);
 
         // Assert
         Assert.Equal("tenant-a", unset.TenantId);
         Assert.Equal("tenant-a", (await store.FindAsync(new WorkflowExecutionLogRecordFilter { Id = "el-new" }))!.TenantId);
-        Assert.Equal(Tenant.AgnosticTenantId, agnostic.TenantId);
         Assert.Equal("tenant-a", explicitTenant.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveAsync rejects an explicit * TenantId from a named tenant")]
+    public async Task SaveAsync_WhenNamedTenantWritesAgnosticTenantId_ThrowsAndWritesNothing()
+    {
+        // Arrange
+        var backing = new MemoryStore<WorkflowExecutionLogRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var record = Record("el-star", Tenant.AgnosticTenantId);
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(record));
+
+        // Assert
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("el-star"));
     }
 
     [Fact(DisplayName = "Named tenant cannot replace a * row")]
@@ -253,7 +285,7 @@ public class MemoryWorkflowExecutionLogStoreTenantIsolationTests
         backing.Save(Record("el-b", "tenant-b", timestamp: timestamp, sequence: 0), x => x.Id);
         var store = CreateStore("tenant-a", backing);
         await store.SaveAsync(Record("el-a2", "tenant-a", timestamp: timestamp, sequence: 2));
-        await store.SaveAsync(Record("el-star", Tenant.AgnosticTenantId, timestamp: timestamp, sequence: 1));
+        backing.Save(Record("el-star", Tenant.AgnosticTenantId, timestamp: timestamp, sequence: 1), x => x.Id);
         await store.SaveAsync(Record("el-a1", "tenant-a", timestamp: timestamp, sequence: 0));
         var order = new WorkflowExecutionLogRecordOrder<long>(x => x.Sequence, OrderDirection.Ascending);
 

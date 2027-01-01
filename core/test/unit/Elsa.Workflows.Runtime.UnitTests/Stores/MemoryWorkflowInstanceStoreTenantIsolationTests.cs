@@ -90,6 +90,24 @@ public class MemoryWorkflowInstanceStoreTenantIsolationTests
     }
 
     [Fact]
+    public async Task DeleteAsync_NamedTenantLeavesAgnosticInstanceInBackingStore()
+    {
+        var backingStore = new MemoryStore<WorkflowInstance>();
+        var tenantA = new MemoryWorkflowInstanceStore(backingStore, new TestTenantAccessor("tenant-a"));
+        backingStore.Save(RunningInstance("instance-shared", "shared-correlation", Tenant.AgnosticTenantId), x => x.Id);
+        backingStore.Save(RunningInstance("instance-a", "conversation-a", "tenant-a"), x => x.Id);
+
+        var deleted = await tenantA.DeleteAsync(new WorkflowInstanceFilter());
+        var remainingStar = backingStore.FindById("instance-shared");
+        var remainingOwn = backingStore.FindById("instance-a");
+
+        Assert.Equal(1, deleted);
+        Assert.NotNull(remainingStar);
+        Assert.Equal(Tenant.AgnosticTenantId, remainingStar.TenantId);
+        Assert.Null(remainingOwn);
+    }
+
+    [Fact]
     public async Task AgnosticRowsRemainVisibleWithoutChangingTheirTenant()
     {
         var backingStore = new MemoryStore<WorkflowInstance>();
