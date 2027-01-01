@@ -94,19 +94,21 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
     public async Task SaveManyAsync_WhenRepeatedNewId_UpdatesPayloadAndKeepsFirstTenantId()
     {
         // Arrange
-        var store = CreateStore("tenant-a");
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        backing.Save(Record("ae-new", tenantId: null, activityName: "seed"), x => x.Id);
+        var store = CreateStore(Tenant.DefaultTenantId, backing);
         var first = Record("ae-new", tenantId: null, activityName: "first");
         var second = Record("ae-new", tenantId: null, activityName: "second");
 
         // Act
         await store.SaveManyAsync([first, second]);
-        var found = await store.FindAsync(new ActivityExecutionRecordFilter { Id = "ae-new" });
+        var stored = backing.FindById("ae-new");
 
         // Assert
-        Assert.NotNull(found);
-        Assert.Equal("second", found.ActivityName);
-        Assert.Equal("tenant-a", found.TenantId);
-        Assert.Equal("tenant-a", first.TenantId);
+        Assert.NotNull(stored);
+        Assert.Equal("second", stored.ActivityName);
+        Assert.Null(stored.TenantId);
+        Assert.Null(first.TenantId);
     }
 
     [Fact(DisplayName = "SaveManyAsync rejects a repeated new Id whose second TenantId belongs to another tenant")]
@@ -188,25 +190,38 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
         Assert.Equal("tenant-a", found.TenantId);
     }
 
-    [Fact(DisplayName = "SaveAsync stamps the ambient tenant when TenantId is unset and does not overwrite *")]
-    public async Task SaveAsync_StampsAmbientTenant_AndDoesNotOverwriteAgnostic()
+    [Fact(DisplayName = "SaveAsync stamps the ambient tenant when TenantId is unset and keeps an explicit TenantId")]
+    public async Task SaveAsync_StampsAmbientTenant_AndKeepsExplicitTenantId()
     {
         // Arrange
         var store = CreateStore("tenant-a");
         var unset = Record("ae-new", tenantId: null);
-        var agnostic = Record("ae-star", Tenant.AgnosticTenantId);
         var explicitTenant = Record("ae-a", "tenant-a");
 
         // Act
         await store.SaveAsync(unset);
-        await store.SaveAsync(agnostic);
         await store.SaveAsync(explicitTenant);
 
         // Assert
         Assert.Equal("tenant-a", unset.TenantId);
         Assert.Equal("tenant-a", (await store.FindAsync(new ActivityExecutionRecordFilter { Id = "ae-new" }))!.TenantId);
-        Assert.Equal(Tenant.AgnosticTenantId, agnostic.TenantId);
         Assert.Equal("tenant-a", explicitTenant.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveAsync rejects an explicit * TenantId from a named tenant")]
+    public async Task SaveAsync_WhenNamedTenantWritesAgnosticTenantId_ThrowsAndWritesNothing()
+    {
+        // Arrange
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var record = Record("ae-star", Tenant.AgnosticTenantId);
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(record));
+
+        // Assert
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("ae-star"));
     }
 
     [Fact(DisplayName = "Named tenant cannot replace a * row")]
@@ -263,7 +278,7 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
         backing.Save(Record("ae-b", "tenant-b", startedAt: started), x => x.Id);
         var store = CreateStore("tenant-a", backing);
         await store.SaveAsync(Record("ae-late", "tenant-a", startedAt: started.AddMinutes(2)));
-        await store.SaveAsync(Record("ae-star", Tenant.AgnosticTenantId, startedAt: started.AddMinutes(1)));
+        backing.Save(Record("ae-star", Tenant.AgnosticTenantId, startedAt: started.AddMinutes(1)), x => x.Id);
         await store.SaveAsync(Record("ae-early", "tenant-a", startedAt: started));
         var order = new ActivityExecutionRecordOrder<DateTimeOffset>(x => x.StartedAt, OrderDirection.Ascending);
 

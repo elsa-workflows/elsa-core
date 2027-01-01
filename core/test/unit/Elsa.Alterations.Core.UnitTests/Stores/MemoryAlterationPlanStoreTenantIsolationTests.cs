@@ -17,8 +17,7 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
     [Fact(DisplayName = "FindAsync hides other tenants and keeps * visible")]
     public async Task FindAsync_HidesOtherTenants()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var own = await store.FindAsync(new AlterationPlanFilter { Id = "plan-a" });
         var star = await store.FindAsync(new AlterationPlanFilter { Id = "plan-star" });
@@ -34,8 +33,7 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
     [Fact(DisplayName = "CountAsync hides other tenants and keeps * visible")]
     public async Task CountAsync_HidesOtherTenants()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var count = await store.CountAsync(new AlterationPlanFilter());
 
@@ -45,8 +43,7 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
     [Fact(DisplayName = "CountAsync does not count another tenant's row by Id")]
     public async Task CountAsync_WhenOtherTenant_ReturnsZero()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var count = await store.CountAsync(new AlterationPlanFilter { Id = "plan-b" });
 
@@ -80,7 +77,7 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => tenantB.SaveAsync(Plan("shared", "tenant-a")));
         var remaining = await tenantA.FindAsync(new AlterationPlanFilter { Id = "shared" });
 
-        Assert.Contains("shared", ex.Message);
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
         Assert.NotNull(remaining);
         Assert.Equal("tenant-a", remaining.TenantId);
     }
@@ -111,7 +108,7 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => agnostic.SaveAsync(Plan("shared", "tenant-b")));
         var remaining = await agnostic.FindAsync(new AlterationPlanFilter { Id = "shared" });
 
-        Assert.Contains("shared", ex.Message);
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
         Assert.NotNull(remaining);
         Assert.Equal(Tenant.AgnosticTenantId, remaining.TenantId);
     }
@@ -148,20 +145,22 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
         Assert.Equal("tenant-a", found.TenantId);
     }
 
-    [Fact(DisplayName = "SaveAsync preserves the stored TenantId on an accepted update")]
-    public async Task SaveAsync_WhenIncomingTenantDiffers_PreservesExistingTenantId()
+    [Fact(DisplayName = "SaveAsync rejects an incoming TenantId that belongs to another tenant")]
+    public async Task SaveAsync_WhenIncomingTenantDiffers_ThrowsAndLeavesExisting()
     {
-        var store = CreateStore("tenant-a");
+        var backing = new MemoryStore<AlterationPlan>();
+        var store = CreateStore("tenant-a", backing);
         await store.SaveAsync(Plan("plan-a", "tenant-a"));
         var updated = Plan("plan-a", "tenant-b");
         updated.Status = AlterationPlanStatus.Completed;
 
-        await store.SaveAsync(updated);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(updated));
+        var stored = backing.FindById("plan-a");
 
-        var found = await store.FindAsync(new AlterationPlanFilter { Id = "plan-a" });
-        Assert.NotNull(found);
-        Assert.Equal(AlterationPlanStatus.Completed, found.Status);
-        Assert.Equal("tenant-a", found.TenantId);
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.NotNull(stored);
+        Assert.Equal(AlterationPlanStatus.Pending, stored.Status);
+        Assert.Equal("tenant-a", stored.TenantId);
     }
 
     [Fact(DisplayName = "SaveAsync stamps the ambient tenant when TenantId is unset")]
@@ -176,18 +175,28 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
         Assert.Equal("tenant-a", (await store.FindAsync(new AlterationPlanFilter { Id = "plan-new" }))!.TenantId);
     }
 
-    [Fact(DisplayName = "SaveAsync does not overwrite * or an explicit TenantId")]
-    public async Task SaveAsync_DoesNotOverwriteAgnosticOrExplicitTenantId()
+    [Fact(DisplayName = "SaveAsync keeps an explicit matching TenantId")]
+    public async Task SaveAsync_KeepsExplicitMatchingTenantId()
     {
         var store = CreateStore("tenant-a");
-        var agnostic = Plan("plan-star", Tenant.AgnosticTenantId);
         var explicitTenant = Plan("plan-a", "tenant-a");
 
-        await store.SaveAsync(agnostic);
         await store.SaveAsync(explicitTenant);
 
-        Assert.Equal(Tenant.AgnosticTenantId, agnostic.TenantId);
         Assert.Equal("tenant-a", explicitTenant.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveAsync rejects an explicit * TenantId from a named tenant")]
+    public async Task SaveAsync_WhenNamedTenantWritesAgnosticTenantId_ThrowsAndWritesNothing()
+    {
+        var backing = new MemoryStore<AlterationPlan>();
+        var store = CreateStore("tenant-a", backing);
+        var plan = Plan("plan-star", Tenant.AgnosticTenantId);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(plan));
+
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("plan-star"));
     }
 
     [Fact(DisplayName = "CountAsync on the default tenant includes null TenantId rows")]
@@ -216,8 +225,8 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
         Assert.Equal("plan-a", found.Id);
     }
 
-    private static MemoryAlterationPlanStore CreateStore(string tenantId) =>
-        new(new MemoryStore<AlterationPlan>(), new TestTenantAccessor(tenantId));
+    private static MemoryAlterationPlanStore CreateStore(string tenantId, MemoryStore<AlterationPlan>? backing = null) =>
+        new(backing ?? new MemoryStore<AlterationPlan>(), new TestTenantAccessor(tenantId));
 
     private static MemoryAlterationPlanStore StoreWithPreassignedRows(string ambientTenantId)
     {
@@ -227,11 +236,13 @@ public class MemoryAlterationPlanStoreTenantIsolationTests
         return new MemoryAlterationPlanStore(backing, new TestTenantAccessor(ambientTenantId));
     }
 
-    private static async Task SeedMixedTenantsAsync(MemoryAlterationPlanStore store)
+    private static MemoryStore<AlterationPlan> SeedMixedTenants(MemoryStore<AlterationPlan>? backing = null)
     {
-        await store.SaveAsync(Plan("plan-a", "tenant-a"));
-        await store.SaveAsync(Plan("plan-b", "tenant-b"));
-        await store.SaveAsync(Plan("plan-star", Tenant.AgnosticTenantId));
+        backing ??= new MemoryStore<AlterationPlan>();
+        backing.Save(Plan("plan-a", "tenant-a"), x => x.Id);
+        backing.Save(Plan("plan-b", "tenant-b"), x => x.Id);
+        backing.Save(Plan("plan-star", Tenant.AgnosticTenantId), x => x.Id);
+        return backing;
     }
 
     private static AlterationPlan Plan(string id, string? tenantId) =>

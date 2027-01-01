@@ -1,7 +1,6 @@
 using Elsa.Common.Entities;
-using Elsa.Common.Multitenancy;
 
-namespace Elsa.Workflows.Runtime.Stores;
+namespace Elsa.Common.Multitenancy;
 
 internal static class MemoryRuntimeRecordOwnership
 {
@@ -57,10 +56,9 @@ internal static class MemoryRuntimeRecordOwnership
         IDictionary<string, string?> tenantIdsById,
         Func<string, InvalidOperationException> conflict)
     {
-        if (record.TenantId != Tenant.AgnosticTenantId)
-        {
-            record.TenantId = GetWriteTenant(record, tenantAccessor);
-        }
+        // Unconditional so a named tenant cannot insert '*'. Matches EF ApplyTenantId
+        // (core/src/modules/Elsa.Persistence.EFCore.Common/EntityHandlers/ApplyTenantId.cs:37).
+        record.TenantId = GetWriteTenant(record, tenantAccessor);
 
         if (tenantAccessor == null)
         {

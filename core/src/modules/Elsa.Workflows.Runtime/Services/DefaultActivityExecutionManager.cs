@@ -24,14 +24,21 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
     public async Task<long> DeleteManyAsync(ActivityExecutionRecordFilter filter, CancellationToken cancellationToken = default)
     {
         var records = (await _store.FindManyAsync(filter, cancellationToken)).ToList();
+        var deleted = 0L;
 
         foreach (var record in records)
         {
-            await _store.DeleteManyAsync(filter, cancellationToken);
+            var count = await _store.DeleteManyAsync(new ActivityExecutionRecordFilter { Id = record.Id }, cancellationToken);
+            if (count == 0)
+            {
+                continue;
+            }
+
+            deleted += count;
             await _notificationSender.SendAsync(new ActivityExecutionRecordDeleted(record), cancellationToken);
         }
 
-        return records.Count;
+        return deleted;
     }
 
     /// <inheritdoc />

@@ -173,7 +173,11 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
     {
         lock (_store.Sync)
         {
-            var query = filter.Apply(_store.List().AsQueryable().WhereVisibleToTenant(CurrentTenantId));
+            var records = _store.List().AsQueryable();
+            var scoped = _tenantAccessor == null
+                ? records.WhereVisibleToTenant(CurrentTenantId)
+                : MemoryRuntimeRecordOwnership.Owned(records, _tenantAccessor);
+            var query = filter.Apply(scoped);
             var count = _store.DeleteMany(query, x => x.Id);
             return ValueTask.FromResult(count);
         }

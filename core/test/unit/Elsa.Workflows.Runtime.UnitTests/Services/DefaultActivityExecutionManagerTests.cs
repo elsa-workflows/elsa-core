@@ -1,0 +1,55 @@
+using Elsa.Common.Multitenancy;
+using Elsa.Common.Services;
+using Elsa.Mediator.Contracts;
+using Elsa.Testing.Shared.Multitenancy;
+using Elsa.Workflows;
+using Elsa.Workflows.Runtime.Entities;
+using Elsa.Workflows.Runtime.Filters;
+using Elsa.Workflows.Runtime.Notifications;
+using Elsa.Workflows.Runtime.Stores;
+using NSubstitute;
+
+namespace Elsa.Workflows.Runtime.UnitTests.Services;
+
+public class DefaultActivityExecutionManagerTests
+{
+    [Fact(DisplayName = "DeleteManyAsync counts and notifies only records that were actually deleted")]
+    public async Task DeleteManyAsync_CountsAndNotifiesOnlyDeletedRecords()
+    {
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        backing.Save(Record("ae-a", "tenant-a"), x => x.Id);
+        backing.Save(Record("ae-star", Tenant.AgnosticTenantId), x => x.Id);
+        var store = new MemoryActivityExecutionStore(backing, new TestTenantAccessor("tenant-a"));
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new DefaultActivityExecutionManager(store, notifications);
+
+        var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
+
+        Assert.Equal(1, deleted);
+        Assert.Null(backing.FindById("ae-a"));
+        var remainingStar = backing.FindById("ae-star");
+        Assert.NotNull(remainingStar);
+        Assert.Equal(Tenant.AgnosticTenantId, remainingStar.TenantId);
+        await notifications.Received(1).SendAsync(
+            Arg.Is<ActivityExecutionRecordDeleted>(notification => notification.Record.Id == "ae-a"),
+            Arg.Any<CancellationToken>());
+        await notifications.DidNotReceive().SendAsync(
+            Arg.Is<ActivityExecutionRecordDeleted>(notification => notification.Record.Id == "ae-star"),
+            Arg.Any<CancellationToken>());
+    }
+
+    private static ActivityExecutionRecord Record(string id, string? tenantId) =>
+        new()
+        {
+            Id = id,
+            TenantId = tenantId,
+            WorkflowInstanceId = "instance-1",
+            ActivityId = id,
+            ActivityNodeId = $"node-{id}",
+            ActivityType = "Elsa.WriteLine",
+            ActivityTypeVersion = 1,
+            ActivityName = id,
+            Status = ActivityStatus.Running,
+            StartedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        };
+}

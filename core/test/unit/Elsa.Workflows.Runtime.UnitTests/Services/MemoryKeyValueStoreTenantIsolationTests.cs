@@ -16,8 +16,7 @@ public class MemoryKeyValueStoreTenantIsolationTests
     [Fact(DisplayName = "FindAsync does not return another tenant's row")]
     public async Task FindAsync_WhenOtherTenant_ReturnsNull()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var found = await store.FindAsync(new KeyValueFilter { Key = "kv-b" }, CancellationToken.None);
 
@@ -27,8 +26,7 @@ public class MemoryKeyValueStoreTenantIsolationTests
     [Fact(DisplayName = "FindAsync returns the ambient tenant's row and keeps * visible")]
     public async Task FindAsync_ReturnsOwnAndAgnosticRows()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var own = await store.FindAsync(new KeyValueFilter { Key = "kv-a" }, CancellationToken.None);
         var agnostic = await store.FindAsync(new KeyValueFilter { Key = "kv-star" }, CancellationToken.None);
@@ -42,8 +40,7 @@ public class MemoryKeyValueStoreTenantIsolationTests
     [Fact(DisplayName = "FindManyAsync hides other tenants and keeps * visible")]
     public async Task FindManyAsync_HidesOtherTenants()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var found = (await store.FindManyAsync(new KeyValueFilter { StartsWith = true, Key = "kv-" }, CancellationToken.None)).ToList();
 
@@ -56,8 +53,7 @@ public class MemoryKeyValueStoreTenantIsolationTests
     [Fact(DisplayName = "FindManyAsync applies Take after tenant admission")]
     public async Task FindManyAsync_AppliesTakeAfterTenantFilter()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
         await store.SaveAsync(Pair("kv-a2", "a2", "tenant-a"), CancellationToken.None);
 
         var found = (await store.FindManyAsync(new KeyValueFilter
@@ -78,7 +74,7 @@ public class MemoryKeyValueStoreTenantIsolationTests
         var backing = new MemoryStore<SerializedKeyValuePair>();
         var tenantA = new MemoryKeyValueStore(backing, new TestTenantAccessor("tenant-a"));
         var tenantB = new MemoryKeyValueStore(backing, new TestTenantAccessor("tenant-b"));
-        await SeedMixedTenantsAsync(tenantA);
+        SeedMixedTenants(backing);
 
         await tenantA.DeleteAsync("kv-b", CancellationToken.None);
         var remaining = await tenantB.FindAsync(new KeyValueFilter { Key = "kv-b" }, CancellationToken.None);
@@ -90,8 +86,7 @@ public class MemoryKeyValueStoreTenantIsolationTests
     [Fact(DisplayName = "DeleteAsync removes the ambient tenant's own key")]
     public async Task DeleteAsync_RemovesOwnKey()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         await store.DeleteAsync("kv-a", CancellationToken.None);
         var remaining = await store.FindAsync(new KeyValueFilter { Key = "kv-a" }, CancellationToken.None);
@@ -130,18 +125,43 @@ public class MemoryKeyValueStoreTenantIsolationTests
         Assert.Equal("tenant-a", found.TenantId);
     }
 
-    [Fact(DisplayName = "SaveAsync does not overwrite * or an explicit TenantId")]
-    public async Task SaveAsync_DoesNotOverwriteAgnosticOrExplicitTenantId()
+    [Fact(DisplayName = "SaveAsync keeps an explicit matching TenantId")]
+    public async Task SaveAsync_KeepsExplicitMatchingTenantId()
     {
         var store = CreateStore("tenant-a");
-        var agnostic = Pair("kv-star", "star", Tenant.AgnosticTenantId);
         var explicitTenant = Pair("kv-a", "a", "tenant-a");
 
-        await store.SaveAsync(agnostic, CancellationToken.None);
         await store.SaveAsync(explicitTenant, CancellationToken.None);
 
-        Assert.Equal(Tenant.AgnosticTenantId, agnostic.TenantId);
         Assert.Equal("tenant-a", explicitTenant.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveAsync rejects a TenantId that belongs to another tenant")]
+    public async Task SaveAsync_WhenTenantIdBelongsToAnotherTenant_ThrowsAndWritesNothing()
+    {
+        var backing = new MemoryStore<SerializedKeyValuePair>();
+        var store = new MemoryKeyValueStore(backing, new TestTenantAccessor("tenant-a"));
+        var pair = Pair("kv-foreign", "b", "tenant-b");
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.SaveAsync(pair, CancellationToken.None));
+
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("kv-foreign"));
+    }
+
+    [Fact(DisplayName = "SaveAsync rejects an explicit * TenantId from a named tenant")]
+    public async Task SaveAsync_WhenNamedTenantWritesAgnosticTenantId_ThrowsAndWritesNothing()
+    {
+        var backing = new MemoryStore<SerializedKeyValuePair>();
+        var store = new MemoryKeyValueStore(backing, new TestTenantAccessor("tenant-a"));
+        var pair = Pair("kv-star", "star", Tenant.AgnosticTenantId);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.SaveAsync(pair, CancellationToken.None));
+
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("kv-star"));
     }
 
     [Fact(DisplayName = "FindManyAsync on the default tenant includes null TenantId rows")]
@@ -236,17 +256,19 @@ public class MemoryKeyValueStoreTenantIsolationTests
         Assert.Null(found.TenantId);
     }
 
-    [Fact(DisplayName = "DeleteAsync removes a * key that is visible to the ambient tenant")]
-    public async Task DeleteAsync_WhenAgnosticKey_NamedTenantRemovesIt()
+    [Fact(DisplayName = "DeleteAsync leaves a * key in the backing store for a named tenant")]
+    public async Task DeleteAsync_WhenAgnosticKey_NamedTenantLeavesBackingRow()
     {
         var backing = new MemoryStore<SerializedKeyValuePair>();
         var tenantB = new MemoryKeyValueStore(backing, new TestTenantAccessor("tenant-b"));
         backing.Save(Pair("kv-star", "star", Tenant.AgnosticTenantId), x => x.Id);
 
         await tenantB.DeleteAsync("kv-star", CancellationToken.None);
-        var remaining = await tenantB.FindAsync(new KeyValueFilter { Key = "kv-star" }, CancellationToken.None);
+        var remaining = backing.FindById("kv-star");
 
-        Assert.Null(remaining);
+        Assert.NotNull(remaining);
+        Assert.Equal(Tenant.AgnosticTenantId, remaining.TenantId);
+        Assert.Equal("star", remaining.SerializedValue);
     }
 
     [Fact(DisplayName = "TryDeleteAsync does not remove another tenant's key")]
@@ -304,8 +326,8 @@ public class MemoryKeyValueStoreTenantIsolationTests
         Assert.Null(await tenantB.FindAsync(new KeyValueFilter { Key = "kv-a" }, CancellationToken.None));
     }
 
-    private static MemoryKeyValueStore CreateStore(string tenantId) =>
-        new(new MemoryStore<SerializedKeyValuePair>(), new TestTenantAccessor(tenantId));
+    private static MemoryKeyValueStore CreateStore(string tenantId, MemoryStore<SerializedKeyValuePair>? backing = null) =>
+        new(backing ?? new MemoryStore<SerializedKeyValuePair>(), new TestTenantAccessor(tenantId));
 
     private static MemoryKeyValueStore StoreWithPreassignedRows(string ambientTenantId)
     {
@@ -315,11 +337,13 @@ public class MemoryKeyValueStoreTenantIsolationTests
         return new MemoryKeyValueStore(backing, new TestTenantAccessor(ambientTenantId));
     }
 
-    private static async Task SeedMixedTenantsAsync(MemoryKeyValueStore store)
+    private static MemoryStore<SerializedKeyValuePair> SeedMixedTenants(MemoryStore<SerializedKeyValuePair>? backing = null)
     {
-        await store.SaveAsync(Pair("kv-a", "a", "tenant-a"), CancellationToken.None);
-        await store.SaveAsync(Pair("kv-b", "b", "tenant-b"), CancellationToken.None);
-        await store.SaveAsync(Pair("kv-star", "star", Tenant.AgnosticTenantId), CancellationToken.None);
+        backing ??= new MemoryStore<SerializedKeyValuePair>();
+        backing.Save(Pair("kv-a", "a", "tenant-a"), x => x.Id);
+        backing.Save(Pair("kv-b", "b", "tenant-b"), x => x.Id);
+        backing.Save(Pair("kv-star", "star", Tenant.AgnosticTenantId), x => x.Id);
+        return backing;
     }
 
     private static SerializedKeyValuePair Pair(string key, string value, string? tenantId = null) =>

@@ -1,7 +1,6 @@
 using Elsa.Alterations.Core.Contracts;
 using Elsa.Alterations.Core.Entities;
 using Elsa.Alterations.Core.Filters;
-using Elsa.Common.Entities;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 
@@ -14,6 +13,7 @@ namespace Elsa.Alterations.Core.Stores;
 /// Ambient tenant is applied here rather than in callers.
 /// EF owns that via <c>SetTenantIdFilter</c> / <c>ApplyTenantId</c>; Memory must compensate.
 /// Alterations contracts have no TenantAgnostic flag, so isolation always applies (EF query filter).
+/// Writes go through MemoryRuntimeRecordOwnership.ClaimWrite.
 /// </remarks>
 public class MemoryAlterationPlanStore : IAlterationPlanStore
 {
@@ -34,8 +34,13 @@ public class MemoryAlterationPlanStore : IAlterationPlanStore
     {
         lock (_store.Sync)
         {
-            ApplyCurrentTenant(plan);
-            EnsureIdAvailable(plan);
+            var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
+            MemoryRuntimeRecordOwnership.ClaimWrite(
+                plan,
+                _store.FindById(plan.Id),
+                _tenantAccessor,
+                tenantIdsById,
+                AlterationStoreConflict.HiddenPlanId);
             _store.Save(plan, x => x.Id);
         }
 
@@ -64,33 +69,4 @@ public class MemoryAlterationPlanStore : IAlterationPlanStore
         filter.Apply(query.WhereVisibleToTenant(CurrentTenantId));
 
     private string CurrentTenantId => _tenantAccessor?.TenantId ?? Tenant.DefaultTenantId;
-
-    private void EnsureIdAvailable(AlterationPlan plan)
-    {
-        var existing = _store.Find(x => x.Id == plan.Id);
-
-        if (existing is null)
-            return;
-
-        if (!CanReplace(existing, plan))
-            throw AlterationStoreConflict.HiddenPlanId(plan.Id);
-
-        // An accepted update may change the payload, but it must not rehome the row.
-        plan.TenantId = existing.TenantId;
-    }
-
-    /// <summary>
-    /// <c>*</c> is visible to every tenant, but only an agnostic writer may replace it.
-    /// Named tenants may upsert their own visible rows.
-    /// </summary>
-    private bool CanReplace(Entity existing, Entity incoming) =>
-        TenantVisibility.CanReplaceOwnedRow(existing.TenantId, incoming.TenantId, CurrentTenantId);
-
-    private void ApplyCurrentTenant(Entity entity)
-    {
-        if (entity.TenantId == Tenant.AgnosticTenantId || _tenantAccessor is null)
-            return;
-
-        entity.TenantId ??= _tenantAccessor.TenantId;
-    }
 }

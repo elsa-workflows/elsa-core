@@ -17,8 +17,10 @@ namespace Elsa.KeyValues.Stores;
 /// <see cref="SerializedKeyValuePair"/> is keyed by <c>Id</c> (= <c>Key</c>) alone; <c>TenantId</c>
 /// is a filter, not part of the primary key. Callers that need tenant-scoped names must encode
 /// the tenant into the key. A composite <c>(TenantId, Key)</c> identity is out of scope.
-/// Save uses <see cref="TenantVisibility.CanReplaceOwnedRow"/> so a named tenant cannot take over
-/// another tenant's key or a <c>*</c> key (EF: PK collision). Delete stays visibility-filtered.
+/// Save uses MemoryRuntimeRecordOwnership.ClaimWrite so a named tenant cannot take over
+/// another tenant's key or a <c>*</c> key (EF: PK collision / ApplyTenantId). Delete uses
+/// MemoryRuntimeRecordOwnership.Owned so a named tenant cannot remove a <c>*</c> key
+/// (EF: <c>WhereTenantCanWrite</c>).
 /// </remarks>
 public class MemoryKeyValueStore : IKeyValueStore
 {
@@ -39,8 +41,13 @@ public class MemoryKeyValueStore : IKeyValueStore
     {
         lock (_store.Sync)
         {
-            ApplyCurrentTenant(keyValuePair);
-            EnsureKeyAvailable(keyValuePair);
+            var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
+            MemoryRuntimeRecordOwnership.ClaimWrite(
+                keyValuePair,
+                _store.FindById(keyValuePair.Id),
+                _tenantAccessor,
+                tenantIdsById,
+                HiddenKey);
             _store.Save(Clone(keyValuePair), kv => kv.Id);
         }
 
@@ -60,12 +67,14 @@ public class MemoryKeyValueStore : IKeyValueStore
         var result = _store.Query(query => filter.Apply(query.WhereVisibleToTenant(CurrentTenantId))).Select(Clone).ToList().AsEnumerable();
         return Task.FromResult(result);
     }
-    
+
     /// <inheritdoc />
     public Task DeleteAsync(string key, CancellationToken cancellationToken)
     {
         lock (_store.Sync)
-            _store.DeleteWhere(x => x.Key == key && IsVisible(x));
+        {
+            DeleteOwned(key);
+        }
 
         return Task.CompletedTask;
     }
@@ -75,39 +84,24 @@ public class MemoryKeyValueStore : IKeyValueStore
     {
         lock (_store.Sync)
         {
-            var deleted = _store.DeleteWhere(x => x.Key == key && IsVisible(x));
+            var deleted = DeleteOwned(key);
             return Task.FromResult(deleted > 0);
         }
     }
 
-    private bool IsVisible(Entity entity) => TenantVisibility.IsVisible(entity.TenantId, CurrentTenantId);
+    private long DeleteOwned(string key)
+    {
+        var records = _tenantAccessor == null
+            ? _store.Queryable.WhereVisibleToTenant(CurrentTenantId)
+            : MemoryRuntimeRecordOwnership.Owned(_store.Queryable, _tenantAccessor);
+        var ids = records.Where(x => x.Key == key).Select(x => x.Id).ToList();
+        return _store.DeleteMany(ids);
+    }
 
     private string CurrentTenantId => _tenantAccessor?.TenantId ?? Tenant.DefaultTenantId;
 
-    private void EnsureKeyAvailable(SerializedKeyValuePair incoming)
-    {
-        if (_tenantAccessor is null)
-            return;
-
-        var existing = _store.Find(x => x.Id == incoming.Id);
-
-        if (existing is null)
-            return;
-
-        if (!TenantVisibility.CanReplaceOwnedRow(existing.TenantId, incoming.TenantId, CurrentTenantId))
-            throw new InvalidOperationException($"A key-value pair with key '{incoming.Id}' already exists and is owned by another tenant or is tenant-agnostic.");
-
-        // An accepted update may change the payload, but it must not rehome the row.
-        incoming.TenantId = existing.TenantId;
-    }
-
-    private void ApplyCurrentTenant(Entity entity)
-    {
-        if (entity.TenantId == Tenant.AgnosticTenantId || _tenantAccessor is null)
-            return;
-
-        entity.TenantId ??= _tenantAccessor.TenantId;
-    }
+    private static InvalidOperationException HiddenKey(string id) =>
+        new($"A key-value pair with key '{id}' already exists and is owned by another tenant or is tenant-agnostic.");
 
     private static SerializedKeyValuePair Clone(SerializedKeyValuePair keyValuePair) =>
         new()

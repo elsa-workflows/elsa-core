@@ -1,7 +1,6 @@
 using Elsa.Alterations.Core.Contracts;
 using Elsa.Alterations.Core.Entities;
 using Elsa.Alterations.Core.Filters;
-using Elsa.Common.Entities;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 
@@ -14,6 +13,7 @@ namespace Elsa.Alterations.Core.Stores;
 /// Ambient tenant is applied here rather than in callers.
 /// EF owns that via <c>SetTenantIdFilter</c> / <c>ApplyTenantId</c>; Memory must compensate.
 /// Alterations contracts have no TenantAgnostic flag, so isolation always applies (EF query filter).
+/// Writes go through MemoryRuntimeRecordOwnership.ClaimWrite.
 /// </remarks>
 public class MemoryAlterationJobStore : IAlterationJobStore
 {
@@ -34,9 +34,7 @@ public class MemoryAlterationJobStore : IAlterationJobStore
     {
         lock (_store.Sync)
         {
-            ApplyCurrentTenant(job);
-            EnsureIdAvailable(job);
-            _store.Save(job, x => x.Id);
+            Write([job]);
         }
 
         return Task.CompletedTask;
@@ -49,14 +47,7 @@ public class MemoryAlterationJobStore : IAlterationJobStore
 
         lock (_store.Sync)
         {
-            foreach (var job in list)
-                ApplyCurrentTenant(job);
-
-            var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
-            foreach (var job in list)
-                EnsureIdAvailable(job, tenantIdsById);
-
-            _store.SaveMany(list, x => x.Id);
+            Write(list);
         }
 
         return Task.CompletedTask;
@@ -99,47 +90,19 @@ public class MemoryAlterationJobStore : IAlterationJobStore
 
     private string CurrentTenantId => _tenantAccessor?.TenantId ?? Tenant.DefaultTenantId;
 
-    private void EnsureIdAvailable(AlterationJob job, IDictionary<string, string?>? tenantIdsById = null)
+    private void Write(IReadOnlyList<AlterationJob> jobs)
     {
-        if (tenantIdsById?.TryGetValue(job.Id, out var stagedTenantId) == true)
+        var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var job in jobs)
         {
-            if (!CanReplace(stagedTenantId, job.TenantId))
-                throw AlterationStoreConflict.HiddenJobId(job.Id);
-
-            // A repeated ID in one batch is an update of the row established by the
-            // earlier item, even when that row was absent before the batch started.
-            job.TenantId = stagedTenantId;
-            return;
+            MemoryRuntimeRecordOwnership.ClaimWrite(
+                job,
+                _store.FindById(job.Id),
+                _tenantAccessor,
+                tenantIdsById,
+                AlterationStoreConflict.HiddenJobId);
         }
 
-        var existing = _store.Find(x => x.Id == job.Id);
-
-        if (existing is null)
-        {
-            tenantIdsById?.Add(job.Id, job.TenantId);
-            return;
-        }
-
-        if (!CanReplace(existing.TenantId, job.TenantId))
-            throw AlterationStoreConflict.HiddenJobId(job.Id);
-
-        // An accepted update may change the payload, but it must not rehome the row.
-        job.TenantId = existing.TenantId;
-        tenantIdsById?.Add(job.Id, existing.TenantId);
-    }
-
-    /// <summary>
-    /// <c>*</c> is visible to every tenant, but only an agnostic writer may replace it.
-    /// Named tenants may upsert their own visible rows.
-    /// </summary>
-    private bool CanReplace(string? existingTenantId, string? incomingTenantId) =>
-        TenantVisibility.CanReplaceOwnedRow(existingTenantId, incomingTenantId, CurrentTenantId);
-
-    private void ApplyCurrentTenant(Entity entity)
-    {
-        if (entity.TenantId == Tenant.AgnosticTenantId || _tenantAccessor is null)
-            return;
-
-        entity.TenantId ??= _tenantAccessor.TenantId;
+        _store.SaveMany(jobs, x => x.Id);
     }
 }

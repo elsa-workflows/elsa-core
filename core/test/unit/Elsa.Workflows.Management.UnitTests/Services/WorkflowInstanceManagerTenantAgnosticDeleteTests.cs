@@ -1,7 +1,10 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Mediator.Contracts;
+using Elsa.Testing.Shared.Multitenancy;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
+using Elsa.Workflows.Management.Notifications;
 using Elsa.Workflows.Management.Services;
 using NSubstitute;
 
@@ -31,5 +34,22 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         await manager.BulkDeleteAsync(new() { TenantAgnostic = true });
 
         await store.Received(1).DeleteAsync(Arg.Is<WorkflowInstanceFilter>(f => !f.TenantAgnostic), Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "DeleteAsync does not notify or delete a * instance for a named tenant")]
+    public async Task DeleteAsync_NamedTenantDoesNotNotifyOrDeleteAgnosticInstance()
+    {
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.FindAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<WorkflowInstance?>(new WorkflowInstance { Id = "i-star", TenantId = Tenant.AgnosticTenantId }));
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, new TestTenantAccessor("tenant-a"));
+
+        var deleted = await manager.DeleteAsync(new() { Id = "i-star" });
+
+        Assert.False(deleted);
+        await store.DidNotReceive().DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
     }
 }

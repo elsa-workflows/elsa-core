@@ -1,3 +1,4 @@
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
 using Elsa.Workflows.Activities;
@@ -18,7 +19,8 @@ public class WorkflowInstanceManager(
     INotificationSender notificationSender,
     WorkflowStateMapper workflowStateMapper,
     IWorkflowStateExtractor workflowStateExtractor,
-    IWorkflowStateSerializer workflowStateSerializer)
+    IWorkflowStateSerializer workflowStateSerializer,
+    ITenantAccessor? tenantAccessor = null)
     : IWorkflowInstanceManager
 {
     /// <inheritdoc />
@@ -104,8 +106,10 @@ public class WorkflowInstanceManager(
         var scopedFilter = filter.AsTenantScoped();
         var instance = await store.FindAsync(scopedFilter, cancellationToken);
 
-        if (instance == null)
+        if (instance == null || !Owns(instance.TenantId))
+        {
             return false;
+        }
 
         var ids = new[]
         {
@@ -122,10 +126,18 @@ public class WorkflowInstanceManager(
     {
         var scopedFilter = filter.AsTenantScoped();
         var summaries = (await store.SummarizeManyAsync(scopedFilter, cancellationToken)).ToList();
-        var ids = summaries.Select(x => x.Id).ToList();
-        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
+        var ids = summaries.Where(summary => Owns(summary.TenantId)).Select(x => x.Id).ToList();
+        if (ids.Count > 0)
+        {
+            await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
+        }
+
         var count = await store.DeleteAsync(scopedFilter, cancellationToken);
-        await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
+        if (ids.Count > 0)
+        {
+            await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
+        }
+
         return count;
     }
 
@@ -154,4 +166,7 @@ public class WorkflowInstanceManager(
     {
         return workflowInstanceFactory.CreateWorkflowInstance(workflow, options);
     }
+
+    private bool Owns(string? tenantId) =>
+        tenantAccessor == null || TenantVisibility.CanReplace(tenantId, tenantAccessor.TenantId);
 }

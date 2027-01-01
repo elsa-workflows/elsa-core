@@ -17,8 +17,7 @@ public class MemoryAlterationJobStoreTenantIsolationTests
     [Fact(DisplayName = "FindManyAsync hides other tenants and keeps * visible")]
     public async Task FindManyAsync_HidesOtherTenants()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var found = (await store.FindManyAsync(new AlterationJobFilter { PlanId = "plan-1" }, CancellationToken.None)).ToList();
 
@@ -31,8 +30,7 @@ public class MemoryAlterationJobStoreTenantIsolationTests
     [Fact(DisplayName = "FindAsync does not return another tenant's row")]
     public async Task FindAsync_WhenOtherTenant_ReturnsNull()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var found = await store.FindAsync(new AlterationJobFilter { Id = "job-b" });
 
@@ -42,8 +40,7 @@ public class MemoryAlterationJobStoreTenantIsolationTests
     [Fact(DisplayName = "FindManyIdsAsync hides other tenants")]
     public async Task FindManyIdsAsync_HidesOtherTenants()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var found = (await store.FindManyIdsAsync(new AlterationJobFilter { PlanId = "plan-1" })).ToList();
 
@@ -56,8 +53,7 @@ public class MemoryAlterationJobStoreTenantIsolationTests
     [Fact(DisplayName = "CountAsync hides other tenants and keeps * visible")]
     public async Task CountAsync_HidesOtherTenants()
     {
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var store = CreateStore("tenant-a", SeedMixedTenants());
 
         var count = await store.CountAsync(new AlterationJobFilter { PlanId = "plan-1" });
 
@@ -106,7 +102,7 @@ public class MemoryAlterationJobStoreTenantIsolationTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => tenantB.SaveAsync(Job("shared", "tenant-a")));
         var remaining = await tenantA.FindAsync(new AlterationJobFilter { Id = "shared" });
 
-        Assert.Contains("shared", ex.Message);
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
         Assert.NotNull(remaining);
         Assert.Equal("tenant-a", remaining.TenantId);
     }
@@ -150,9 +146,9 @@ public class MemoryAlterationJobStoreTenantIsolationTests
         await agnostic.SaveAsync(Job("shared", Tenant.AgnosticTenantId));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => agnostic.SaveAsync(Job("shared", "tenant-b")));
-        var remaining = await agnostic.FindAsync(new AlterationJobFilter { Id = "shared" });
+        var remaining = backing.FindById("shared");
 
-        Assert.Contains("shared", ex.Message);
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
         Assert.NotNull(remaining);
         Assert.Equal(Tenant.AgnosticTenantId, remaining.TenantId);
     }
@@ -218,37 +214,41 @@ public class MemoryAlterationJobStoreTenantIsolationTests
         Assert.Equal("tenant-a", found.TenantId);
     }
 
-    [Fact(DisplayName = "SaveAsync preserves the stored TenantId on an accepted update")]
-    public async Task SaveAsync_WhenIncomingTenantDiffers_PreservesExistingTenantId()
+    [Fact(DisplayName = "SaveAsync rejects an incoming TenantId that belongs to another tenant")]
+    public async Task SaveAsync_WhenIncomingTenantDiffers_ThrowsAndLeavesExisting()
     {
-        var store = CreateStore("tenant-a");
+        var backing = new MemoryStore<AlterationJob>();
+        var store = CreateStore("tenant-a", backing);
         await store.SaveAsync(Job("job-a", "tenant-a"));
         var updated = Job("job-a", "tenant-b");
         updated.Status = AlterationJobStatus.Completed;
 
-        await store.SaveAsync(updated);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(updated));
+        var stored = backing.FindById("job-a");
 
-        var found = await store.FindAsync(new AlterationJobFilter { Id = "job-a" });
-        Assert.NotNull(found);
-        Assert.Equal(AlterationJobStatus.Completed, found.Status);
-        Assert.Equal("tenant-a", found.TenantId);
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.NotNull(stored);
+        Assert.Equal(AlterationJobStatus.Pending, stored.Status);
+        Assert.Equal("tenant-a", stored.TenantId);
     }
 
-    [Fact(DisplayName = "SaveManyAsync preserves the stored TenantId for repeated accepted updates")]
-    public async Task SaveManyAsync_WhenRepeatedIdIncomingTenantsDiffer_PreservesExistingTenantId()
+    [Fact(DisplayName = "SaveManyAsync rejects a repeated Id whose TenantId belongs to another tenant")]
+    public async Task SaveManyAsync_WhenRepeatedIdIncomingTenantsDiffer_ThrowsAndLeavesExisting()
     {
-        var store = CreateStore("tenant-a");
+        var backing = new MemoryStore<AlterationJob>();
+        var store = CreateStore("tenant-a", backing);
         await store.SaveAsync(Job("job-a", "tenant-a"));
         var first = Job("job-a", "tenant-b");
         var second = Job("job-a", "tenant-c");
         second.Status = AlterationJobStatus.Completed;
 
-        await store.SaveManyAsync([first, second]);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveManyAsync([first, second]));
+        var stored = backing.FindById("job-a");
 
-        var found = await store.FindAsync(new AlterationJobFilter { Id = "job-a" });
-        Assert.NotNull(found);
-        Assert.Equal(AlterationJobStatus.Completed, found.Status);
-        Assert.Equal("tenant-a", found.TenantId);
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.NotNull(stored);
+        Assert.Equal(AlterationJobStatus.Pending, stored.Status);
+        Assert.Equal("tenant-a", stored.TenantId);
     }
 
     [Fact(DisplayName = "SaveManyAsync preserves the owner for repeated updates of a new Id")]
@@ -321,18 +321,28 @@ public class MemoryAlterationJobStoreTenantIsolationTests
         Assert.All(found, job => Assert.Equal("tenant-a", job.TenantId));
     }
 
-    [Fact(DisplayName = "SaveAsync does not overwrite * or an explicit TenantId")]
-    public async Task SaveAsync_DoesNotOverwriteAgnosticOrExplicitTenantId()
+    [Fact(DisplayName = "SaveAsync keeps an explicit matching TenantId")]
+    public async Task SaveAsync_KeepsExplicitMatchingTenantId()
     {
         var store = CreateStore("tenant-a");
-        var agnostic = Job("job-star", Tenant.AgnosticTenantId);
         var explicitTenant = Job("job-a", "tenant-a");
 
-        await store.SaveAsync(agnostic);
         await store.SaveAsync(explicitTenant);
 
-        Assert.Equal(Tenant.AgnosticTenantId, agnostic.TenantId);
         Assert.Equal("tenant-a", explicitTenant.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveAsync rejects an explicit * TenantId from a named tenant")]
+    public async Task SaveAsync_WhenNamedTenantWritesAgnosticTenantId_ThrowsAndWritesNothing()
+    {
+        var backing = new MemoryStore<AlterationJob>();
+        var store = CreateStore("tenant-a", backing);
+        var job = Job("job-star", Tenant.AgnosticTenantId);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(job));
+
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("job-star"));
     }
 
     [Fact(DisplayName = "FindManyAsync on the default tenant includes null TenantId rows")]
@@ -363,14 +373,16 @@ public class MemoryAlterationJobStoreTenantIsolationTests
         Assert.Equal("job-a", found[0].Id);
     }
 
-    private static MemoryAlterationJobStore CreateStore(string tenantId) =>
-        new(new MemoryStore<AlterationJob>(), new TestTenantAccessor(tenantId));
+    private static MemoryAlterationJobStore CreateStore(string tenantId, MemoryStore<AlterationJob>? backing = null) =>
+        new(backing ?? new MemoryStore<AlterationJob>(), new TestTenantAccessor(tenantId));
 
-    private static async Task SeedMixedTenantsAsync(MemoryAlterationJobStore store)
+    private static MemoryStore<AlterationJob> SeedMixedTenants(MemoryStore<AlterationJob>? backing = null)
     {
-        await store.SaveAsync(Job("job-a", "tenant-a"));
-        await store.SaveAsync(Job("job-b", "tenant-b"));
-        await store.SaveAsync(Job("job-star", Tenant.AgnosticTenantId));
+        backing ??= new MemoryStore<AlterationJob>();
+        backing.Save(Job("job-a", "tenant-a"), x => x.Id);
+        backing.Save(Job("job-b", "tenant-b"), x => x.Id);
+        backing.Save(Job("job-star", Tenant.AgnosticTenantId), x => x.Id);
+        return backing;
     }
 
     private static AlterationJob Job(string id, string? tenantId) =>
