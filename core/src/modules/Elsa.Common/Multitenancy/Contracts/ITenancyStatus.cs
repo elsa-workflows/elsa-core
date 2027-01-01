@@ -1,7 +1,7 @@
 namespace Elsa.Common.Multitenancy;
 
 /// <summary>
-/// Reports whether the Tenants module is installed and enabled.
+/// Reports whether tenant isolation is in effect, matching <c>TenantsOptions.IsEnabled</c>.
 /// Absence of this service means tenancy is off.
 /// </summary>
 public interface ITenancyStatus

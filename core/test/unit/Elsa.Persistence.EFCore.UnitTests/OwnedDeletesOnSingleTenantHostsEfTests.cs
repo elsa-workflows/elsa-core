@@ -9,6 +9,7 @@ using Elsa.Persistence.EFCore.Modules.Management;
 using Elsa.Persistence.EFCore.Modules.Runtime;
 using Elsa.Features.Services;
 using Elsa.Persistence.EFCore.Sqlite;
+using Elsa.Tenants.Extensions;
 using Elsa.Tenants.Options;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
@@ -162,6 +163,63 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
         Assert.Equal(["i-other", "i-star"], await harness.ListInstanceIdsIgnoringFiltersAsync());
     }
 
+    [Fact(DisplayName = "With IsEnabled true and no TenantsFeature, a named tenant cannot BulkDelete * or another tenant's instances")]
+    public async Task BulkDeleteAsync_WhenIsEnabledWithoutTenantsFeature_NamedTenantDoesNotDeleteAgnosticOrForeignRows()
+    {
+        await using var harness = await EfHarness.CreateAsync(tenancyEnabled: true, registerTenantsFeature: false);
+
+        Assert.True(harness.Services.GetRequiredService<ITenancyStatus>().IsEnabled);
+        Assert.NotNull(harness.Services.GetService<ITenantsProvider>());
+        await harness.SeedInstanceAsync("i-own", "tenant-a");
+        await harness.SeedInstanceAsync("i-star", Tenant.AgnosticTenantId);
+        await harness.SeedInstanceAsync("i-other", "tenant-b");
+        using var scope = harness.Services.CreateScope();
+        using var _ = scope.ServiceProvider.GetRequiredService<ITenantAccessor>().PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" });
+        var manager = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceManager>();
+
+        var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
+
+        Assert.Equal(1, deleted);
+        Assert.Equal(["i-other", "i-star"], await harness.ListInstanceIdsIgnoringFiltersAsync());
+    }
+
+    [Fact(DisplayName = "With IsEnabled true and no TenantsFeature, a named tenant cannot Delete * or another tenant's instance")]
+    public async Task DeleteAsync_WhenIsEnabledWithoutTenantsFeature_NamedTenantDoesNotDeleteAgnosticOrForeignRows()
+    {
+        await using var harness = await EfHarness.CreateAsync(tenancyEnabled: true, registerTenantsFeature: false);
+
+        await harness.SeedInstanceAsync("i-star", Tenant.AgnosticTenantId);
+        await harness.SeedInstanceAsync("i-other", "tenant-b");
+        using var scope = harness.Services.CreateScope();
+        using var _ = scope.ServiceProvider.GetRequiredService<ITenantAccessor>().PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" });
+        var manager = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceManager>();
+
+        var deletedStar = await manager.DeleteAsync(new WorkflowInstanceFilter { Id = "i-star" });
+        var deletedOther = await manager.DeleteAsync(new WorkflowInstanceFilter { Id = "i-other" });
+
+        Assert.False(deletedStar);
+        Assert.False(deletedOther);
+        Assert.Equal(["i-other", "i-star"], await harness.ListInstanceIdsIgnoringFiltersAsync());
+    }
+
+    [Fact(DisplayName = "With IsEnabled true and no TenantsFeature, a named tenant cannot DeleteMany activity * or foreign rows")]
+    public async Task DeleteManyAsync_WhenIsEnabledWithoutTenantsFeature_NamedTenantDoesNotDeleteAgnosticOrForeignActivityRows()
+    {
+        await using var harness = await EfHarness.CreateAsync(tenancyEnabled: true, registerTenantsFeature: false);
+
+        await harness.SeedActivityAsync("ae-own", "tenant-a");
+        await harness.SeedActivityAsync("ae-star", Tenant.AgnosticTenantId);
+        await harness.SeedActivityAsync("ae-other", "tenant-b");
+        using var scope = harness.Services.CreateScope();
+        using var _ = scope.ServiceProvider.GetRequiredService<ITenantAccessor>().PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" });
+        var manager = scope.ServiceProvider.GetRequiredService<IActivityExecutionManager>();
+
+        var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
+
+        Assert.Equal(1, deleted);
+        Assert.Equal(["ae-other", "ae-star"], await harness.ListActivityIdsIgnoringFiltersAsync());
+    }
+
     private sealed class EfHarness : IAsyncDisposable
     {
         private readonly string _managementPath;
@@ -178,7 +236,7 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
 
         public ServiceProvider Services { get; }
 
-        public static async Task<EfHarness> CreateAsync(bool tenancyEnabled = false, bool useShellTenantsFeature = false)
+        public static async Task<EfHarness> CreateAsync(bool tenancyEnabled = false, bool useShellTenantsFeature = false, bool registerTenantsFeature = true)
         {
             var managementPath = Path.Join(Path.GetTempPath(), $"elsa-tenancy-off-mgmt-{Guid.NewGuid():N}.db");
             var runtimePath = Path.Join(Path.GetTempPath(), $"elsa-tenancy-off-rt-{Guid.NewGuid():N}.db");
@@ -189,7 +247,16 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
             services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
             if (tenancyEnabled)
             {
-                RegisterTenantsFeature(services, useShellTenantsFeature);
+                if (registerTenantsFeature)
+                {
+                    RegisterTenantsFeature(services, useShellTenantsFeature);
+                }
+                else
+                {
+                    services.Configure<TenantsOptions>(options => options.IsEnabled = true);
+                    services.AddSingleton<ITenantsProvider>(_ => new FixedTenantsProvider("tenant-a", "tenant-b"));
+                    services.TryAddTenancyStatus();
+                }
             }
             else
             {
@@ -358,5 +425,17 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
     private sealed class TenancyOnModelCacheKeyFactory : IModelCacheKeyFactory
     {
         public object Create(DbContext context, bool designTime) => (context.GetType(), designTime, "tenancy-on-owned-deletes");
+    }
+
+    private sealed class FixedTenantsProvider(params string[] tenantIds) : ITenantsProvider
+    {
+        public Task<IEnumerable<Tenant>> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(tenantIds.Select(id => new Tenant { Id = id, Name = id }));
+
+        public async Task<Tenant?> FindAsync(TenantFilter filter, CancellationToken cancellationToken = default)
+        {
+            var tenants = await ListAsync(cancellationToken);
+            return filter.Apply(tenants.AsQueryable()).FirstOrDefault();
+        }
     }
 }

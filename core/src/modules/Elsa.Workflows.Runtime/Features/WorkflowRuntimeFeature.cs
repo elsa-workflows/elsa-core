@@ -12,6 +12,7 @@ using Elsa.Features.Abstractions;
 using Elsa.Features.Attributes;
 using Elsa.Features.Services;
 using Elsa.Mediator.Contracts;
+using Elsa.Tenants.Extensions;
 using Elsa.Workflows.Features;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Contracts;
@@ -320,6 +321,8 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
 
     public override void Apply()
     {
+        Services.TryAddTenancyStatus();
+
         // Options.
         Services.Configure(DistributedLockingOptions);
         Services.Configure(WorkflowInboxCleanupOptions);
