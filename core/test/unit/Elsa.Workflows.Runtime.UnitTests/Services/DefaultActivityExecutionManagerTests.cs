@@ -82,6 +82,25 @@ public class DefaultActivityExecutionManagerTests
             Arg.Any<CancellationToken>());
     }
 
+    [Fact(DisplayName = "DeleteManyAsync deletes owned records in batches of 500 and returns the combined count")]
+    public async Task DeleteManyAsync_WhenMoreThanBatchSize_DeletesInBatchesAndReturnsCombinedCount()
+    {
+        const int ownedCount = 1201;
+        var records = Enumerable.Range(0, ownedCount).Select(i => Record($"ae-{i}", Tenant.DefaultTenantId)).ToList();
+        var store = Substitute.For<IActivityExecutionStore>();
+        store.FindManyAsync(Arg.Any<ActivityExecutionRecordFilter>(), Arg.Any<CancellationToken>()).Returns(records);
+        store.DeleteManyAsync(Arg.Any<ActivityExecutionRecordFilter>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => (long)callInfo.Arg<ActivityExecutionRecordFilter>().Ids!.Count);
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new DefaultActivityExecutionManager(store, notifications, TestTenantAccessor.Default);
+
+        var deleted = await manager.DeleteManyAsync(new ActivityExecutionRecordFilter());
+
+        Assert.Equal(ownedCount, deleted);
+        await store.Received(3).DeleteManyAsync(Arg.Is<ActivityExecutionRecordFilter>(f => f.Ids != null && (f.Ids.Count == 500 || f.Ids.Count == 201)), Arg.Any<CancellationToken>());
+        await notifications.Received(ownedCount).SendAsync(Arg.Any<ActivityExecutionRecordDeleted>(), Arg.Any<CancellationToken>());
+    }
+
     private static ActivityExecutionRecord Record(string id, string? tenantId) =>
         new()
         {

@@ -14,6 +14,9 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
     private readonly INotificationSender notificationSender;
     private readonly ITenantAccessor? tenantAccessor;
 
+    // SQL providers bind each ID as a parameter; stay under the ~2,100 parameter limit.
+    private const int BatchSize = 500;
+
     /// <summary>
     /// Initializes a manager that does not consult an ambient tenant. Ownership checks then pass for every record.
     /// </summary>
@@ -44,22 +47,26 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
             return 0;
         }
 
-        var deleted = await store.DeleteManyAsync(new ActivityExecutionRecordFilter
+        var total = 0L;
+        foreach (var batch in owned.Chunk(BatchSize))
         {
-            Ids = owned.Select(record => record.Id).ToList()
-        }, cancellationToken);
+            var count = await store.DeleteManyAsync(new ActivityExecutionRecordFilter
+            {
+                Ids = batch.Select(record => record.Id).ToList()
+            }, cancellationToken);
 
-        if (deleted == 0)
-        {
-            return 0;
+            if (count > 0)
+            {
+                foreach (var record in batch)
+                {
+                    await notificationSender.SendAsync(new ActivityExecutionRecordDeleted(record), cancellationToken);
+                }
+            }
+
+            total += count;
         }
 
-        foreach (var record in owned)
-        {
-            await notificationSender.SendAsync(new ActivityExecutionRecordDeleted(record), cancellationToken);
-        }
-
-        return deleted;
+        return total;
     }
 
     /// <inheritdoc />
