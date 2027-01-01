@@ -1,5 +1,6 @@
 using Elsa.Features.Abstractions;
 using Elsa.Features.Services;
+using Elsa.Tenants.Extensions;
 using Elsa.Workflows.Management.Stores;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -19,6 +20,7 @@ public class WorkflowDefinitionsFeature(IModule module) : FeatureBase(module)
     public override void Apply()
     {
         Services
+            .TryAddTenancyStatus()
             .AddScoped(WorkflowDefinitionStore);
     }
 }

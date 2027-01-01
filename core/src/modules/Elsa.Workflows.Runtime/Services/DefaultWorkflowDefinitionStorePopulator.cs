@@ -542,12 +542,13 @@ public class DefaultWorkflowDefinitionStorePopulator : IWorkflowDefinitionStoreP
             }
         }
 
-        await UpdateIsLatest();
-        await UpdateIsPublished();
-
         // Determine the tenant ID for the workflow definition
         // If the workflow has no tenant ID, use the current tenant (normalized to handle null -> "*")
         var workflowTenantId = workflow.Identity.TenantId ?? _tenantAccessor.TenantId;
+        var ownerTenantId = workflowTenantId.NormalizeTenantId();
+
+        await UpdateIsLatest();
+        await UpdateIsPublished();
 
         var workflowDefinition = existingDefinitionVersion ?? new WorkflowDefinition
         {
@@ -621,7 +622,8 @@ public class DefaultWorkflowDefinitionStorePopulator : IWorkflowDefinitionStoreP
             // If the latest definitions contains definitions with the same ID then we need to replace them with the latest workflow definitions.
             SyncExistingCopies(latestWorkflowDefinitions, workflowDefinitionsToSave);
 
-            foreach (var latestWorkflowDefinition in latestWorkflowDefinitions)
+            foreach (var latestWorkflowDefinition in latestWorkflowDefinitions.Where(candidate =>
+                         TenantVisibility.CanReplace(candidate.TenantId, ownerTenantId)))
             {
                 if (latestWorkflowDefinition.Version > workflow.Identity.Version)
                 {
@@ -652,7 +654,8 @@ public class DefaultWorkflowDefinitionStorePopulator : IWorkflowDefinitionStoreP
                 // If the published workflow definitions contains definitions with the same ID as definitions in the latest workflow definitions, then we need to replace them with the latest workflow definitions.
                 SyncExistingCopies(publishedWorkflowDefinitions, workflowDefinitionsToSave);
 
-                foreach (var publishedWorkflowDefinition in publishedWorkflowDefinitions)
+                foreach (var publishedWorkflowDefinition in publishedWorkflowDefinitions.Where(candidate =>
+                             TenantVisibility.CanReplace(candidate.TenantId, ownerTenantId)))
                 {
                     if (publishedWorkflowDefinition.Version > workflow.Identity.Version)
                     {

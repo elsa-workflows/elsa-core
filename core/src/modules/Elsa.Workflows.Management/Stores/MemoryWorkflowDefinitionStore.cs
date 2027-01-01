@@ -3,16 +3,47 @@ using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Workflows.Management.Stores;
 
 /// <summary>
 /// A memory implementation of <see cref="IWorkflowDefinitionStore"/>.
 /// </summary>
-public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store, ITenantAccessor? tenantAccessor = null) : IWorkflowDefinitionStore
+public class MemoryWorkflowDefinitionStore : IWorkflowDefinitionStore
 {
+    private readonly MemoryStore<WorkflowDefinition> store;
+    private readonly ITenantAccessor? tenantAccessor;
+    private readonly bool _tenancyEnabled;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MemoryWorkflowDefinitionStore"/> class.
+    /// </summary>
+    public MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store, ITenantAccessor? tenantAccessor = null)
+        : this(store, tenantAccessor, tenancyEnabled: true)
+    {
+    }
+
+    /// <summary>
+    /// Initializes the store with ambient tenant isolation and the host tenancy switch.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and save ownership is not enforced.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store, ITenantAccessor tenantAccessor, ITenancyStatus? tenancyStatus = null)
+        : this(store, tenantAccessor, tenancyStatus?.IsEnabled == true)
+    {
+    }
+
+    private MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store, ITenantAccessor? tenantAccessor, bool tenancyEnabled)
+    {
+        this.store = store;
+        this.tenantAccessor = tenantAccessor;
+        _tenancyEnabled = tenancyEnabled;
+    }
+
     /// <inheritdoc />
     public Task<WorkflowDefinition?> FindAsync(WorkflowDefinitionFilter filter, CancellationToken cancellationToken = default)
     {
@@ -99,6 +130,7 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
     {
         lock (store.Sync)
         {
+            PrepareForSave(definition, new Dictionary<string, string?>(StringComparer.Ordinal));
             EnsureVersionKeyAvailable(definition);
             store.Save(definition, GetId);
         }
@@ -235,6 +267,10 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
         lock (store.Sync)
         {
             var definitionList = definitions.ToList();
+            var tenantIdsById = new Dictionary<string, string?>(StringComparer.Ordinal);
+            foreach (var definition in definitionList)
+                PrepareForSave(definition, tenantIdsById);
+
             EnsureBatchVersionKeysUnique(definitionList);
 
             foreach (var definition in definitionList)
@@ -255,7 +291,7 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
     {
         lock (store.Sync)
         {
-            var current = store.Query(query => Filter(query, filter)).FirstOrDefault();
+            var current = store.Query(query => Filter(query, filter).WhereOwnedByTenant(tenantAccessor, _tenancyEnabled)).FirstOrDefault();
 
             if (current == null)
                 return Task.FromResult(WorkflowDefinitionUpdateResult.NotFound());
@@ -267,6 +303,13 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
 
             if (next.Id != current.Id)
             {
+                if (TenantVisibility.IsOwnershipEnforced(_tenancyEnabled, tenantAccessor))
+                {
+                    next.TenantId ??= CurrentTenantId;
+                    if (!CanWriteSave(next.TenantId))
+                        return Task.FromResult(WorkflowDefinitionUpdateResult.Conflict());
+                }
+
                 var nextVersionKey = GetVersionKey(next);
                 if (store.Find(x => GetVersionKey(x) == nextVersionKey) != null || !store.TryAdd(next, GetId))
                     return Task.FromResult(WorkflowDefinitionUpdateResult.Conflict());
@@ -276,6 +319,7 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
             }
             else
             {
+                PrepareForSave(next, new Dictionary<string, string?>(StringComparer.Ordinal));
                 EnsureVersionKeyAvailable(next);
                 store.Save(next, GetId);
             }
@@ -340,6 +384,39 @@ public class MemoryWorkflowDefinitionStore(MemoryStore<WorkflowDefinition> store
 
     private bool CanWrite(string? tenantId) => TenantVisibility.CanReplace(tenantId, CurrentTenantId) ||
         tenantId == Tenant.AgnosticTenantId && SharedTenantWriteScope.IsGranted(typeof(WorkflowDefinition));
+
+    private bool CanWriteSave(string? tenantId) =>
+        TenantVisibility.CanWrite(tenantId, tenantAccessor, typeof(WorkflowDefinition), _tenancyEnabled);
+
+    private void PrepareForSave(WorkflowDefinition definition, IDictionary<string, string?> tenantIdsById)
+    {
+        if (!TenantVisibility.IsOwnershipEnforced(_tenancyEnabled, tenantAccessor))
+            return;
+
+        var hasExisting = tenantIdsById.TryGetValue(definition.Id, out var existingTenantId);
+        if (!hasExisting && store.FindById(definition.Id) is { } existing)
+        {
+            hasExisting = true;
+            existingTenantId = existing.TenantId;
+        }
+
+        if (hasExisting)
+        {
+            if (!CanWriteSave(existingTenantId))
+                throw new WorkflowDefinitionEditConflictException();
+
+            if (definition.TenantId == null)
+                definition.TenantId = existingTenantId;
+            else if (definition.TenantId.NormalizeTenantId() != existingTenantId.NormalizeTenantId())
+                throw new WorkflowDefinitionEditConflictException();
+        }
+        else
+        {
+            definition.TenantId ??= CurrentTenantId;
+        }
+
+        tenantIdsById[definition.Id] = definition.TenantId;
+    }
 
     /// <remarks>
     /// Memory counterpart of the EF unique index <c>IX_WorkflowDefinition_DefinitionId_TenantId_Version</c>.
