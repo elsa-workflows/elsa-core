@@ -13,6 +13,7 @@ using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Dashboard;
 using Elsa.Workflows.Runtime.Dashboard.Extensions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using static Elsa.Dashboard.Api.UnitTests.TestContributor;
 
@@ -203,6 +204,23 @@ public class DefaultDashboardProviderTests
         Assert.Equal(DashboardCapabilityStatus.Unauthorized.Status, overview.Runtime.Capability.Status);
         Assert.Equal(DashboardCapabilityStatus.Unauthorized.Status, overview.WorkflowInstances.Capability.Status);
         Assert.Equal(DashboardCapabilityStatus.Unauthorized.Status, overview.Diagnostics.StructuredLogs.Capability.Status);
+    }
+
+    [Fact]
+    public async Task GetOverviewAsync_WithThrowingContributor_LogsAWarning()
+    {
+        var logger = new CapturingLogger<DefaultDashboardProvider>();
+        var provider = new DefaultDashboardProvider(
+            [new ThrowingContributor("broken", 1)],
+            new(new TestClock(_now)),
+            new TestHostEnvironment(),
+            logger);
+
+        await provider.GetOverviewAsync(new(DashboardRangeKeys.TwentyFourHours));
+
+        var warning = Assert.Single(logger.Entries, x => x.Level == LogLevel.Warning);
+        Assert.Contains("broken", warning.Message);
+        Assert.IsType<InvalidOperationException>(warning.Exception);
     }
 
     [Fact]
