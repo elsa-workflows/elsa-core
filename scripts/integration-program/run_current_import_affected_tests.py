@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute the shared-Core test closure selected from one exact imported source revision."""
+"""Execute the shared-Core and changed-source test closures selected from one exact imported source revision."""
 
 from __future__ import annotations
 
@@ -48,6 +48,10 @@ def selected_nodes(selection: dict[str, Any], root: Path, head: str) -> list[dic
     nodes = selection["scenarios"]["sharedCore"]["tests"]
     if not isinstance(nodes, list) or not nodes:
         raise ValueError("Selection has no shared-Core tests")
+    changed_nodes = selection["scenarios"].get("changedSource", {}).get("tests", [])
+    if not isinstance(changed_nodes, list):
+        raise ValueError("Changed-source tests must be a list")
+    nodes = nodes + [node for node in changed_nodes if node not in nodes]
     seen: set[tuple[str, str]] = set()
     for node in nodes:
         project, framework = node["project"], node["framework"]

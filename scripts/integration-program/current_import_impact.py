@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select Slack and shared-Core tests from the restored imported source graph."""
+"""Select Slack, shared-Core and changed-source tests from the restored imported source graph."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import hashlib
 import json
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from apps_consumer_inventory import current_apps_projects, git_environment
@@ -143,6 +143,42 @@ def selected_tests(
     ]
 
 
+def changed_files(root: Path, base: str, head: str) -> list[str]:
+    """List files changed since the merge base, with both paths of a rename."""
+    merge_base = git_output(root, "merge-base", base, head)
+    output = git_output(root, "diff", "--name-only", "--no-renames", "-z", merge_base, head)
+    return sorted(path for path in output.split("\0") if path)
+
+
+def select_changed_source(
+    graph: Any, asset_documents: dict[str, dict[str, Any]], files: list[str]
+) -> dict[str, Any]:
+    """Select the tests affected by the projects that own the changed files."""
+    projects_by_directory: dict[PurePosixPath, list[str]] = {}
+    for path in asset_documents:
+        projects_by_directory.setdefault(PurePosixPath(path).parent, []).append(path)
+
+    changed_projects: set[str] = set()
+    without_project = []
+    for path in files:
+        owner = next((parent for parent in PurePosixPath(path).parents if parent in projects_by_directory), None)
+        if owner is None:
+            without_project.append(path)
+        else:
+            changed_projects.update(projects_by_directory[owner])
+
+    tests = {
+        (row["project"], row["framework"])
+        for project in changed_projects
+        for row in selected_tests(graph, asset_documents, project)
+    }
+    return {
+        "changedProjects": sorted(changed_projects),
+        "changedFilesWithoutProject": without_project,
+        "tests": [{"project": path, "framework": framework} for path, framework in sorted(tests)],
+    }
+
+
 def select_scenarios(
     graph: Any, asset_documents: dict[str, dict[str, Any]], unit: dict[str, Any]
 ) -> dict[str, Any]:
@@ -192,7 +228,7 @@ def select_scenarios(
     }
 
 
-def receipt(root: Path, manifest_path: Path, expected_head: str | None) -> dict[str, Any]:
+def receipt(root: Path, manifest_path: Path, expected_head: str | None, base: str | None = None) -> dict[str, Any]:
     root = root.resolve()
     head = git_output(root, "rev-parse", "HEAD")
     if expected_head and head != expected_head:
@@ -230,6 +266,8 @@ def receipt(root: Path, manifest_path: Path, expected_head: str | None) -> dict[
     graph, _, _ = graph_reader._framework_graph(root, project_names, assets, tests)
     unit = get_unit(load_manifest(manifest_path), DEFAULT_UNIT_ID)
     scenarios = select_scenarios(graph, assets, unit)
+    if base:
+        scenarios["changedSource"] = select_changed_source(graph, assets, changed_files(root, base, head))
 
     final_status = git_output(root, "status", "--porcelain", "--untracked-files=normal")
     if git_output(root, "rev-parse", "HEAD") != head or initial_status != final_status:
@@ -291,12 +329,17 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--expected-head")
+    parser.add_argument("--base", help="Also select the tests affected by the changes since the merge base with this revision")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        result = receipt(args.root, args.manifest, args.expected_head)
+        result = receipt(args.root, args.manifest, args.expected_head, args.base)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        changed_source = result["scenarios"].get("changedSource")
+        if changed_source:
+            print(f"Selected {len(changed_source['tests'])} test/TFM nodes for "
+                  f"{len(changed_source['changedProjects'])} changed projects")
         print(
             f"Selected {len(result['scenarios']['slackOnly']['tests'])} Slack and "
             f"{len(result['scenarios']['sharedCore']['tests'])} shared-Core test/TFM nodes "

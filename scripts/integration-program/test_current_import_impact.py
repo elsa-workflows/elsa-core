@@ -9,12 +9,15 @@ from unittest.mock import patch
 from apps_consumer_inventory import git
 from current_import_impact import (
     CORE_PROJECT,
+    changed_files,
     git_output,
     partition_source_graph,
     reject_unmapped_elsa_packages,
     restored_test_projects,
+    select_changed_source,
     select_scenarios,
 )
+import refresh_canonical_dependency_graph as graph_reader
 
 
 SLACK_PROJECT = 'extensions/src/communication/Elsa.Slack/Elsa.Slack.csproj'
@@ -227,6 +230,72 @@ class CurrentImportedImpactTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "differs from the release-unit manifest"):
             select_scenarios(graph, assets(), configured)
+
+
+class ChangedSourceImpactTests(unittest.TestCase):
+    SECRETS = "core/src/modules/Elsa.Secrets/Elsa.Secrets.csproj"
+    SECRETS_TEST = "core/test/unit/Elsa.Secrets.UnitTests/Elsa.Secrets.UnitTests.csproj"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        references = {
+            CORE_PROJECT: [],
+            self.SECRETS: [],
+            CORE_TEST: [CORE_PROJECT],
+            self.SECRETS_TEST: [self.SECRETS],
+        }
+        self.assets = {path: self.asset_document(targets) for path, targets in references.items()}
+        names = {path: Path(path).stem for path in references}
+        self.graph, _, _ = graph_reader._framework_graph(
+            self.root, names, self.assets, {CORE_TEST, self.SECRETS_TEST})
+
+    def asset_document(self, targets):
+        libraries = {f"{Path(target).stem}/1.0.0": {"type": "project", "msbuildProject": str(self.root / target)}
+                     for target in targets}
+        return {
+            "project": {"restore": {"frameworks": {"net10.0": {"projectReferences": {
+                str(self.root / target): {"projectPath": str(self.root / target)} for target in targets}}}}},
+            "libraries": libraries,
+            "targets": {"net10.0": {key: {"type": "project", "framework": ".NETCoreApp,Version=v10.0"}
+                                    for key in libraries}},
+        }
+
+    def test_change_in_module_or_its_unit_tests_selects_the_unit_test_project(self):
+        expected = [{"project": self.SECRETS_TEST, "framework": "net10.0"}]
+        for project, file in (
+                (self.SECRETS, "core/src/modules/Elsa.Secrets/Stores/ConfigurationSecretStore.cs"),
+                (self.SECRETS_TEST, "core/test/unit/Elsa.Secrets.UnitTests/SecretStoreTests.cs")):
+            with self.subTest(file=file):
+                selection = select_changed_source(self.graph, self.assets, [file])
+                self.assertEqual([project], selection["changedProjects"])
+                self.assertEqual(expected, selection["tests"])
+
+    def test_change_outside_every_project_is_reported(self):
+        selection = select_changed_source(self.graph, self.assets, ["core/docs/migrations/secrets-tenancy.md"])
+        self.assertEqual({"changedProjects": [], "tests": [],
+                          "changedFilesWithoutProject": ["core/docs/migrations/secrets-tenancy.md"]}, selection)
+
+    def test_changed_files_are_compared_with_the_merge_base_and_include_both_rename_paths(self):
+        git(self.root, "init", "-q")
+        identity = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+
+        def commit(message):
+            git(self.root, "add", "-A")
+            git(self.root, *identity, "commit", "-qm", message)
+            return git(self.root, "rev-parse", "HEAD")
+
+        (self.root / "Old.cs").write_text("class Renamed;", encoding="utf-8")
+        fork_point = commit("fork point")
+        (self.root / "BaseOnly.cs").write_text("class BaseOnly;", encoding="utf-8")
+        base = commit("base moves on")
+        git(self.root, "checkout", "-q", "--detach", fork_point)
+        (self.root / "Old.cs").rename(self.root / "New.cs")
+        head = commit("rename")
+
+        self.assertEqual(["New.cs", "Old.cs"], changed_files(self.root, base, head))
+        self.assertEqual([], changed_files(self.root, head, head))
 
 
 class IndependentAppsImpactTests(unittest.TestCase):
