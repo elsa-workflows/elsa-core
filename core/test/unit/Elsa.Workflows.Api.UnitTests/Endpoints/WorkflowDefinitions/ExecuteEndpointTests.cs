@@ -17,7 +17,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Elsa.Workflows.Api.UnitTests.Endpoints.WorkflowDefinitions;
 
 [Collection(nameof(FastEndpointsCollection))]
-public class ExecuteEndpointTests : IAsyncLifetime
+public class ExecuteEndpointTests : FastEndpointsHostTests
 {
     private const string Path = "/workflow-definitions/{0}/execute";
     private const string ExecutePermission = "workflows/definitions:execute";
@@ -25,7 +25,7 @@ public class ExecuteEndpointTests : IAsyncLifetime
     private readonly MemoryWorkflowDefinitionStore _store = new(new MemoryStore<WorkflowDefinition>());
     private AuthorizationTestHost _host = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         _host = await AuthorizationTestHost.StartAsync<WorkflowsApiFeature>(
             type => type.Namespace == "Elsa.Workflows.Api.Endpoints.WorkflowDefinitions.Execute",
@@ -36,9 +36,8 @@ public class ExecuteEndpointTests : IAsyncLifetime
             });
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         await _host.DisposeAsync();
     }
 

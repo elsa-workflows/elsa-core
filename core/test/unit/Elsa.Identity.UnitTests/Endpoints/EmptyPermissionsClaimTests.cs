@@ -27,14 +27,14 @@ namespace Elsa.Identity.UnitTests.Endpoints;
 /// "known empty" from "unknown", while gated endpoints stay 403.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public sealed class EmptyPermissionsClaimTests : IAsyncLifetime
+public sealed class EmptyPermissionsClaimTests : FastEndpointsHostTests
 {
     private static readonly User NoPerm = new() { Id = "noperm-id", Name = "noperm", Roles = ["noperm"] };
     private static readonly User Reader = new() { Id = "reader-id", Name = "reader", Roles = ["reader"] };
     private WebApplication _app = null!;
     private HttpClient _client = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
@@ -74,9 +74,8 @@ public sealed class EmptyPermissionsClaimTests : IAsyncLifetime
         _client = _app.GetTestClient();
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         _client.Dispose();
         await _app.StopAsync();
         await _app.DisposeAsync();

@@ -15,7 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Elsa.Workflows.Api.UnitTests.Endpoints.WorkflowInstances;
 
 [Collection(nameof(FastEndpointsCollection))]
-public class WorkflowInstanceRestoreTests : IAsyncLifetime
+public class WorkflowInstanceRestoreTests : FastEndpointsHostTests
 {
     private const string Route = "/bulk-actions/import/workflow-instances";
     private const string Restore = "workflows/instances:restore";
@@ -23,7 +23,7 @@ public class WorkflowInstanceRestoreTests : IAsyncLifetime
     private readonly MemoryWorkflowInstanceStore _instances = new(new MemoryStore<WorkflowInstance>());
     private AuthorizationTestHost _host = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         _host = await AuthorizationTestHost.StartAsync<WorkflowsApiFeature>(
             type => type.Namespace == "Elsa.Workflows.Api.Endpoints.WorkflowInstances.Import",
@@ -37,9 +37,8 @@ public class WorkflowInstanceRestoreTests : IAsyncLifetime
         await _definitions.SaveAsync(new WorkflowDefinition { Id = "version-1", DefinitionId = "definition", Version = 1 });
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         await _host.DisposeAsync();
     }
 

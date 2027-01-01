@@ -27,7 +27,7 @@ namespace Elsa.Identity.UnitTests.Endpoints;
 /// Refresh-token exchange through the real endpoint, authentication scheme and token issuer.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public sealed class RefreshTokenEndpointTests : IAsyncLifetime
+public sealed class RefreshTokenEndpointTests : FastEndpointsHostTests
 {
     private static readonly User Alice = new() { Id = "alice-id", Name = "alice" };
     private static readonly User Victim = new() { Id = "victim-id", Name = "victim" };
@@ -36,7 +36,7 @@ public sealed class RefreshTokenEndpointTests : IAsyncLifetime
     private IdentityTokenOptions _tokenOptions = null!;
     private MemoryStore<User> _users = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
@@ -72,9 +72,8 @@ public sealed class RefreshTokenEndpointTests : IAsyncLifetime
         _client = _app.GetTestClient();
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         _client.Dispose();
         await _app.StopAsync();
         await _app.DisposeAsync();
