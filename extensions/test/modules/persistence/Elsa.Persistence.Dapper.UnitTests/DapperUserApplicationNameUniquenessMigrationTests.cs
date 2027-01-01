@@ -112,6 +112,56 @@ public sealed class DapperUserApplicationNameUniquenessMigrationTests : IDisposa
     }
 
     [Fact]
+    public void SameTenantAdminAndAdminCaseVariantsFailTheSqlServerMySqlPreCheckAndAreAllowedOnSqlite()
+    {
+        // Arrange
+        MigrateUp(IdentityV3_3);
+        InsertUser("user-admin", "Admin", "tenant-a");
+        InsertUser("user-admin-lower", "admin", "tenant-a");
+
+        using var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+
+        // Act
+        var sqlServerMySql = Record.Exception(() => V3_13_TenantScopedNames.ThrowIfDuplicateTenantNames(
+            connection,
+            transaction: null,
+            table: "Users",
+            indexName: V3_13_TenantScopedNames.UsersTenantIdNameUniqueIndex,
+            entityNames: "user names",
+            quoted: false,
+            StringComparer.OrdinalIgnoreCase));
+        var sqlite = Record.Exception(() => V3_13_TenantScopedNames.ThrowIfDuplicateTenantNames(
+            connection,
+            transaction: null,
+            table: "Users",
+            indexName: V3_13_TenantScopedNames.UsersTenantIdNameUniqueIndex,
+            entityNames: "user names",
+            quoted: false,
+            StringComparer.Ordinal));
+        var postgres = Record.Exception(() => V3_13_TenantScopedNames.ThrowIfDuplicateTenantNames(
+            connection,
+            transaction: null,
+            table: "Users",
+            indexName: V3_13_TenantScopedNames.UsersTenantIdNameUniqueIndex,
+            entityNames: "user names",
+            quoted: true,
+            StringComparer.Ordinal));
+
+        // Assert
+        Assert.NotNull(sqlServerMySql);
+        var text = sqlServerMySql.ToString();
+        Assert.Contains("No rows were changed", text, StringComparison.Ordinal);
+        Assert.Contains(V3_13_TenantScopedNames.UsersTenantIdNameUniqueIndex, text, StringComparison.Ordinal);
+        Assert.Contains("'Admin'", text, StringComparison.Ordinal);
+        Assert.Contains("'admin'", text, StringComparison.Ordinal);
+        Assert.Contains("Id=user-admin, Id=user-admin-lower", text, StringComparison.Ordinal);
+        Assert.Null(sqlite);
+        Assert.Null(postgres);
+        Assert.Equal([("user-admin", "Admin", "tenant-a"), ("user-admin-lower", "admin", "tenant-a")], LoadUsers());
+    }
+
+    [Fact]
     public void NullAndEmptyDefaultTenantUserRowsWithTheSameNameFailTheMigrationAndLeaveRowsUnchanged()
     {
         MigrateUp(IdentityV3_3);

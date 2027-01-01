@@ -19,9 +19,13 @@ namespace Elsa.Persistence.Dapper.Migrations.Identity;
 /// again.
 /// </para>
 /// <para>
-/// User and application names are compared exactly, matching <c>UserManager</c> and the application create path.
-/// The index follows the database collation: typically case-insensitive on SQL Server and MySQL, case-sensitive on
-/// SQLite, PostgreSQL and Oracle.
+/// User and application names are compared exactly in core, matching <c>UserManager</c> and the application create
+/// path, so the index is on stored <c>Name</c>. The unique index still follows the database collation: typically
+/// case-insensitive on SQL Server and MySQL, case-sensitive on SQLite, PostgreSQL and Oracle. The duplicate
+/// pre-check therefore groups names with <see cref="StringComparer.OrdinalIgnoreCase"/> on SQL Server and MySQL, so
+/// a same-tenant <c>Admin</c> and <c>admin</c> fail with the colliding IDs instead of a raw provider error from
+/// <c>CREATE UNIQUE INDEX</c>. Everywhere else it groups with <see cref="StringComparer.Ordinal"/>. Over-approximating
+/// the collation is acceptable for a fail-loud check.
 /// </para>
 /// <para>
 /// The index itself is on the stored values. SQL Server treats NULLs as equal in a unique index, so it allows one
@@ -72,9 +76,11 @@ public class V3_13_TenantScopedNames : Migration
         }
 
         IfDatabase(MigrationDatabases.QuotedIdentifiers)
-            .Execute.WithConnection((connection, transaction) => ThrowIfDuplicateTenantNames(connection, transaction, table, indexName, entityNames, quoted: true));
-        IfDatabase(MigrationDatabases.UnquotedIdentifiers)
-            .Execute.WithConnection((connection, transaction) => ThrowIfDuplicateTenantNames(connection, transaction, table, indexName, entityNames, quoted: false));
+            .Execute.WithConnection((connection, transaction) => ThrowIfDuplicateTenantNames(connection, transaction, table, indexName, entityNames, quoted: true, StringComparer.Ordinal));
+        IfDatabase("Sqlite")
+            .Execute.WithConnection((connection, transaction) => ThrowIfDuplicateTenantNames(connection, transaction, table, indexName, entityNames, quoted: false, StringComparer.Ordinal));
+        IfDatabase("SqlServer", "MySql")
+            .Execute.WithConnection((connection, transaction) => ThrowIfDuplicateTenantNames(connection, transaction, table, indexName, entityNames, quoted: false, StringComparer.OrdinalIgnoreCase));
 
         Create.Index(indexName)
             .OnTable(table)
@@ -97,13 +103,17 @@ public class V3_13_TenantScopedNames : Migration
         string table,
         string indexName,
         string entityNames,
-        bool quoted)
+        bool quoted,
+        StringComparer nameComparer)
     {
         var duplicates = ReadRows(connection, transaction, table, quoted)
-            .GroupBy(row => (TenantKey: NormalizeTenantKey(row.TenantId), NameKey: row.Name))
-            .Where(group => group.Count() > 1)
-            .OrderBy(group => group.Key.TenantKey, StringComparer.Ordinal)
-            .ThenBy(group => group.Key.NameKey, StringComparer.Ordinal)
+            .GroupBy(row => NormalizeTenantKey(row.TenantId), StringComparer.Ordinal)
+            .SelectMany(tenantGroup => tenantGroup
+                .GroupBy(row => row.Name, nameComparer)
+                .Where(nameGroup => nameGroup.Count() > 1)
+                .Select(nameGroup => (TenantKey: tenantGroup.Key, NameKey: nameGroup.Key, Rows: nameGroup)))
+            .OrderBy(group => group.TenantKey, StringComparer.Ordinal)
+            .ThenBy(group => group.NameKey, nameComparer)
             .ToList();
 
         if (duplicates.Count == 0)
@@ -125,11 +135,11 @@ public class V3_13_TenantScopedNames : Migration
         {
             message.AppendLine()
                 .Append("  tenant ")
-                .Append(FormatTenant(group.Key.TenantKey))
+                .Append(FormatTenant(group.TenantKey))
                 .Append(", name(s) ")
-                .Append(string.Join(" / ", group.Select(row => $"'{row.Name}'").Distinct(StringComparer.Ordinal)))
+                .Append(string.Join(" / ", group.Rows.Select(row => $"'{row.Name}'").Distinct(StringComparer.Ordinal)))
                 .Append(": ")
-                .Append(string.Join(", ", group.OrderBy(row => row.Id, StringComparer.Ordinal).Select(row => $"Id={row.Id}")));
+                .Append(string.Join(", ", group.Rows.OrderBy(row => row.Id, StringComparer.Ordinal).Select(row => $"Id={row.Id}")));
         }
 
         throw new InvalidOperationException(message.ToString());
