@@ -414,7 +414,7 @@ public sealed class MongoTenantOwnedUpsertTests : IClassFixture<MongoTenantOwned
 
     public sealed class MongoFixture : IAsyncLifetime
     {
-        public MongoDbContainer Container { get; } = new MongoDbBuilder().WithImage("mongo:7.0.24").Build();
+        public MongoDbContainer Container { get; } = MongoTestContainers.CreateStandalone();
 
         public Task InitializeAsync() => Container.StartAsync();
 

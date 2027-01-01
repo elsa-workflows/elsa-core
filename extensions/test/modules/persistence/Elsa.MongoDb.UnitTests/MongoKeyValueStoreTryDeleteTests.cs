@@ -15,7 +15,7 @@ namespace Elsa.MongoDb.UnitTests;
 public sealed class MongoKeyValueStoreTryDeleteTests : IAsyncLifetime
 {
     private const string LegacyKey = "elsa.quiescence.pause.default";
-    private readonly MongoDbContainer _container = new MongoDbBuilder().WithImage("mongo:7.0.24").Build();
+    private readonly MongoDbContainer _container = MongoTestContainers.CreateStandalone();
     private readonly TestTenantAccessor _tenants = new();
     private MongoClient? _client;
     private IMongoCollection<SerializedKeyValuePair> _collection = null!;
