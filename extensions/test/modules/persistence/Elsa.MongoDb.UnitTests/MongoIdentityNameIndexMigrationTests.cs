@@ -85,6 +85,26 @@ public sealed class MongoIdentityNameIndexMigrationTests : IClassFixture<RoleMon
     }
 
     [Fact]
+    public async Task AnExistingCompoundIndexIsEnsuredBeforeTheLegacyIndexIsDropped()
+    {
+        await SeedEarlierVersionShapeAsync();
+        await _users.Indexes.CreateOneAsync(new CreateIndexModel<User>(
+            Builders<User>.IndexKeys.Ascending(x => x.TenantId).Ascending(x => x.Name),
+            new CreateIndexOptions { Unique = true, Name = TenantNameIndexes.TenantIdNameUnique }));
+        await _applications.Indexes.CreateOneAsync(new CreateIndexModel<Application>(
+            Builders<Application>.IndexKeys.Ascending(x => x.TenantId).Ascending(x => x.Name),
+            new CreateIndexOptions { Unique = true, Name = TenantNameIndexes.TenantIdNameUnique }));
+
+        var logger = new CollectingLogger();
+        await RunCreateIndicesAsync(logger);
+
+        Assert.True((await ListIndexNamesAsync(_users)).SetEquals(["_id_", "TenantId_1", "TenantId_1_Name_1"]));
+        Assert.True((await ListIndexNamesAsync(_applications)).SetEquals(["_id_", "ClientId_1", "TenantId_1", "TenantId_1_Name_1"]));
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Debug && e.Message.Contains("already present", StringComparison.Ordinal));
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("Dropped", StringComparison.Ordinal) && e.Message.Contains("Name_1", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task AFreshDatabaseGetsOnlyThePerTenantNameIndexAndAStoreWideClientIdIndex()
     {
         var logger = new CollectingLogger();

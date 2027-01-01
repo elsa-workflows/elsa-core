@@ -27,10 +27,23 @@ public interface IApplicationStore
     /// <summary>
     /// Finds all applications matching the specified filter.
     /// </summary>
+    /// <remarks>
+    /// The default implementation calls <see cref="FindAsync"/> and returns zero or one item, which is
+    /// what stores that predate this member can do. Override this for accurate duplicate detection.
+    /// </remarks>
     /// <param name="filter">The filter.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The applications matching the specified filter.</returns>
-    Task<IEnumerable<Application>> FindManyAsync(ApplicationFilter filter, CancellationToken cancellationToken = default);
+    async Task<IEnumerable<Application>> FindManyAsync(ApplicationFilter filter, CancellationToken cancellationToken = default)
+    {
+        var application = await FindAsync(filter, cancellationToken);
+        if (application is null)
+        {
+            return [];
+        }
+
+        return [application];
+    }
 
     /// <summary>
     /// Finds the application matching the specified filter.

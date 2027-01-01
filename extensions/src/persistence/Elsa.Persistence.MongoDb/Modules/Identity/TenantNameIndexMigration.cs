@@ -50,10 +50,12 @@ internal static class IdentityRoleIndexes
 /// Makes identity names unique per tenant rather than across the store (elsa-core#8615, #8617).
 /// </summary>
 /// <remarks>
-/// The compound index is created before the legacy store-wide <c>Name_1</c> index is dropped, so the collection is
-/// never without name uniqueness, and existing data always fits it because <c>Name_1</c> was stricter. When several
-/// nodes start together, creating the same index again is a no-op, and a node that finds <c>Name_1</c> already
-/// dropped (IndexNotFound) carries on instead of failing to start.
+/// The compound unique index is created before the legacy store-wide <c>Name_1</c> index is dropped, so the
+/// collection is never without name uniqueness, and existing data always fits it because <c>Name_1</c> was
+/// stricter. <c>CreateOne</c> is a no-op when that index already exists and waits when an identical build is
+/// still running, so <c>listIndexes</c> listing an in-progress build cannot drop <c>Name_1</c> early. When
+/// several nodes start together, a node that finds <c>Name_1</c> already dropped (IndexNotFound) carries on
+/// instead of failing to start.
 /// </remarks>
 internal static class TenantNameIndexMigration
 {
@@ -90,23 +92,6 @@ internal static class TenantNameIndexMigration
 
         switch (state)
         {
-            case TenantNameIndexState.Unique:
-                logger.LogDebug($"{Label(entitySingular)} unique index '{{IndexName}}' on (TenantId, Name) is already present.", GetIndexName(stateIndex!));
-                break;
-
-            case TenantNameIndexState.Missing:
-                await collection.Indexes.CreateOneAsync(
-                    new CreateIndexModel<T>(
-                        indexBuilder.Ascending(TenantIdField).Ascending(NameField),
-                        new CreateIndexOptions
-                        {
-                            Unique = true,
-                            Name = TenantNameIndexes.TenantIdNameUnique
-                        }),
-                    cancellationToken: cancellationToken);
-                logger.LogDebug($"Created {entitySingular} unique index '{{IndexName}}' on (TenantId, Name).", TenantNameIndexes.TenantIdNameUnique);
-                break;
-
             case TenantNameIndexState.Weak:
                 // If a store-wide unique Name index still protects names, keep it and warn. Otherwise nothing
                 // enforces name uniqueness, so refuse to start rather than let a tenant save duplicate names.
@@ -127,6 +112,26 @@ internal static class TenantNameIndexMigration
                     weakIndexName);
                 await CreateTenantIdIndexAsync(collection, indexBuilder, cancellationToken);
                 return;
+
+            case TenantNameIndexState.Unique:
+                logger.LogDebug($"{Label(entitySingular)} unique index '{{IndexName}}' on (TenantId, Name) is already present.", GetIndexName(stateIndex!));
+                break;
+
+            case TenantNameIndexState.Missing:
+                break;
+        }
+
+        // Always CreateOne for our named unique index: no-op when it is ready, waits when the same build is
+        // still running. Skip only when uniqueness is already a different (TenantId, Name) unique index.
+        if (state == TenantNameIndexState.Missing
+            || string.Equals(GetIndexName(stateIndex), TenantNameIndexes.TenantIdNameUnique, StringComparison.Ordinal))
+        {
+            await CreateTenantNameUniqueIndexAsync(collection, indexBuilder, cancellationToken);
+        }
+
+        if (state == TenantNameIndexState.Missing)
+        {
+            logger.LogDebug($"Created {entitySingular} unique index '{{IndexName}}' on (TenantId, Name).", TenantNameIndexes.TenantIdNameUnique);
         }
 
         await DropLegacyNameIndexAsync(collection, existingIndexes, logger, entitySingular, cancellationToken);
@@ -183,6 +188,17 @@ internal static class TenantNameIndexMigration
                 TenantNameIndexes.TenantIdNameUnique);
         }
     }
+
+    private static Task CreateTenantNameUniqueIndexAsync<T>(IMongoCollection<T> collection, IndexKeysDefinitionBuilder<T> indexBuilder, CancellationToken cancellationToken) =>
+        collection.Indexes.CreateOneAsync(
+            new CreateIndexModel<T>(
+                indexBuilder.Ascending(TenantIdField).Ascending(NameField),
+                new CreateIndexOptions
+                {
+                    Unique = true,
+                    Name = TenantNameIndexes.TenantIdNameUnique
+                }),
+            cancellationToken: cancellationToken);
 
     private static Task CreateTenantIdIndexAsync<T>(IMongoCollection<T> collection, IndexKeysDefinitionBuilder<T> indexBuilder, CancellationToken cancellationToken) =>
         collection.Indexes.CreateOneAsync(new CreateIndexModel<T>(indexBuilder.Ascending(TenantIdField)), cancellationToken: cancellationToken);
