@@ -22,6 +22,12 @@ public class StoreBasedUserProvider : IUserProvider
     }
     
     /// <inheritdoc />
+    public Task<IEnumerable<User>> FindManyAsync(UserFilter filter, CancellationToken cancellationToken = default)
+    {
+        return _userStore.FindManyAsync(filter, cancellationToken);
+    }
+
+    /// <inheritdoc />
     public async Task<User?> FindAsync(UserFilter filter, CancellationToken cancellationToken = default)
     {
         return await _userStore.FindAsync(filter, cancellationToken);

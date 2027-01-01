@@ -24,6 +24,13 @@ public class ConfigurationBasedUserProvider : IUserProvider
     }
 
     /// <inheritdoc />
+    public Task<IEnumerable<User>> FindManyAsync(UserFilter filter, CancellationToken cancellationToken = default)
+    {
+        var users = filter.Apply(_options.Value.Users.AsQueryable()).ToList();
+        return Task.FromResult<IEnumerable<User>>(users);
+    }
+
+    /// <inheritdoc />
     public Task<User?> FindAsync(UserFilter filter, CancellationToken cancellationToken = default)
     {
         var usersQueryable = _options.Value.Users.AsQueryable();
