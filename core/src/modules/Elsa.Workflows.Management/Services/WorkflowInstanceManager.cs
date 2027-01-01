@@ -152,13 +152,13 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
         }
 
         var ids = owned.Select(instance => instance.Id).ToList();
-        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
-        var count = await store.DeleteAsync(scopedFilter, cancellationToken);
+        var count = await store.DeleteAsync(new WorkflowInstanceFilter { Ids = ids }, cancellationToken);
         if (count == 0)
         {
             return false;
         }
 
+        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
         await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
         return true;
     }
@@ -167,19 +167,24 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     public async Task<long> BulkDeleteAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
     {
         var scopedFilter = filter.AsTenantScoped();
-        var summaries = (await store.SummarizeManyAsync(scopedFilter, cancellationToken)).ToList();
-        var ids = summaries.Where(summary => Owns(summary.TenantId)).Select(x => x.Id).ToList();
-        if (ids.Count > 0)
+        var ids = (await store.SummarizeManyAsync(scopedFilter, cancellationToken))
+            .Where(summary => Owns(summary.TenantId))
+            .Select(summary => summary.Id)
+            .ToList();
+
+        if (ids.Count == 0)
         {
-            await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
+            return 0;
         }
 
-        var count = await store.DeleteAsync(scopedFilter, cancellationToken);
-        if (ids.Count > 0)
+        var count = await store.DeleteAsync(new WorkflowInstanceFilter { Ids = ids }, cancellationToken);
+        if (count == 0)
         {
-            await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
+            return 0;
         }
 
+        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
+        await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
         return count;
     }
 

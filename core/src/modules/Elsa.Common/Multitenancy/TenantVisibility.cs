@@ -142,18 +142,6 @@ public static class TenantVisibility
     }
 
     /// <summary>
-    /// Throws when <paramref name="record"/> exists and <paramref name="tenantAccessor"/> cannot replace it.
-    /// A null accessor or a missing record is a no-op.
-    /// </summary>
-    public static void DemandOwner(Entity? record, ITenantAccessor? tenantAccessor)
-    {
-        if (record != null && !CanWrite(record.TenantId, tenantAccessor, record.GetType()))
-        {
-            throw new InvalidOperationException("The record belongs to a different tenant.");
-        }
-    }
-
-    /// <summary>
     /// Stamps the write tenant and refuses a replace that would take a row from another tenant
     /// or from <c>*</c>. A repeated ID in one batch is an update of the row established by the
     /// earlier item, even when that row was absent before the batch started.

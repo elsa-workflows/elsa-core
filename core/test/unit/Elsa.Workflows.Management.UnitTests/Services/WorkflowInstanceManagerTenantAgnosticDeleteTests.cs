@@ -14,29 +14,35 @@ namespace Elsa.Workflows.Management.UnitTests.Services;
 
 public class WorkflowInstanceManagerTenantAgnosticDeleteTests
 {
-    [Fact(DisplayName = "DeleteAsync passes a tenant-scoped filter to the store delete")]
-    public async Task DeleteAsync_TenantAgnostic_PassesTenantScopedFilterToStore()
+    [Fact(DisplayName = "DeleteAsync deletes by owned IDs after stripping TenantAgnostic")]
+    public async Task DeleteAsync_TenantAgnostic_DeletesByOwnedIds()
     {
         var store = Substitute.For<IWorkflowInstanceStore>();
         store.FindManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IEnumerable<WorkflowInstance>>([new WorkflowInstance { Id = "i-t1" }]));
+        store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(1));
         var manager = new WorkflowInstanceManager(store, null!, Substitute.For<INotificationSender>(), null!, null!, null!, TestTenantAccessor.Default);
 
         await manager.DeleteAsync(new() { Id = "i-t1", TenantAgnostic = true });
 
-        await store.Received(1).DeleteAsync(Arg.Is<WorkflowInstanceFilter>(f => !f.TenantAgnostic && f.Id == "i-t1"), Arg.Any<CancellationToken>());
+        await store.Received(1).FindManyAsync(Arg.Is<WorkflowInstanceFilter>(f => !f.TenantAgnostic && f.Id == "i-t1"), Arg.Any<CancellationToken>());
+        await store.Received(1).DeleteAsync(Arg.Is<WorkflowInstanceFilter>(f => !f.TenantAgnostic && f.Ids != null && f.Ids.Single() == "i-t1"), Arg.Any<CancellationToken>());
     }
 
-    [Fact(DisplayName = "BulkDeleteAsync passes a tenant-scoped filter to the store delete")]
-    public async Task BulkDeleteAsync_TenantAgnostic_PassesTenantScopedFilterToStore()
+    [Fact(DisplayName = "BulkDeleteAsync skips the store delete when nothing is owned")]
+    public async Task BulkDeleteAsync_WhenNothingOwned_SkipsDeleteAndNotifications()
     {
         var store = Substitute.For<IWorkflowInstanceStore>();
         store.SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<IEnumerable<WorkflowInstanceSummary>>([]));
-        var manager = new WorkflowInstanceManager(store, null!, Substitute.For<INotificationSender>(), null!, null!, null!, TestTenantAccessor.Default);
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
 
-        await manager.BulkDeleteAsync(new() { TenantAgnostic = true });
+        var deleted = await manager.BulkDeleteAsync(new() { TenantAgnostic = true });
 
-        await store.Received(1).DeleteAsync(Arg.Is<WorkflowInstanceFilter>(f => !f.TenantAgnostic), Arg.Any<CancellationToken>());
+        Assert.Equal(0, deleted);
+        await store.DidNotReceive().DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
     }
 
     [Fact(DisplayName = "DeleteAsync does not notify or delete a * instance for a named tenant")]
@@ -71,7 +77,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         var deleted = await manager.DeleteAsync(new() { Id = "i-star" });
 
         Assert.True(deleted);
-        await store.Received(1).DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
+        await store.Received(1).DeleteAsync(Arg.Is<WorkflowInstanceFilter>(f => f.Ids != null && f.Ids.Single() == "i-star"), Arg.Any<CancellationToken>());
         await notifications.Received(1).SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
         await notifications.Received(1).SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
     }
@@ -117,6 +123,71 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         }
 
         Assert.True(deleted);
+        Assert.Null(backing.FindById("i-star"));
+        await notifications.Received(1).SendAsync(
+            Arg.Is<WorkflowInstancesDeleting>(notification => notification.Ids.Single() == "i-star"),
+            Arg.Any<CancellationToken>());
+        await notifications.Received(1).SendAsync(
+            Arg.Is<WorkflowInstancesDeleted>(notification => notification.Ids.Single() == "i-star"),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "BulkDeleteAsync does not notify or delete a * instance for a named tenant")]
+    public async Task BulkDeleteAsync_NamedTenantDoesNotNotifyOrDeleteAgnosticInstance()
+    {
+        var backing = new MemoryStore<WorkflowInstance>();
+        backing.Save(new WorkflowInstance { Id = "i-star", TenantId = Tenant.AgnosticTenantId }, x => x.Id);
+        var tenantAccessor = new TestTenantAccessor("tenant-a");
+        var store = new MemoryWorkflowInstanceStore(backing, tenantAccessor);
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor);
+
+        var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
+
+        Assert.Equal(0, deleted);
+        Assert.NotNull(backing.FindById("i-star"));
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "BulkDeleteAsync deletes owned matches and leaves * in the backing store")]
+    public async Task BulkDeleteAsync_WhenFilterMatchesAgnosticAndOwned_DeletesOwnedRegardlessOfOrder()
+    {
+        var backing = new MemoryStore<WorkflowInstance>();
+        backing.Save(new WorkflowInstance { Id = "i-star", TenantId = Tenant.AgnosticTenantId }, x => x.Id);
+        backing.Save(new WorkflowInstance { Id = "i-a", TenantId = "tenant-a" }, x => x.Id);
+        var tenantAccessor = new TestTenantAccessor("tenant-a");
+        var store = new MemoryWorkflowInstanceStore(backing, tenantAccessor);
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, tenantAccessor);
+
+        var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
+
+        Assert.Equal(1, deleted);
+        Assert.Null(backing.FindById("i-a"));
+        Assert.NotNull(backing.FindById("i-star"));
+        await notifications.Received(1).SendAsync(
+            Arg.Is<WorkflowInstancesDeleting>(notification => notification.Ids.Single() == "i-a"),
+            Arg.Any<CancellationToken>());
+        await notifications.Received(1).SendAsync(
+            Arg.Is<WorkflowInstancesDeleted>(notification => notification.Ids.Single() == "i-a"),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "The obsolete constructor still bulk-deletes a visible instance, including *")]
+    public async Task BulkDeleteAsync_ObsoleteConstructor_DeletesVisibleIncludingAgnostic()
+    {
+        var backing = new MemoryStore<WorkflowInstance>();
+        backing.Save(new WorkflowInstance { Id = "i-star", TenantId = Tenant.AgnosticTenantId }, x => x.Id);
+        var store = new MemoryWorkflowInstanceStore(backing);
+        var notifications = Substitute.For<INotificationSender>();
+#pragma warning disable CS0618 // The released constructor must keep deleting visible instances, including *.
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!);
+#pragma warning restore CS0618
+
+        var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
+
+        Assert.Equal(1, deleted);
         Assert.Null(backing.FindById("i-star"));
         await notifications.Received(1).SendAsync(
             Arg.Is<WorkflowInstancesDeleting>(notification => notification.Ids.Single() == "i-star"),
