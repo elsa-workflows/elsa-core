@@ -42,10 +42,21 @@ export interface PagingArgs {
   pageSize?: number;
 }
 
+/** One diagnostic from a rejected workflow publication. */
+export interface ApiValidationError {
+  message: string;
+  /** The activity the diagnostic is about, when the server can name one. */
+  activityId: string | null;
+  /** Stable identifier of the diagnostic, when it has one. */
+  code: string | null;
+}
+
 export interface ApiProblem {
   status: number;
   title: string;
   detail?: string;
   errors?: Record<string, string[]>;
+  /** Sent when publishing a workflow fails validation. */
+  validationErrors?: ApiValidationError[];
   raw?: unknown;
 }
