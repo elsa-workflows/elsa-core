@@ -2,14 +2,12 @@ using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
-using Elsa.Tenants.Options;
 using Elsa.Workflows;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Stores;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Elsa.Workflows.Runtime.UnitTests.Services;
@@ -96,7 +94,6 @@ public class DefaultActivityExecutionManagerTenancyOffDeleteTests
     {
         var services = new ServiceCollection();
         services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
-        services.Configure<TenantsOptions>(options => options.IsEnabled = false);
         services.AddMemoryStore<ActivityExecutionRecord, MemoryActivityExecutionStore>();
         services.AddScoped<IActivityExecutionStore>(sp => sp.GetRequiredService<MemoryActivityExecutionStore>());
         services.AddScoped<IActivityExecutionManager, DefaultActivityExecutionManager>();
@@ -110,7 +107,9 @@ public class DefaultActivityExecutionManagerTenancyOffDeleteTests
         Assert.IsType<DefaultTenantAccessor>(accessor);
         Assert.Null(accessor.Tenant);
         Assert.Equal(Tenant.DefaultTenantId, accessor.TenantId);
-        Assert.False(services.GetRequiredService<IOptions<TenantsOptions>>().Value.IsEnabled);
+        Assert.Null(services.GetService<ITenancyStatus>());
+        using var scope = services.CreateScope();
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IActivityExecutionManager>());
     }
 
     private static ActivityExecutionRecord Record(string id, string? tenantId) =>

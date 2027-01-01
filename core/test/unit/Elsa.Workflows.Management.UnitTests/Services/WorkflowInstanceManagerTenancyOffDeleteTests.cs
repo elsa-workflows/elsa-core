@@ -2,7 +2,6 @@ using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
-using Elsa.Tenants.Options;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Contracts;
@@ -13,7 +12,6 @@ using Elsa.Workflows.Management.Services;
 using Elsa.Workflows.Management.Stores;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Elsa.Workflows.Management.UnitTests.Services;
@@ -106,7 +104,6 @@ public class WorkflowInstanceManagerTenancyOffDeleteTests
     {
         var services = new ServiceCollection();
         services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
-        services.Configure<TenantsOptions>(options => options.IsEnabled = false);
         services.AddMemoryStore<WorkflowInstance, MemoryWorkflowInstanceStore>();
         services.AddScoped<IWorkflowInstanceStore>(sp => sp.GetRequiredService<MemoryWorkflowInstanceStore>());
         services.AddScoped<IWorkflowInstanceManager, WorkflowInstanceManager>();
@@ -124,7 +121,9 @@ public class WorkflowInstanceManagerTenancyOffDeleteTests
         Assert.IsType<DefaultTenantAccessor>(accessor);
         Assert.Null(accessor.Tenant);
         Assert.Equal(Tenant.DefaultTenantId, accessor.TenantId);
-        Assert.False(services.GetRequiredService<IOptions<TenantsOptions>>().Value.IsEnabled);
+        Assert.Null(services.GetService<ITenancyStatus>());
+        using var scope = services.CreateScope();
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IWorkflowInstanceManager>());
     }
 
     private static WorkflowInstance Instance(string id, string? tenantId) =>

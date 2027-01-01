@@ -56,6 +56,7 @@ public class TenantsFeature(IModule serviceConfiguration) : FeatureBase(serviceC
     {
         Services.Configure(MultitenancyOptions);
         Services.Configure<TenantsOptions>(options => options.IsEnabled = true);
+        Services.AddSingleton<ITenancyStatus, OptionsTenancyStatus>();
 
         Services
             .AddScoped<DefaultTenantResolverPipelineInvoker>()

@@ -33,6 +33,7 @@ public class TenantsFeature : IShellFeature
     {
         // Matches the classic TenantsFeature: persistence reads this flag to apply tenant query filters and stamp tenant IDs.
         services.Configure<TenantsOptions>(options => options.IsEnabled = true);
+        services.AddSingleton<ITenancyStatus, OptionsTenancyStatus>();
 
         services
             .AddHostedService<SetupMediatorPipelines>()

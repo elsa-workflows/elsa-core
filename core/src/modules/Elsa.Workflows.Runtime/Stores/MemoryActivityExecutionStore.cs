@@ -1,12 +1,10 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
-using Elsa.Tenants.Options;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.OrderDefinitions;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace Elsa.Workflows.Runtime.Stores;
 
@@ -41,14 +39,14 @@ public class MemoryActivityExecutionStore : IActivityExecutionStore
 
     /// <summary>
     /// Initializes the store with ambient tenant isolation and the host tenancy switch.
-    /// This constructor is not in a released package; adding <paramref name="tenantsOptions"/> is an in-place DI ctor.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and delete ownership is not enforced.
     /// </summary>
     [ActivatorUtilitiesConstructor]
     public MemoryActivityExecutionStore(
         MemoryStore<ActivityExecutionRecord> store,
         ITenantAccessor tenantAccessor,
-        IOptions<TenantsOptions> tenantsOptions)
-        : this(store, tenantAccessor, tenantsOptions.Value.IsEnabled)
+        ITenancyStatus? tenancyStatus = null)
+        : this(store, tenantAccessor, tenancyStatus?.IsEnabled == true)
     {
     }
 

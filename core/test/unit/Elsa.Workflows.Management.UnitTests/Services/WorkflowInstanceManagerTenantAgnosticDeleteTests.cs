@@ -1,7 +1,6 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Mediator.Contracts;
-using Elsa.Tenants.Options;
 using Elsa.Testing.Shared.Multitenancy;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
@@ -9,7 +8,6 @@ using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Management.Notifications;
 using Elsa.Workflows.Management.Services;
 using Elsa.Workflows.Management.Stores;
-using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Elsa.Workflows.Management.UnitTests.Services;
@@ -308,5 +306,10 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
     }
 
-    private static IOptions<TenantsOptions> TenancyOn { get; } = Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true });
+    private static ITenancyStatus TenancyOn { get; } = new EnabledTenancyStatus();
+
+    private sealed class EnabledTenancyStatus : ITenancyStatus
+    {
+        public bool IsEnabled => true;
+    }
 }

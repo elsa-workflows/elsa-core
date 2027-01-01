@@ -12,7 +12,6 @@ using Elsa.Features.Abstractions;
 using Elsa.Features.Attributes;
 using Elsa.Features.Services;
 using Elsa.Mediator.Contracts;
-using Elsa.Tenants.Options;
 using Elsa.Workflows.Features;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Contracts;
@@ -340,7 +339,6 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
             options.Channels.AddRange(WorkflowDispatcherChannels.Values);
         });
         Services.TryAddSingleton(TimeProvider.System);
-        Services.AddOptions<TenantsOptions>();
         Services.AddGracefulShutdownOptions(GracefulShutdown);
 
         // Graceful-shutdown core (US1 — quiescence machinery).

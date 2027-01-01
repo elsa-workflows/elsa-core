@@ -1,14 +1,12 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Mediator.Contracts;
-using Elsa.Tenants.Options;
 using Elsa.Testing.Shared.Multitenancy;
 using Elsa.Workflows;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Notifications;
 using Elsa.Workflows.Runtime.Stores;
-using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Elsa.Workflows.Runtime.UnitTests.Services;
@@ -118,5 +116,10 @@ public class DefaultActivityExecutionManagerTests
             StartedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
         };
 
-    private static IOptions<TenantsOptions> TenancyOn { get; } = Microsoft.Extensions.Options.Options.Create(new TenantsOptions { IsEnabled = true });
+    private static ITenancyStatus TenancyOn { get; } = new EnabledTenancyStatus();
+
+    private sealed class EnabledTenancyStatus : ITenancyStatus
+    {
+        public bool IsEnabled => true;
+    }
 }

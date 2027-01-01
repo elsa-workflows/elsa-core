@@ -3,13 +3,11 @@ using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Extensions;
-using Elsa.Tenants.Options;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Exceptions;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace Elsa.Workflows.Management.Stores;
 
@@ -32,11 +30,11 @@ public class MemoryWorkflowInstanceStore : IWorkflowInstanceStore
 
     /// <summary>
     /// Initializes the store with ambient tenant isolation and the host tenancy switch.
-    /// This constructor is not in a released package; adding <paramref name="tenantsOptions"/> is an in-place DI ctor.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and delete ownership is not enforced.
     /// </summary>
     [ActivatorUtilitiesConstructor]
-    public MemoryWorkflowInstanceStore(MemoryStore<WorkflowInstance> store, ITenantAccessor tenantAccessor, IOptions<TenantsOptions> tenantsOptions)
-        : this(store, tenantAccessor, tenantsOptions.Value.IsEnabled)
+    public MemoryWorkflowInstanceStore(MemoryStore<WorkflowInstance> store, ITenantAccessor tenantAccessor, ITenancyStatus? tenancyStatus = null)
+        : this(store, tenantAccessor, tenancyStatus?.IsEnabled == true)
     {
     }
 

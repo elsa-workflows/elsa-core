@@ -7,6 +7,7 @@ using Elsa.Persistence.EFCore.EntityHandlers;
 using Elsa.Persistence.EFCore.Extensions;
 using Elsa.Persistence.EFCore.Modules.Management;
 using Elsa.Persistence.EFCore.Modules.Runtime;
+using Elsa.Features.Services;
 using Elsa.Persistence.EFCore.Sqlite;
 using Elsa.Tenants.Options;
 using Elsa.Workflows;
@@ -26,6 +27,8 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using NSubstitute;
+using ModuleTenantsFeature = Elsa.Tenants.Features.TenantsFeature;
+using ShellTenantsFeature = Elsa.Tenants.ShellFeatures.TenantsFeature;
 
 namespace Elsa.Persistence.EFCore.UnitTests;
 
@@ -134,12 +137,15 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
         Assert.Empty(await harness.ListActivityIdsIgnoringFiltersAsync());
     }
 
-    [Fact(DisplayName = "With EF tenancy on, a named tenant cannot BulkDelete * or another tenant's instances")]
-    public async Task BulkDeleteAsync_WhenTenancyOn_NamedTenantDoesNotDeleteAgnosticOrForeignRows()
+    [Theory(DisplayName = "With TenantsFeature, a named tenant cannot BulkDelete * or another tenant's instances")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BulkDeleteAsync_WhenTenancyOn_NamedTenantDoesNotDeleteAgnosticOrForeignRows(bool useShellTenantsFeature)
     {
-        await using var harness = await EfHarness.CreateAsync(tenancyEnabled: true);
+        await using var harness = await EfHarness.CreateAsync(tenancyEnabled: true, useShellTenantsFeature);
 
         // Arrange
+        Assert.True(harness.Services.GetRequiredService<ITenancyStatus>().IsEnabled);
         await harness.SeedInstanceAsync("i-own", "tenant-a");
         await harness.SeedInstanceAsync("i-star", Tenant.AgnosticTenantId);
         await harness.SeedInstanceAsync("i-other", "tenant-b");
@@ -172,7 +178,7 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
 
         public ServiceProvider Services { get; }
 
-        public static async Task<EfHarness> CreateAsync(bool tenancyEnabled = false)
+        public static async Task<EfHarness> CreateAsync(bool tenancyEnabled = false, bool useShellTenantsFeature = false)
         {
             var managementPath = Path.Join(Path.GetTempPath(), $"elsa-tenancy-off-mgmt-{Guid.NewGuid():N}.db");
             var runtimePath = Path.Join(Path.GetTempPath(), $"elsa-tenancy-off-rt-{Guid.NewGuid():N}.db");
@@ -181,7 +187,14 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
             var services = new ServiceCollection();
             services.AddLogging();
             services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
-            services.Configure<TenantsOptions>(options => options.IsEnabled = tenancyEnabled);
+            if (tenancyEnabled)
+            {
+                RegisterTenantsFeature(services, useShellTenantsFeature);
+            }
+            else
+            {
+                services.Configure<TenantsOptions>(options => options.IsEnabled = false);
+            }
             services.AddScoped<IEntitySavingHandler, ApplyTenantId>();
             services.AddScoped<IEntityModelCreatingHandler, SetTenantIdFilter>();
             services.AddSqliteEntityModelCreatingHandlers();
@@ -246,6 +259,20 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
             Assert.Null(accessor.Tenant);
             Assert.Equal(Tenant.DefaultTenantId, accessor.TenantId);
             Assert.False(Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<TenantsOptions>>().Value.IsEnabled);
+            Assert.Null(Services.GetService<ITenancyStatus>());
+        }
+
+        private static void RegisterTenantsFeature(IServiceCollection services, bool useShellTenantsFeature)
+        {
+            if (useShellTenantsFeature)
+            {
+                new ShellTenantsFeature().ConfigureServices(services);
+                return;
+            }
+
+            var module = Substitute.For<IModule>();
+            module.Services.Returns(services);
+            new ModuleTenantsFeature(module).Apply();
         }
 
         public async Task SeedInstanceAsync(string id, string? tenantId)

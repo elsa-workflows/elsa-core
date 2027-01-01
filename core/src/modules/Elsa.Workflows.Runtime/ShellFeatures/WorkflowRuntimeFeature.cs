@@ -9,7 +9,6 @@ using Elsa.Common.Serialization;
 using Elsa.Common;
 using Elsa.Extensions;
 using Elsa.Mediator.Contracts;
-using Elsa.Tenants.Options;
 using Elsa.Workflows.CommitStates;
 using Elsa.Workflows.Management.Contracts;
 using Elsa.Workflows.Management.Services;
@@ -230,7 +229,6 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
         });
         services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(ExecutionLogRecordingOptionsBinder.TryGetConfiguration(sp)));
         services.TryAddSingleton(TimeProvider.System);
-        services.AddOptions<TenantsOptions>();
         services.AddGracefulShutdownOptions(options =>
         {
             if (GracefulShutdown == null)

@@ -27,7 +27,6 @@ using Elsa.Workflows.Management.Options;
 using Elsa.Workflows.Management.Providers;
 using Elsa.Workflows.Management.Services;
 using Elsa.Workflows.Management.Stores;
-using Elsa.Tenants.Options;
 using Elsa.Workflows.Options;
 using Elsa.Workflows.Serialization.Serializers;
 using JetBrains.Annotations;
@@ -270,7 +269,6 @@ public class WorkflowManagementFeature(IModule module) : FeatureBase(module)
     /// <inheritdoc />
     public override void Apply()
     {
-        Services.AddOptions<TenantsOptions>();
         Services
              .AddMemoryStore<WorkflowDefinition, MemoryWorkflowDefinitionStore>()
              .AddMemoryStore<WorkflowInstance, MemoryWorkflowInstanceStore>()

@@ -1,11 +1,9 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Mediator.Contracts;
-using Elsa.Tenants.Options;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Notifications;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace Elsa.Workflows.Runtime;
 
@@ -25,26 +23,26 @@ public class DefaultActivityExecutionManager : IActivityExecutionManager
     /// </summary>
     [Obsolete("Use the constructor that accepts an ITenantAccessor. Removed in the next major version.")]
     public DefaultActivityExecutionManager(IActivityExecutionStore store, INotificationSender notificationSender)
-        : this(store, notificationSender, null!, Microsoft.Extensions.Options.Options.Create(new TenantsOptions()))
+        : this(store, notificationSender, null!)
     {
     }
 
     /// <summary>
     /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership
-    /// and <paramref name="tenantsOptions"/> for whether ownership is enforced.
-    /// This constructor is not in a released package; adding <paramref name="tenantsOptions"/> is an in-place change.
+    /// and <paramref name="tenancyStatus"/> for whether ownership is enforced.
+    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and ownership checks pass for every record.
     /// </summary>
     [ActivatorUtilitiesConstructor]
     public DefaultActivityExecutionManager(
         IActivityExecutionStore store,
         INotificationSender notificationSender,
         ITenantAccessor tenantAccessor,
-        IOptions<TenantsOptions> tenantsOptions)
+        ITenancyStatus? tenancyStatus = null)
     {
         this.store = store;
         this.notificationSender = notificationSender;
         this.tenantAccessor = tenantAccessor;
-        tenancyEnabled = tenantsOptions.Value.IsEnabled;
+        tenancyEnabled = tenancyStatus?.IsEnabled == true;
     }
 
     /// <inheritdoc />
