@@ -95,6 +95,8 @@ internal sealed class ElsaTokenValidatedHandler(
 
         // Refreshing continues the session, including the one derived for a token issued before sessions existed.
         if (!identity.HasClaim(x => x.Type == CustomClaimTypes.SessionId))
+        {
             identity.AddClaim(new(CustomClaimTypes.SessionId, session.Id));
+        }
     }
 }

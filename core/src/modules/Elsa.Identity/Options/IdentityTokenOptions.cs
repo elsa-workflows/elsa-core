@@ -77,9 +77,7 @@ public class IdentityTokenOptions
             if (context.Result?.Failure != null || context.Result?.None == true)
                 return;
 
-            var handler = context.HttpContext.RequestServices.GetService<ElsaTokenValidatedHandler>()
-                          ?? ActivatorUtilities.CreateInstance<ElsaTokenValidatedHandler>(context.HttpContext.RequestServices, this);
-
+            var handler = ActivatorUtilities.CreateInstance<ElsaTokenValidatedHandler>(context.HttpContext.RequestServices, this);
             await handler.ValidateAsync(context, requiredTokenUse);
         };
     }

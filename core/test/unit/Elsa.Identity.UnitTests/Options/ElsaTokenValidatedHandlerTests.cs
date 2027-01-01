@@ -153,6 +153,44 @@ public class ElsaTokenValidatedHandlerTests
         Assert.Equal(Tenant.DefaultTenantId, context.Principal?.FindFirst(TenantPrincipalClaims.BoundTenant)?.Value);
     }
 
+    [Fact]
+    public async Task ANonDiOptionsInstanceUsesItsOwnTenantIdClaimsTypeForBoundTenantBackfill()
+    {
+        // Arrange
+        const string customClaimType = "legacy_tenant_id";
+        var services = new ServiceCollection();
+        services.AddSingleton<IOptions<IdentityTokenOptions>>(MsOptions.Create(new IdentityTokenOptions
+        {
+            SigningKey = IdentityTokenTestConstants.SigningKey,
+            TenantIdClaimsType = CustomClaimTypes.TenantId
+        }));
+        services.AddSingleton(new SessionRevoker(
+            new MemoryRevokedSessionStore(new MemoryStore<RevokedSession>()),
+            new MutableSystemClock(),
+            MsOptions.Create(new IdentityTokenOptions())));
+        var provider = services.BuildServiceProvider();
+        Assert.Null(provider.GetService<ElsaTokenValidatedHandler>());
+
+        var identityOptions = new IdentityTokenOptions
+        {
+            SigningKey = IdentityTokenTestConstants.SigningKey,
+            TenantIdClaimsType = customClaimType
+        };
+        var jwtBearerOptions = new JwtBearerOptions();
+        identityOptions.ConfigureJwtBearerOptions(jwtBearerOptions, TokenUse.Access);
+
+        // Act
+        var context = await IdentityTokenOptionsTokenUseTests.InvokeOnTokenValidatedAsync(
+            jwtBearerOptions,
+            TokenUse.Access,
+            [new Claim(customClaimType, "tenant-a")],
+            provider);
+
+        // Assert
+        Assert.Null(context.Result?.Failure);
+        Assert.Equal("tenant-a", context.Principal?.FindFirst(TenantPrincipalClaims.BoundTenant)?.Value);
+    }
+
     private static JwtBearerOptions Configure(string requiredTokenUse, JwtBearerEvents? events = null)
     {
         var identityOptions = new IdentityTokenOptions
