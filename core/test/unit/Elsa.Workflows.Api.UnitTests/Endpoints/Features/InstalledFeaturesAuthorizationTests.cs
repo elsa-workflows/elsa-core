@@ -22,7 +22,7 @@ namespace Elsa.Workflows.Api.UnitTests.Endpoints.Features;
 /// permissions for, from anyone without that grant.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public class InstalledFeaturesAuthorizationTests : IAsyncLifetime
+public class InstalledFeaturesAuthorizationTests : FastEndpointsHostTests
 {
     private const string FeatureFullName = "Elsa.Secrets.SecretsFeature";
     private readonly WebApplication _app;
@@ -54,11 +54,10 @@ public class InstalledFeaturesAuthorizationTests : IAsyncLifetime
         _app.UseFastEndpoints();
     }
 
-    public Task InitializeAsync() => _app.StartAsync();
+    public override Task InitializeAsync() => _app.StartAsync();
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         await _app.StopAsync();
         await _app.DisposeAsync();
     }

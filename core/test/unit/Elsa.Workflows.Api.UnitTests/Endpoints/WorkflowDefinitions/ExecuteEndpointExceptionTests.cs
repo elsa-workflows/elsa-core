@@ -20,7 +20,7 @@ using NSubstitute;
 namespace Elsa.Workflows.Api.UnitTests.Endpoints.WorkflowDefinitions;
 
 [Collection(nameof(FastEndpointsCollection))]
-public class ExecuteEndpointExceptionTests : IAsyncLifetime
+public class ExecuteEndpointExceptionTests : FastEndpointsHostTests
 {
     private const string Path = "/workflow-definitions/{0}/execute";
     private const string ExecutePermission = "workflows/definitions:execute";
@@ -28,7 +28,7 @@ public class ExecuteEndpointExceptionTests : IAsyncLifetime
     private WebApplication _app = null!;
     private bool _wasSecurityEnabled;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         _wasSecurityEnabled = EndpointSecurityOptions.SecurityIsEnabled;
         EndpointSecurityOptions.SecurityIsEnabled = true;
@@ -74,10 +74,9 @@ public class ExecuteEndpointExceptionTests : IAsyncLifetime
         }
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
         EndpointSecurityOptions.SecurityIsEnabled = _wasSecurityEnabled;
-        FastEndpointsResolver.Reset();
         await _app.StopAsync();
         await _app.DisposeAsync();
     }

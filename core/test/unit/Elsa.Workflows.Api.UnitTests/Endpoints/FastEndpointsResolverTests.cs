@@ -9,7 +9,7 @@ using NSubstitute;
 namespace Elsa.Workflows.Api.UnitTests.Endpoints;
 
 /// <summary>
-/// Pins the cleanup the classes in <see cref="FastEndpointsCollection"/> depend on, in the one order that used to fail:
+/// Pins the cleanup <see cref="FastEndpointsHostTests"/> applies, in the one order that used to fail:
 /// an endpoint host runs and is disposed, and only then is an endpoint created through the factory.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]

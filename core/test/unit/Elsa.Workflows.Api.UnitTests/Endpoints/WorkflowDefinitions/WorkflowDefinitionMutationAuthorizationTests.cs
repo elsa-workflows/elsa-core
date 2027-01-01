@@ -18,7 +18,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Elsa.Workflows.Api.UnitTests.Endpoints.WorkflowDefinitions;
 
 [Collection(nameof(FastEndpointsCollection))]
-public class WorkflowDefinitionMutationAuthorizationTests : IAsyncLifetime
+public class WorkflowDefinitionMutationAuthorizationTests : FastEndpointsHostTests
 {
     private const string Permission = "workflows/definitions:write,workflows/definitions:delete,workflows/definitions/versions:delete,workflows/definitions/versions:revert,workflows/definitions:publish,workflows/definitions:retract";
     private readonly LatestFirstStore _store = new();
@@ -26,7 +26,7 @@ public class WorkflowDefinitionMutationAuthorizationTests : IAsyncLifetime
     private AuthorizationTestHost _host = null!;
     private ManagementOptions _managementOptions = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         _host = await AuthorizationTestHost.StartAsync<WorkflowsApiFeature>(
             type => type.Namespace?.StartsWith("Elsa.Workflows.Api.Endpoints.WorkflowDefinitions.", StringComparison.Ordinal) == true,
@@ -39,9 +39,8 @@ public class WorkflowDefinitionMutationAuthorizationTests : IAsyncLifetime
             });
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         await _host.DisposeAsync();
     }
 

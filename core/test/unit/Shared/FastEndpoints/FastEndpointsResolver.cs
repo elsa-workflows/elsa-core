@@ -10,7 +10,8 @@ namespace Elsa.UnitTests.Shared;
 /// <see cref="ObjectDisposedException"/> for whatever touches it next. <c>Factory.Create</c> does: it only installs a
 /// resolver of its own when none is set.
 ///
-/// A test class that starts an endpoint host therefore calls <see cref="Reset"/> when it disposes that host.
+/// A test class that starts an endpoint host therefore inherits <see cref="FastEndpointsHostTests"/>, which calls
+/// <see cref="Reset"/> when it disposes that host.
 /// </summary>
 /// <remarks>
 /// Linked into the test projects that need it rather than living in <c>Elsa.Testing.Shared</c>: that library also

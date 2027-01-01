@@ -94,6 +94,7 @@ public class DefaultActivityExecutionManagerTenancyOffDeleteTests
     {
         var services = new ServiceCollection();
         services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
+        services.AddSingleton<ITenancyStatus>(_ => new DisabledTenancyStatus());
         services.AddMemoryStore<ActivityExecutionRecord, MemoryActivityExecutionStore>();
         services.AddScoped<IActivityExecutionStore>(sp => sp.GetRequiredService<MemoryActivityExecutionStore>());
         services.AddScoped<IActivityExecutionManager, DefaultActivityExecutionManager>();
@@ -107,9 +108,14 @@ public class DefaultActivityExecutionManagerTenancyOffDeleteTests
         Assert.IsType<DefaultTenantAccessor>(accessor);
         Assert.Null(accessor.Tenant);
         Assert.Equal(Tenant.DefaultTenantId, accessor.TenantId);
-        Assert.Null(services.GetService<ITenancyStatus>());
+        Assert.False(services.GetRequiredService<ITenancyStatus>().IsEnabled);
         using var scope = services.CreateScope();
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<IActivityExecutionManager>());
+    }
+
+    private sealed class DisabledTenancyStatus : ITenancyStatus
+    {
+        public bool IsEnabled => false;
     }
 
     private static ActivityExecutionRecord Record(string id, string? tenantId) =>

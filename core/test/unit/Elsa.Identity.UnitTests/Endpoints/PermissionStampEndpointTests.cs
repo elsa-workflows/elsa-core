@@ -23,19 +23,19 @@ namespace Elsa.Identity.UnitTests.Endpoints;
 /// Access-token validation re-checks the permission stamp against the user's current grants.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public sealed class PermissionStampEndpointTests : IAsyncLifetime
+public sealed class PermissionStampEndpointTests : FastEndpointsHostTests
 {
     private static readonly User Reader = new() { Id = "reader-id", Name = "reader", Roles = ["reader"] };
     private WebApplication _app = null!;
     private HttpClient _client = null!;
     private MemoryStore<Role> _roles = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         (_app, _client, _roles) = await PermissionStampEndpointHost.StartAsync(Reader, stampEnabled: true);
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
         await PermissionStampEndpointHost.StopAsync(_app, _client);
     }
@@ -72,19 +72,19 @@ public sealed class PermissionStampEndpointTests : IAsyncLifetime
 /// With the stamp off, emptying a role's permissions does not change an already-issued access token.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public sealed class PermissionStampDisabledEndpointTests : IAsyncLifetime
+public sealed class PermissionStampDisabledEndpointTests : FastEndpointsHostTests
 {
     private static readonly User Reader = new() { Id = "reader-id", Name = "reader", Roles = ["reader"] };
     private WebApplication _app = null!;
     private HttpClient _client = null!;
     private MemoryStore<Role> _roles = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         (_app, _client, _roles) = await PermissionStampEndpointHost.StartAsync(Reader, stampEnabled: false);
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
         await PermissionStampEndpointHost.StopAsync(_app, _client);
     }
@@ -150,7 +150,6 @@ file static class PermissionStampEndpointHost
 
     public static async Task StopAsync(WebApplication app, HttpClient client)
     {
-        FastEndpointsResolver.Reset();
         client.Dispose();
         await app.StopAsync();
         await app.DisposeAsync();

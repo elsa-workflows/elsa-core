@@ -24,7 +24,7 @@ namespace Elsa.Workflows.Api.UnitTests.Endpoints.WorkflowDefinitions;
 /// definition and leave the first tenant's definition unchanged.
 /// </summary>
 [Collection(nameof(FastEndpointsCollection))]
-public class ImportAcrossTenantsTests : IAsyncLifetime
+public class ImportAcrossTenantsTests : FastEndpointsHostTests
 {
     private const string WritePermission = "workflows/definitions:write";
     private const string ExportedVersionId = "exported-version-id";
@@ -41,7 +41,7 @@ public class ImportAcrossTenantsTests : IAsyncLifetime
         _store = new MemoryWorkflowDefinitionStore(new MemoryStore<WorkflowDefinition>(), _tenantAccessor);
     }
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
         _host = await AuthorizationTestHost.StartAsync<WorkflowsApiFeature>(
             type => type.Namespace is "Elsa.Workflows.Api.Endpoints.WorkflowDefinitions.Import"
@@ -54,9 +54,8 @@ public class ImportAcrossTenantsTests : IAsyncLifetime
             });
     }
 
-    public async Task DisposeAsync()
+    protected override async Task DisposeHostAsync()
     {
-        FastEndpointsResolver.Reset();
         await _host.DisposeAsync();
     }
 

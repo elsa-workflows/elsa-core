@@ -261,6 +261,7 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
             else
             {
                 services.Configure<TenantsOptions>(options => options.IsEnabled = false);
+                services.TryAddTenancyStatus();
             }
             services.AddScoped<IEntitySavingHandler, ApplyTenantId>();
             services.AddScoped<IEntityModelCreatingHandler, SetTenantIdFilter>();
@@ -326,7 +327,7 @@ public class OwnedDeletesOnSingleTenantHostsEfTests
             Assert.Null(accessor.Tenant);
             Assert.Equal(Tenant.DefaultTenantId, accessor.TenantId);
             Assert.False(Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<TenantsOptions>>().Value.IsEnabled);
-            Assert.Null(Services.GetService<ITenancyStatus>());
+            Assert.False(Services.GetRequiredService<ITenancyStatus>().IsEnabled);
         }
 
         private static void RegisterTenantsFeature(IServiceCollection services, bool useShellTenantsFeature)
