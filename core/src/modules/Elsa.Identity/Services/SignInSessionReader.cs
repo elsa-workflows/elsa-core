@@ -44,27 +44,8 @@ public static class SignInSessionReader
     /// </summary>
     public static DateTimeOffset GetSessionExpiresAt(ClaimsIdentity refreshTokenIdentity)
     {
-        var sessionExpiresAtValue = refreshTokenIdentity.FindFirst(CustomClaimTypes.SessionExpiresAt)?.Value;
-        DateTimeOffset sessionExpiresAt;
-        if (long.TryParse(sessionExpiresAtValue, NumberStyles.None, CultureInfo.InvariantCulture, out var sessionExpiresAtSeconds))
-        {
-            sessionExpiresAt = DateTimeOffset.FromUnixTimeSeconds(sessionExpiresAtSeconds);
-        }
-        else
-        {
-            sessionExpiresAt = DateTimeOffset.MinValue;
-        }
-
-        var tokenExpiresAtValue = refreshTokenIdentity.FindFirst(JwtRegisteredClaimNames.Exp)?.Value;
-        DateTimeOffset tokenExpiresAt;
-        if (long.TryParse(tokenExpiresAtValue, NumberStyles.None, CultureInfo.InvariantCulture, out var tokenExpiresAtSeconds))
-        {
-            tokenExpiresAt = DateTimeOffset.FromUnixTimeSeconds(tokenExpiresAtSeconds);
-        }
-        else
-        {
-            tokenExpiresAt = DateTimeOffset.MinValue;
-        }
+        var sessionExpiresAt = ReadUnixSeconds(refreshTokenIdentity, CustomClaimTypes.SessionExpiresAt);
+        var tokenExpiresAt = ReadUnixSeconds(refreshTokenIdentity, JwtRegisteredClaimNames.Exp);
 
         if (sessionExpiresAt > tokenExpiresAt)
         {
@@ -72,5 +53,16 @@ public static class SignInSessionReader
         }
 
         return tokenExpiresAt;
+    }
+
+    private static DateTimeOffset ReadUnixSeconds(ClaimsIdentity identity, string claimType)
+    {
+        var value = identity.FindFirst(claimType)?.Value;
+        if (long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
+        {
+            return DateTimeOffset.FromUnixTimeSeconds(seconds);
+        }
+
+        return DateTimeOffset.MinValue;
     }
 }
