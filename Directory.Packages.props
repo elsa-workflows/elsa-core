@@ -221,6 +221,7 @@
         <PackageVersion Include="xunit.assert" Version="2.9.3"/>
         <PackageVersion Include="xunit.extensibility.core" Version="2.9.3"/>
         <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="All"/>
+        <PackageVersion Include="YamlDotNet" Version="18.1.2" />
         <PackageVersion Include="Yarp.ReverseProxy" Version="2.3.0"/>
     </ItemGroup>
 </Project>
