@@ -53,13 +53,10 @@ public class DefaultDashboardProvider(
         var unauthorized = DashboardCapabilityStatus.Unauthorized;
         var unavailable = new DashboardCapabilityStatus(DashboardCapabilityStatus.Unavailable.Status, "Some sources are unavailable; figures would be incomplete");
         var mergeInput = new OverviewMergeInput(contributions, skipped, failed, canRead);
-        var merged = new MergedOverviewSections();
-
-        foreach (var rule in OverviewSectionRules(unauthorized, unavailable))
-        {
-            rule.Apply(mergeInput, merged);
-        }
-
+        var runtime = MergeSection(mergeInput, new OverviewSectionRule<DashboardRuntimeStatus>(Select: x => x.Runtime, Permission: x => x.Runtime, IsFailed: x => x.Capability.Status == unavailable.Status || x.Status == DashboardRuntimeStatusKeys.Unavailable, Merge: MergeRuntime, Denied: new() { Capability = unauthorized }, Unavailable: new() { Capability = unavailable }));
+        var workflowInstances = MergeSection(mergeInput, new OverviewSectionRule<DashboardWorkflowInstanceMetrics>(Select: x => x.WorkflowInstances, Permission: x => x.WorkflowInstances, IsFailed: x => x.Capability.Status == unavailable.Status, Merge: MergeWorkflowMetrics, Denied: new() { Capability = unauthorized }, Unavailable: new() { Capability = unavailable }));
+        var structuredLogs = MergeSection(mergeInput, new OverviewSectionRule<DashboardStructuredLogSummary>(Select: x => Installed(x.Diagnostics?.StructuredLogs, y => y.Capability), Permission: x => x.StructuredLogs, IsFailed: x => x.Capability.Status == unavailable.Status, Merge: FirstOrNew, Denied: new() { Capability = unauthorized }, Unavailable: new() { Capability = unavailable }));
+        var consoleLogs = MergeSection(mergeInput, new OverviewSectionRule<DashboardConsoleLogSummary>(Select: x => Installed(x.Diagnostics?.ConsoleLogs, y => y.Capability), Permission: x => x.ConsoleLogs, IsFailed: x => x.Capability.Status == unavailable.Status, Merge: FirstOrNew, Denied: new() { Capability = unauthorized }, Unavailable: new() { Capability = unavailable }));
         var metrics = contributions.SelectMany(x => x.Contribution.Metrics).Where(x => canRead(x.Permission)).OrderBy(x => x.Order).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
         var panels = contributions.SelectMany(x => x.Contribution.Panels).Where(x => canRead(x.Permission)).OrderBy(x => x.Order).ThenBy(x => x.Id, StringComparer.Ordinal).ToList();
 
@@ -75,12 +72,12 @@ public class DefaultDashboardProvider(
         {
             BackendName = withheld ? null : environment.ApplicationName,
             EnvironmentName = withheld ? null : environment.EnvironmentName,
-            Runtime = Section(merged.Runtime),
-            WorkflowInstances = Section(merged.WorkflowInstances),
+            Runtime = Section(runtime),
+            WorkflowInstances = Section(workflowInstances),
             Diagnostics = new()
             {
-                StructuredLogs = Section(merged.StructuredLogs),
-                ConsoleLogs = Section(merged.ConsoleLogs)
+                StructuredLogs = Section(structuredLogs),
+                ConsoleLogs = Section(consoleLogs)
             },
             Metrics = metrics,
             Panels = panels,
@@ -299,63 +296,6 @@ public class DefaultDashboardProvider(
     }
 
     /// <summary>
-    /// One row per overview section: how to read it from a contribution, which permission guards it, when a readable
-    /// contribution has failed, and how to combine the rest. Applied in this order, matching the previous call sites.
-    /// </summary>
-    private static IReadOnlyList<IOverviewSectionRule> OverviewSectionRules(
-        DashboardCapabilityStatus unauthorized,
-        DashboardCapabilityStatus unavailable)
-    {
-        return
-        [
-            new OverviewSectionRule<DashboardRuntimeStatus>(
-                Select: x => x.Runtime,
-                Permission: x => x.Runtime,
-                IsFailed: x => x.Capability.Status == unavailable.Status || x.Status == DashboardRuntimeStatusKeys.Unavailable,
-                Merge: MergeRuntime,
-                Denied: new() { Capability = unauthorized },
-                Unavailable: new() { Capability = unavailable },
-                Assign: (sections, section) =>
-                {
-                    sections.Runtime = section;
-                }),
-            new OverviewSectionRule<DashboardWorkflowInstanceMetrics>(
-                Select: x => x.WorkflowInstances,
-                Permission: x => x.WorkflowInstances,
-                IsFailed: x => x.Capability.Status == unavailable.Status,
-                Merge: MergeWorkflowMetrics,
-                Denied: new() { Capability = unauthorized },
-                Unavailable: new() { Capability = unavailable },
-                Assign: (sections, section) =>
-                {
-                    sections.WorkflowInstances = section;
-                }),
-            new OverviewSectionRule<DashboardStructuredLogSummary>(
-                Select: x => Installed(x.Diagnostics?.StructuredLogs, y => y.Capability),
-                Permission: x => x.StructuredLogs,
-                IsFailed: x => x.Capability.Status == unavailable.Status,
-                Merge: FirstOrNew,
-                Denied: new() { Capability = unauthorized },
-                Unavailable: new() { Capability = unavailable },
-                Assign: (sections, section) =>
-                {
-                    sections.StructuredLogs = section;
-                }),
-            new OverviewSectionRule<DashboardConsoleLogSummary>(
-                Select: x => Installed(x.Diagnostics?.ConsoleLogs, y => y.Capability),
-                Permission: x => x.ConsoleLogs,
-                IsFailed: x => x.Capability.Status == unavailable.Status,
-                Merge: FirstOrNew,
-                Denied: new() { Capability = unauthorized },
-                Unavailable: new() { Capability = unavailable },
-                Assign: (sections, section) =>
-                {
-                    sections.ConsoleLogs = section;
-                })
-        ];
-    }
-
-    /// <summary>
     /// Merges the contributions to one overview section by one rule, per contribution. Contributions the caller may not
     /// read are ignored. If any contribution the caller may read failed (it reported <see cref="OverviewSectionRule{T}.IsFailed"/>, or its
     /// contributor declared the section and returned nothing), the section is <see cref="OverviewSectionRule{T}.Unavailable"/> with no
@@ -370,11 +310,7 @@ public class DefaultDashboardProvider(
             .Select(x => (Section: rule.Select(x.Contribution), Permission: x.Declared == null ? null : rule.Permission(x.Declared)))
             .Where(x => x.Section != null)
             .ToList();
-
-        // Filter readable.
         var readable = supplied.Where(x => input.CanRead(x.Permission)).Select(x => x.Section!).ToList();
-
-        // Detect readable failure.
         var readableFailure = readable.Any(rule.IsFailed)
             || input.Failed.Any(x => rule.Permission(x) is { } permission && input.CanRead(permission));
 
@@ -383,13 +319,12 @@ public class DefaultDashboardProvider(
             return new(rule.Unavailable, rule.Denied, false);
         }
 
-        // Merge.
         if (readable.Count > 0)
         {
             return new(rule.Merge(readable), rule.Denied, true);
         }
 
-        // Deny. An empty readable set that nobody supplied or declared is merged, not denied, so a missing module stays NotInstalled.
+        // An empty readable set that nobody supplied or declared is merged, not denied, so a missing module stays NotInstalled.
         var wasWithheld = supplied.Count > 0 || input.Skipped.Concat(input.Failed).Any(x => rule.Permission(x) != null);
 
         return new(wasWithheld ? rule.Denied : rule.Merge(readable), rule.Denied, false);
@@ -404,22 +339,8 @@ public class DefaultDashboardProvider(
         IReadOnlyCollection<DashboardOverviewPermissions> Failed,
         Func<DashboardPermission?, bool> CanRead);
 
-    private sealed class MergedOverviewSections
-    {
-        public OverviewSection<DashboardRuntimeStatus> Runtime { get; set; } = null!;
-        public OverviewSection<DashboardWorkflowInstanceMetrics> WorkflowInstances { get; set; } = null!;
-        public OverviewSection<DashboardStructuredLogSummary> StructuredLogs { get; set; } = null!;
-        public OverviewSection<DashboardConsoleLogSummary> ConsoleLogs { get; set; } = null!;
-    }
-
-    private interface IOverviewSectionRule
-    {
-        void Apply(OverviewMergeInput input, MergedOverviewSections sections);
-    }
-
     /// <summary>
-    /// Selector, permission accessor, failure predicate and merge for one overview section. <see cref="Assign"/> stores
-    /// the typed result; the four sections differ in T, so the table is non-generic at the call site.
+    /// Selector, permission accessor, failure predicate and merge for one overview section.
     /// </summary>
     private sealed record OverviewSectionRule<T>(
         Func<DashboardOverviewContribution, T?> Select,
@@ -427,15 +348,8 @@ public class DefaultDashboardProvider(
         Func<T, bool> IsFailed,
         Func<IReadOnlyCollection<T>, T> Merge,
         T Denied,
-        T Unavailable,
-        Action<MergedOverviewSections, OverviewSection<T>> Assign) : IOverviewSectionRule
-        where T : class
-    {
-        public void Apply(OverviewMergeInput input, MergedOverviewSections sections)
-        {
-            Assign(sections, MergeSection(input, this));
-        }
-    }
+        T Unavailable)
+        where T : class;
 
     // A diagnostics slice that reports NotInstalled was not supplied: every contribution carries both slices.
     private static T? Installed<T>(T? section, Func<T, DashboardCapabilityStatus> capability) where T : class =>
