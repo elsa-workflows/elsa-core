@@ -288,6 +288,29 @@ public sealed class DapperUserApplicationNameUniquenessMigrationTests : IDisposa
     }
 
     [Fact]
+    public async Task DeleteWithAnotherTenantsFilterDoesNotDeleteAmbientUsers()
+    {
+        MigrateUp(IdentityV3_13_Names);
+        InsertUser("user-a", "alice", "tenant-a");
+        InsertUser("user-b", "alice", "tenant-b");
+
+        var tenantAccessor = new RoleTestTenantAccessor();
+        var userStore = CreateUserStore(tenantAccessor);
+
+        using (tenantAccessor.PushContext(new Tenant { Id = "tenant-a" }))
+        {
+            await userStore.DeleteAsync(new() { TenantId = "tenant-b" });
+        }
+
+        Assert.Equal(
+            [
+                ("user-a", "alice", "tenant-a"),
+                ("user-b", "alice", "tenant-b")
+            ],
+            LoadUsers());
+    }
+
+    [Fact]
     public void RollingBackTheMigrationDropsTheIndexes()
     {
         MigrateUp(IdentityV3_13_Names);

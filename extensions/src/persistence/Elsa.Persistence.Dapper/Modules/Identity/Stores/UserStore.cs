@@ -46,8 +46,14 @@ internal class DapperUserStore(Store<UserRecord> store) : IUserStore
         query
             .Is(nameof(UserRecord.Id), filter.Id)
             .Is(nameof(UserRecord.Name), filter.Name)
-            .Is(nameof(UserRecord.TenantId), filter.TenantId)
             ;
+
+        // Bind as @FilterTenantId so it cannot collide with ApplyWriteTenantScope's @TenantId on delete/update.
+        if (filter.TenantId != null)
+        {
+            query.Sql.AppendLine($"and {query.Dialect.QuoteIdentifier(nameof(UserRecord.TenantId))} = @FilterTenantId");
+            query.Parameters.Add("@FilterTenantId", filter.TenantId);
+        }
     }
 
     private UserRecord Map(User source)

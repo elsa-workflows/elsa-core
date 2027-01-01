@@ -121,10 +121,10 @@ internal static class TenantNameIndexMigration
                 break;
         }
 
-        // Always CreateOne for our named unique index: no-op when it is ready, waits when the same build is
-        // still running. Skip only when uniqueness is already a different (TenantId, Name) unique index.
-        if (state == TenantNameIndexState.Missing
-            || string.Equals(GetIndexName(stateIndex), TenantNameIndexes.TenantIdNameUnique, StringComparison.Ordinal))
+        // CreateOne for our named unique index: no-op when that exact index is ready, waits when the same
+        // build is still running. Skip when uniqueness is already a different (TenantId, Name) unique index,
+        // or when TenantId_1_Name_1 exists with other keys.
+        if (state == TenantNameIndexState.Missing || IsReadyTenantNameUniqueIndex(stateIndex))
         {
             await CreateTenantNameUniqueIndexAsync(collection, indexBuilder, cancellationToken);
         }
@@ -188,6 +188,12 @@ internal static class TenantNameIndexMigration
                 TenantNameIndexes.TenantIdNameUnique);
         }
     }
+
+    private static bool IsReadyTenantNameUniqueIndex(BsonDocument? index) =>
+        index != null
+        && string.Equals(GetIndexName(index), TenantNameIndexes.TenantIdNameUnique, StringComparison.Ordinal)
+        && HasTenantIdNameKey(index, ascendingOnly: true)
+        && IsPlainUnique(index);
 
     private static Task CreateTenantNameUniqueIndexAsync<T>(IMongoCollection<T> collection, IndexKeysDefinitionBuilder<T> indexBuilder, CancellationToken cancellationToken) =>
         collection.Indexes.CreateOneAsync(
