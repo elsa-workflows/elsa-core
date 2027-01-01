@@ -42,4 +42,21 @@ public class MemoryWorkflowInstanceStoreTenantAgnosticTests
         Assert.Contains("i-t2", remainingIds);
         Assert.DoesNotContain("i-t1", remainingIds);
     }
+
+    [Fact(DisplayName = "With no ITenancyStatus, memory instance DeleteAsync does not remove * or foreign rows")]
+    public async Task DeleteAsync_WhenTenancyStatusMissing_DoesNotDeleteAgnosticOrForeignRows()
+    {
+        var backing = new MemoryStore<WorkflowInstance>();
+        backing.Save(new WorkflowInstance { Id = "i-own", TenantId = "tenant-a" }, x => x.Id);
+        backing.Save(new WorkflowInstance { Id = "i-star", TenantId = Tenant.AgnosticTenantId }, x => x.Id);
+        backing.Save(new WorkflowInstance { Id = "i-other", TenantId = "tenant-b" }, x => x.Id);
+        var store = new MemoryWorkflowInstanceStore(backing, new TestTenantAccessor("tenant-a"), tenancyStatus: null);
+
+        var deleted = await store.DeleteAsync(new WorkflowInstanceFilter());
+
+        Assert.Equal(1, deleted);
+        Assert.Null(backing.FindById("i-own"));
+        Assert.NotNull(backing.FindById("i-star"));
+        Assert.NotNull(backing.FindById("i-other"));
+    }
 }

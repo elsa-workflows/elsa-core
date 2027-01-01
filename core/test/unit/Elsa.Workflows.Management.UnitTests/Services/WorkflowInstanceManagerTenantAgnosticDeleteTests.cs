@@ -46,6 +46,23 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
     }
 
+    [Fact(DisplayName = "With no ITenancyStatus, a named tenant cannot delete a * instance")]
+    public async Task DeleteAsync_WhenTenancyStatusMissing_DoesNotDeleteAgnosticInstance()
+    {
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.FindManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IEnumerable<WorkflowInstance>>([new WorkflowInstance { Id = "i-star", TenantId = Tenant.AgnosticTenantId }]));
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, new TestTenantAccessor("tenant-a"));
+
+        var deleted = await manager.DeleteAsync(new() { Id = "i-star" });
+
+        Assert.False(deleted);
+        await store.DidNotReceive().DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
+    }
+
     [Fact(DisplayName = "DeleteAsync does not notify or delete a * instance for a named tenant")]
     public async Task DeleteAsync_NamedTenantDoesNotNotifyOrDeleteAgnosticInstance()
     {

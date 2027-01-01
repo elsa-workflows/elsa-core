@@ -1,5 +1,4 @@
 using CShells.Features;
-using Elsa.Tenants.Extensions;
 using Elsa.Workflows.Management.Stores;
 using Elsa.Platform.PackageManifest.Generator.Hints;
 using JetBrains.Annotations;
@@ -19,7 +18,6 @@ public class WorkflowInstancesFeature : IShellFeature
 {
     public void ConfigureServices(IServiceCollection services)
     {
-        services.TryAddTenancyStatus();
         services.AddScoped<IWorkflowInstanceStore, MemoryWorkflowInstanceStore>();
     }
 }

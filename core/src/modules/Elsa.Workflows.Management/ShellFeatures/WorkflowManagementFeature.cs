@@ -8,7 +8,6 @@ using Elsa.Common.Serialization;
 using Elsa.Expressions.Contracts;
 using Elsa.Extensions;
 using Elsa.Features.Attributes;
-using Elsa.Tenants.Extensions;
 using Elsa.Workflows.Features;
 using Elsa.Workflows.Management.Activities.WorkflowDefinitionActivity;
 using Elsa.Workflows.Management.Contracts;
@@ -87,8 +86,6 @@ public class WorkflowManagementFeature : IShellFeature
 
     public void ConfigureServices(IServiceCollection services)
     {
-        services.TryAddTenancyStatus();
-
         services
             .AddMemoryStore<WorkflowDefinition, MemoryWorkflowDefinitionStore>()
             .AddMemoryStore<WorkflowInstance, MemoryWorkflowInstanceStore>()

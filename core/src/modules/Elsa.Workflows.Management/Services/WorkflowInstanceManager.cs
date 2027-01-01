@@ -46,7 +46,7 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     /// <summary>
     /// Initializes a manager that consults <paramref name="tenantAccessor"/> for delete ownership
     /// and <paramref name="tenancyStatus"/> for whether ownership is enforced.
-    /// When <paramref name="tenancyStatus"/> is null, tenancy is off and ownership checks pass for every instance.
+    /// When <paramref name="tenancyStatus"/> is null, ownership is enforced. Only a registered status that reports false relaxes ownership.
     /// </summary>
     [ActivatorUtilitiesConstructor]
     public WorkflowInstanceManager(
@@ -66,7 +66,7 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
         this.workflowStateExtractor = workflowStateExtractor;
         this.workflowStateSerializer = workflowStateSerializer;
         this.tenantAccessor = tenantAccessor;
-        tenancyEnabled = tenancyStatus?.IsEnabled == true;
+        tenancyEnabled = tenancyStatus?.IsEnabled ?? true;
     }
 
     /// <inheritdoc />
