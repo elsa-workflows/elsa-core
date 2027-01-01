@@ -1,5 +1,6 @@
 using System.Text;
 using Confluent.Kafka;
+using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
 using Elsa.ServiceBus.Kafka.UIHints;
 using Elsa.Workflows;
@@ -79,18 +80,41 @@ public class ProduceMessage : CodeActivity
 
     private Headers CreateHeaders(ActivityExecutionContext context)
     {
-        var options = context.GetRequiredService<IOptions<KafkaOptions>>().Value;
+        return CreateHeaders(
+            context.GetRequiredService<IOptions<KafkaOptions>>().Value,
+            CorrelationId.GetOrDefault(context),
+            IsLocal.Get(context),
+            context.WorkflowExecutionContext.Id,
+            context.GetService<ITenantAccessor>());
+    }
+
+    /// <summary>
+    /// Builds Kafka headers for a produced message, using the tenant the instance is running as.
+    /// </summary>
+    internal static Headers CreateHeaders(
+        KafkaOptions options,
+        string? correlationId,
+        bool isLocal,
+        string workflowInstanceId,
+        ITenantAccessor? tenantAccessor)
+    {
         var headers = new Headers();
-        var correlationId = CorrelationId.GetOrDefault(context);
-        var isLocal = IsLocal.Get(context);
 
         if (!string.IsNullOrWhiteSpace(correlationId))
             headers.Add(options.CorrelationHeaderKey, Encoding.UTF8.GetBytes(correlationId));
 
         if (isLocal)
-            headers.Add(options.WorkflowInstanceIdHeaderKey, Encoding.UTF8.GetBytes(context.WorkflowExecutionContext.Id));
+            headers.Add(options.WorkflowInstanceIdHeaderKey, Encoding.UTF8.GetBytes(workflowInstanceId));
+
+        WriteTenantHeader(headers, options.TenantHeaderKey, tenantAccessor?.TenantId);
 
         return headers;
+    }
+
+    internal static void WriteTenantHeader(Headers headers, string headerKey, string? tenantId)
+    {
+        if (!string.IsNullOrEmpty(tenantId))
+            headers.Add(headerKey, Encoding.UTF8.GetBytes(tenantId));
     }
 
     private async Task<IProducer> CreateProducerAsync(ActivityExecutionContext context, ProducerDefinition producerDefinition)

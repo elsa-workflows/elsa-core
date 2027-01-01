@@ -1,1 +1,13 @@
-<Project />
+<Project>
+  <!-- Skip the spike packages until verify.sh has packed them into the local feed, so a plain restore succeeds. -->
+  <!-- dotnet pack writes Elsa.ReactStudio.Spike.<Version>.nupkg; the lowercase name covers SDKs that lowercase package file names. -->
+  <PropertyGroup>
+    <SpikePackagePath>$(MSBuildThisFileDirectory)artifacts/feed/Elsa.ReactStudio.Spike.$(Version).nupkg</SpikePackagePath>
+    <SpikePackagePathLowercase>$(MSBuildThisFileDirectory)artifacts/feed/elsa.reactstudio.spike.$(Version.ToLowerInvariant()).nupkg</SpikePackagePathLowercase>
+  </PropertyGroup>
+  <ItemGroup Condition="!Exists('$(SpikePackagePath)') and !Exists('$(SpikePackagePathLowercase)')">
+    <PackageReference Remove="Elsa.ReactStudio.Spike" />
+    <PackageReference Remove="Elsa.ReactStudio.Spike.Labels" />
+    <PackageReference Remove="Example.ReactStudio.Spike.Weather" />
+  </ItemGroup>
+</Project>

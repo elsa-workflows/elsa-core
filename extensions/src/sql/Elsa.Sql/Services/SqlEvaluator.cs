@@ -7,6 +7,7 @@ using Elsa.Extensions;
 using Elsa.Sql.Contracts;
 using Elsa.Sql.Models;
 using Elsa.Workflows;
+using Elsa.Workflows.Models;
 
 namespace Elsa.Sql.Services;
 
@@ -23,10 +24,20 @@ public class SqlEvaluator() : ISqlEvaluator
     private ExpressionExecutionContext expressionContext;
 
     /// <inheritdoc />
+    public Task<EvaluatedQuery> EvaluateAsync(
+        string expression,
+        ExpressionExecutionContext context,
+        ExpressionEvaluatorOptions options,
+        CancellationToken cancellationToken = default)
+        => EvaluateAsync(expression, context, options, client: null, connectionString: null, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<EvaluatedQuery> EvaluateAsync(
         string expression,
         ExpressionExecutionContext context,
         ExpressionEvaluatorOptions options,
+        string? client,
+        string? connectionString,
         CancellationToken cancellationToken = default)
     {
         if (!expression.Contains("{{")) return new EvaluatedQuery(expression);
@@ -35,9 +46,15 @@ public class SqlEvaluator() : ISqlEvaluator
         executionContext = context.GetWorkflowExecutionContext();
         activityContext = context.GetActivityExecutionContext();
 
+        // Prefer values passed by the caller, then in-memory Input<string> properties.
+        // If neither provides a value, read whatever the caller already stored in ActivityState.
+        // This is a read-only fallback: do not write Client or ConnectionString to state.
+        client ??= GetStringInput(activityContext, "Client");
+        connectionString ??= GetStringInput(activityContext, "ConnectionString");
+
         // Create client
         var factory = context.GetRequiredService<ISqlClientFactory>();
-        var client = factory.CreateClient(activityContext.ActivityState["Client"].ToString(), activityContext.ActivityState["ConnectionString"].ToString());
+        var sqlClient = factory.CreateClient(client, connectionString);
 
         var sb = new StringBuilder();
         int start = 0;
@@ -65,8 +82,8 @@ public class SqlEvaluator() : ISqlEvaluator
             if (string.IsNullOrEmpty(key)) throw new FormatException("Empty placeholder '{{}}' is not allowed.");
 
             // Resolve value and replace with parameterized name
-            var counterValue = client.IncrementParameter ? paramIndex++.ToString() : string.Empty;
-            string paramName = $"{client.ParameterMarker}{client.ParameterText}{counterValue}";
+            var counterValue = sqlClient.IncrementParameter ? paramIndex++.ToString() : string.Empty;
+            string paramName = $"{sqlClient.ParameterMarker}{sqlClient.ParameterText}{counterValue}";
             parameters[paramName] = ResolveValue(key);
 
             sb.Append(paramName);
@@ -74,6 +91,18 @@ public class SqlEvaluator() : ISqlEvaluator
         }
 
         return new EvaluatedQuery(sb.ToString(), parameters);
+    }
+
+    private static string? GetStringInput(ActivityExecutionContext context, string name)
+    {
+        if (context.Activity.GetInput(name) is Input<string?> input)
+        {
+            var value = input.GetOrDefault(context);
+            if (value != null)
+                return value;
+        }
+
+        return context.ActivityState.TryGetValue(name, out var v) ? v?.ToString() : null;
     }
 
     private object? ResolveValue(string key)
