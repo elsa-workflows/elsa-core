@@ -191,6 +191,51 @@ public class ElsaTokenValidatedHandlerTests
         Assert.Equal("tenant-a", context.Principal?.FindFirst(TenantPrincipalClaims.BoundTenant)?.Value);
     }
 
+    [Fact]
+    public async Task AccessTokenValidatesWhenResolvingSessionRevokerWouldThrow()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        services.AddSingleton<SessionRevoker>(_ => throw new InvalidOperationException("SessionRevoker should not be resolved for an access token."));
+        var provider = services.BuildServiceProvider();
+        var jwtBearerOptions = Configure(TokenUse.Access);
+
+        // Act
+        var context = await IdentityTokenOptionsTokenUseTests.InvokeOnTokenValidatedAsync(
+            jwtBearerOptions,
+            TokenUse.Access,
+            requestServices: provider);
+
+        // Assert
+        Assert.Null(context.Result?.Failure);
+        Assert.Equal(Tenant.DefaultTenantId, context.Principal?.FindFirst(TenantPrincipalClaims.BoundTenant)?.Value);
+    }
+
+    [Fact]
+    public async Task RefreshTokenWithStampDisabledDoesNotResolveTheStampValidator()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        services.AddSingleton<IOptions<PermissionStampOptions>>(MsOptions.Create(new PermissionStampOptions { IsEnabled = false }));
+        services.AddSingleton<PermissionStampValidator>(_ => throw new InvalidOperationException("PermissionStampValidator should not be resolved when the stamp is disabled."));
+        services.AddSingleton(new SessionRevoker(
+            new MemoryRevokedSessionStore(new MemoryStore<RevokedSession>()),
+            new MutableSystemClock(),
+            MsOptions.Create(new IdentityTokenOptions())));
+        var provider = services.BuildServiceProvider();
+        var jwtBearerOptions = Configure(TokenUse.Refresh);
+
+        // Act
+        var context = await IdentityTokenOptionsTokenUseTests.InvokeOnTokenValidatedAsync(
+            jwtBearerOptions,
+            TokenUse.Refresh,
+            requestServices: provider);
+
+        // Assert
+        Assert.Null(context.Result?.Failure);
+        Assert.Equal(Tenant.DefaultTenantId, context.Principal?.FindFirst(TenantPrincipalClaims.BoundTenant)?.Value);
+    }
+
     private static JwtBearerOptions Configure(string requiredTokenUse, JwtBearerEvents? events = null)
     {
         var identityOptions = new IdentityTokenOptions

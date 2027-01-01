@@ -4,6 +4,7 @@ using Elsa.Common.Multitenancy;
 using Elsa.Identity.Constants;
 using Elsa.Identity.Options;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using JsonWebToken = Microsoft.IdentityModel.JsonWebTokens.JsonWebToken;
 
@@ -13,11 +14,7 @@ namespace Elsa.Identity.Services;
 /// Runs Elsa Identity's token-validated checks after the host's own handler, in a fixed order:
 /// token use, BoundTenant backfill, permission stamp (access tokens) and session revocation (refresh tokens).
 /// </summary>
-internal sealed class ElsaTokenValidatedHandler(
-    IdentityTokenOptions identityTokenOptions,
-    SessionRevoker? sessionRevoker = null,
-    PermissionStampValidator? permissionStampValidator = null,
-    IOptions<PermissionStampOptions>? permissionStampOptions = null)
+internal sealed class ElsaTokenValidatedHandler(IdentityTokenOptions identityTokenOptions, IServiceProvider services)
 {
     /// <summary>
     /// Applies the checks for <paramref name="requiredTokenUse"/> to a token that has already passed the host handler
@@ -59,14 +56,13 @@ internal sealed class ElsaTokenValidatedHandler(
 
     private async Task RejectStalePermissionStampAsync(TokenValidatedContext context)
     {
-        var stampOptions = permissionStampOptions?.Value;
+        var stampOptions = services.GetService<IOptions<PermissionStampOptions>>()?.Value;
         if (stampOptions is not { IsEnabled: true })
         {
             return;
         }
 
-        var validator = permissionStampValidator
-                        ?? throw new InvalidOperationException($"No service for type '{typeof(PermissionStampValidator)}' has been registered.");
+        var validator = services.GetRequiredService<PermissionStampValidator>();
 
         if (!await validator.IsCurrentAsync(context.Principal!, context.HttpContext.RequestAborted))
         {
@@ -84,10 +80,9 @@ internal sealed class ElsaTokenValidatedHandler(
             var token => throw new InvalidOperationException($"Cannot read a refresh token of type {token.GetType().Name}.")
         };
         var session = SignInSessionReader.GetSession(identity, refreshToken);
-        var revoker = sessionRevoker
-                      ?? throw new InvalidOperationException($"No service for type '{typeof(SessionRevoker)}' has been registered.");
+        var sessionRevoker = services.GetRequiredService<SessionRevoker>();
 
-        if (await revoker.IsRevokedAsync(session.Id, context.HttpContext.RequestAborted))
+        if (await sessionRevoker.IsRevokedAsync(session.Id, context.HttpContext.RequestAborted))
         {
             context.Fail("The refresh token has been revoked.");
             return;

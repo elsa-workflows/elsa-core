@@ -3,7 +3,6 @@ using System.Text;
 using Elsa.Identity.Constants;
 using Elsa.Identity.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Elsa.Identity.Options;
@@ -75,9 +74,11 @@ public class IdentityTokenOptions
             await previousOnTokenValidated(context);
 
             if (context.Result?.Failure != null || context.Result?.None == true)
+            {
                 return;
+            }
 
-            var handler = ActivatorUtilities.CreateInstance<ElsaTokenValidatedHandler>(context.HttpContext.RequestServices, this);
+            var handler = new ElsaTokenValidatedHandler(this, context.HttpContext.RequestServices);
             await handler.ValidateAsync(context, requiredTokenUse);
         };
     }
