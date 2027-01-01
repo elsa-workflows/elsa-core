@@ -6,10 +6,7 @@ namespace Elsa.Tenants.Endpoints.Tenants;
 
 internal static class TenantAdministration
 {
-    public static bool HasHostAuthority(ClaimsPrincipal user) =>
-        user.Identities.Any(identity => identity.IsAuthenticated &&
-            !identity.HasClaim(claim => claim.Type == TenantPrincipalClaims.BoundTenant) &&
-            identity.HasClaim(TenantPrincipalClaims.HostAdministrator, "true"));
+    public static bool HasHostAuthority(ClaimsPrincipal user) => TenantPrincipalClaims.HasHostAuthority(user);
 
     public static IDisposable? BeginHostScope(IServiceProvider services) => services.GetService<ITenantAccessor>()?.PushContext(null);
 

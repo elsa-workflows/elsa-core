@@ -4,8 +4,10 @@ using Elsa.Features.Abstractions;
 using Elsa.Features.Attributes;
 using Elsa.Features.Services;
 using Elsa.Tenants.Mediator.Tasks;
+using Elsa.Tenants.Extensions;
 using Elsa.Tenants.Options;
 using Elsa.Tenants.Providers;
+using Elsa.Tenants.Services;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Tenants.Features;
@@ -56,6 +58,7 @@ public class TenantsFeature(IModule serviceConfiguration) : FeatureBase(serviceC
     {
         Services.Configure(MultitenancyOptions);
         Services.Configure<TenantsOptions>(options => options.IsEnabled = true);
+        Services.TryAddTenancyStatus();
 
         Services
             .AddScoped<DefaultTenantResolverPipelineInvoker>()

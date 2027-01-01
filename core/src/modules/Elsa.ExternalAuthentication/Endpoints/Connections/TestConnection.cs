@@ -17,6 +17,11 @@ internal sealed class TestConnection(IServiceProvider services, ITenantAccessor 
 
     public override async Task HandleAsync(CancellationToken cancellationToken)
     {
+        if (!ConnectionEndpointSupport.CanManageHostConnections(HttpContext))
+        {
+            await ConnectionEndpointSupport.SendHostAuthorityRequiredAsync(HttpContext, cancellationToken);
+            return;
+        }
         if (!ConnectionEndpointSupport.TryGetExpectedRevision(HttpContext, out var revision))
         {
             await ConnectionEndpointSupport.SendErrorAsync(HttpContext, StatusCodes.Status428PreconditionRequired, "precondition_required", "If-Match with the current connection revision is required.", cancellationToken);
@@ -42,6 +47,9 @@ internal sealed class TestConnection(IServiceProvider services, ITenantAccessor 
                 return;
             case ConnectionTestOperationResult.NotFound:
                 await ConnectionEndpointSupport.SendErrorAsync(HttpContext, StatusCodes.Status404NotFound, "not_found", "The connection was not found.", cancellationToken);
+                return;
+            case ConnectionTestOperationResult.Forbidden:
+                await ConnectionEndpointSupport.SendHostAuthorityRequiredAsync(HttpContext, cancellationToken);
                 return;
             default:
                 await ConnectionEndpointSupport.SendErrorAsync(HttpContext, StatusCodes.Status400BadRequest, "test_unavailable", "The connection cannot be tested by this deployment.", cancellationToken);

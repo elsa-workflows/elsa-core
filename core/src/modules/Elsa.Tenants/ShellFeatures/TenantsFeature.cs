@@ -2,6 +2,7 @@ using CShells.Features;
 using Elsa.Common.Multitenancy;
 using Elsa.Tenants.Mediator.Tasks;
 using Elsa.Tenants.Options;
+using Elsa.Tenants.Services;
 using Elsa.Platform.PackageManifest.Generator.Hints;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,6 +21,10 @@ public class TenantsFeature : IShellFeature
 {
     public void ConfigureServices(IServiceCollection services)
     {
+        // Shell Tenants on this line does not set TenantsOptions.IsEnabled. Register tenancy status
+        // independently so an installed Tenants module still counts as tenancy on.
+        services.AddSingleton<ITenancyStatus, InstalledTenancyStatus>();
+
         services
             .AddHostedService<SetupMediatorPipelines>()
             .AddScoped<DefaultTenantResolverPipelineInvoker>()
