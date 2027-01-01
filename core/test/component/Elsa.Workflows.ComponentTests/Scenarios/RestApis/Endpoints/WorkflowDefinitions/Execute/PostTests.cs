@@ -7,6 +7,7 @@ using Elsa.Workflows.Activities;
 using Elsa.Workflows.Api.Endpoints.WorkflowDefinitions.Execute;
 using Elsa.Workflows.ComponentTests.Abstractions;
 using Elsa.Workflows.ComponentTests.Fixtures;
+using Elsa.Workflows.IncidentStrategies;
 using Elsa.Workflows.Management;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -98,11 +99,42 @@ public class PostTests(App app) : AppComponentTest(app)
         Assert.Equal(WorkflowSubStatus.Finished, model.WorkflowState.SubStatus);
     }
 
+    [Fact]
+    public async Task Post_FaultedWorkflow_ReturnsOkWithWorkflowState()
+    {
+        // Arrange
+        var definitionId = await PublishFaultingWorkflowAsync();
+        var client = WorkflowServer.CreateHttpClient();
+
+        // Act
+        using var response = await client.PostAsJsonAsync(string.Format(Url, definitionId), new { });
+        var model = await response.ReadAsJsonAsync<Response>(WorkflowServer.Services);
+
+        // Assert
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(WorkflowStatus.Finished, model.WorkflowState.Status);
+        Assert.Equal(WorkflowSubStatus.Faulted, model.WorkflowState.SubStatus);
+        Assert.NotEmpty(model.WorkflowState.Incidents);
+    }
+
     private async Task<string> SaveUnpublishedDraftAsync()
     {
         var publisher = Scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
         var draft = await publisher.NewAsync(new WriteLine("Draft"));
         await publisher.SaveDraftAsync(draft);
+        return draft.DefinitionId;
+    }
+
+    private async Task<string> PublishFaultingWorkflowAsync()
+    {
+        var publisher = Scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
+        var draft = await publisher.NewAsync(new Fault
+        {
+            Message = new("Intentional fault")
+        });
+        draft.Options.IncidentStrategyType = typeof(FaultStrategy);
+        var result = await publisher.PublishAsync(draft);
+        Assert.True(result.Succeeded);
         return draft.DefinitionId;
     }
 

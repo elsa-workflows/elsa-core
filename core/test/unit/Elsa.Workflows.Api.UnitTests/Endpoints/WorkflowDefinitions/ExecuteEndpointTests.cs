@@ -6,10 +6,12 @@ using Elsa.Extensions;
 using Elsa.Testing.Shared.Authorization;
 using Elsa.UnitTests.Shared;
 using Elsa.Workflows.Api.Features;
+using Elsa.Workflows.IncidentStrategies;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Materializers;
 using Elsa.Workflows.Management.Stores;
+using Elsa.Workflows.Models;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Elsa.Workflows.Api.UnitTests.Endpoints.WorkflowDefinitions;
@@ -104,6 +106,25 @@ public class ExecuteEndpointTests : IAsyncLifetime
         Assert.DoesNotContain(errors, error => error.Contains(NoPublishedVersionMessage));
     }
 
+    [Fact]
+    public async Task Post_FaultedWorkflow_ReturnsOkWithWorkflowState()
+    {
+        // Arrange
+        var definitionId = await SavePublishedFaultingDefinitionAsync();
+
+        // Act
+        using var response = await ExecuteAsync(HttpMethod.Post, definitionId, JsonContent.Create(new { }));
+        var body = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        var workflowState = document.RootElement.GetProperty("workflowState");
+
+        // Assert
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Finished", workflowState.GetProperty("status").GetString());
+        Assert.Equal("Faulted", workflowState.GetProperty("subStatus").GetString());
+        Assert.True(workflowState.GetProperty("incidents").GetArrayLength() > 0);
+    }
+
     private async Task<string> SaveUnpublishedDraftAsync()
     {
         var definitionId = Guid.NewGuid().ToString("N");
@@ -134,6 +155,41 @@ public class ExecuteEndpointTests : IAsyncLifetime
             Name = "Published",
             MaterializerName = materializerName,
             StringData = "{}"
+        });
+        return definitionId;
+    }
+
+    private async Task<string> SavePublishedFaultingDefinitionAsync()
+    {
+        var definitionId = Guid.NewGuid().ToString("N");
+        await _store.SaveAsync(new WorkflowDefinition
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            DefinitionId = definitionId,
+            Version = 1,
+            IsLatest = true,
+            IsPublished = true,
+            Name = "Faulting",
+            MaterializerName = JsonWorkflowMaterializer.MaterializerName,
+            StringData =
+                """
+                {
+                  "id": "fault-1",
+                  "type": "Elsa.Fault",
+                  "version": 1,
+                  "message": {
+                    "typeName": "String",
+                    "expression": {
+                      "type": "Literal",
+                      "value": "Intentional fault"
+                    }
+                  }
+                }
+                """,
+            Options = new WorkflowOptions
+            {
+                IncidentStrategyType = typeof(FaultStrategy)
+            }
         });
         return definitionId;
     }
