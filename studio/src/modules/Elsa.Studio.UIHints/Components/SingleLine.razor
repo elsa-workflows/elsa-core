@@ -16,6 +16,8 @@
     <ChildContent>
         <MudTextFieldExtended
             T="string"
+            InputId="@_inputId"
+            id="@_inputId"
             Label="@Localizer[displayName]"
             Variant="Variant.Outlined"
             HelperText="@Localizer[description]"
@@ -46,6 +48,10 @@
 @code {
 
     private SingleLineProps _singleLineProps = new();
+
+    // InputId names the outer label. CodeBeam 9.1.0 does not forward InputId to MudInputExtended;
+    // the unmatched id is captured as UserAttributes and is what reaches the nested <input>.
+    private readonly string _inputId = $"elsa-singleline-{Guid.NewGuid():N}";
 
     /// Gets or sets the editor context.
     [Parameter] public DisplayInputEditorContext EditorContext { get; set; } = null!;

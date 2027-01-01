@@ -47,6 +47,21 @@ public class MemoryActivityExecutionStoreTenantIsolationTests
         Assert.Equal(0, await store.CountAsync(new ActivityExecutionRecordFilter { Id = "ae-b" }));
     }
 
+    [Fact(DisplayName = "With no ITenancyStatus, DeleteManyAsync does not remove * or foreign rows")]
+    public async Task DeleteManyAsync_WhenTenancyStatusMissing_DoesNotDeleteAgnosticOrForeignRows()
+    {
+        var backing = new MemoryStore<ActivityExecutionRecord>();
+        SeedMixedTenants(backing);
+        var store = new MemoryActivityExecutionStore(backing, new TestTenantAccessor("tenant-a"), tenancyStatus: null);
+
+        var deleted = await store.DeleteManyAsync(new ActivityExecutionRecordFilter());
+
+        Assert.Equal(1, deleted);
+        Assert.Null(backing.FindById("ae-a"));
+        Assert.NotNull(backing.FindById("ae-star"));
+        Assert.NotNull(backing.FindById("ae-b"));
+    }
+
     [Fact(DisplayName = "DeleteManyAsync removes only owned rows and leaves * rows")]
     public async Task DeleteManyAsync_RemovesOnlyOwnedRows_AndLeavesAgnosticRows()
     {

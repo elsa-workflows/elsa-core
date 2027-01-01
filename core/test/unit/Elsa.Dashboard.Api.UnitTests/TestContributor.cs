@@ -66,6 +66,84 @@ internal sealed class TestContributor(string id, int order) : IDashboardContribu
         Hotspots = new() { Items = [new() { DefinitionId = "undeclared", Value = 10 }] }
     };
 
+    /// <summary>Starts a contributor that states only the sections and permissions the test cares about.</summary>
+    public static Builder Configure(string id, int order)
+    {
+        return new(id, order);
+    }
+
+    internal sealed class Builder(string id, int order)
+    {
+        private DashboardOverviewContribution _overview = new();
+        private bool _hasOverview;
+        private DashboardOverviewPermissions? _permissions;
+
+        public Builder Runtime(DashboardRuntimeStatus runtime, DashboardPermission? permission = null)
+        {
+            return WithOverview(_overview with { Runtime = runtime }, permissions => permissions with { Runtime = permission }, permission);
+        }
+
+        public Builder WorkflowInstances(DashboardWorkflowInstanceMetrics metrics, DashboardPermission? permission = null)
+        {
+            return WithOverview(_overview with { WorkflowInstances = metrics }, permissions => permissions with { WorkflowInstances = permission }, permission);
+        }
+
+        public Builder StructuredLogs(DashboardStructuredLogSummary summary, DashboardPermission? permission = null)
+        {
+            var diagnostics = _overview.Diagnostics ?? new();
+            return WithOverview(
+                _overview with { Diagnostics = diagnostics with { StructuredLogs = summary } },
+                permissions => permissions with { StructuredLogs = permission },
+                permission);
+        }
+
+        public Builder ConsoleLogs(DashboardConsoleLogSummary summary, DashboardPermission? permission = null)
+        {
+            var diagnostics = _overview.Diagnostics ?? new();
+            return WithOverview(
+                _overview with { Diagnostics = diagnostics with { ConsoleLogs = summary } },
+                permissions => permissions with { ConsoleLogs = permission },
+                permission);
+        }
+
+        public Builder Metrics(IReadOnlyCollection<DashboardMetricCard> metrics)
+        {
+            _hasOverview = true;
+            _overview = _overview with { Metrics = metrics };
+            return this;
+        }
+
+        public Builder Permissions(DashboardOverviewPermissions permissions)
+        {
+            _permissions = permissions;
+            return this;
+        }
+
+        public TestContributor Build()
+        {
+            return new(id, order)
+            {
+                Overview = _hasOverview ? _overview : null,
+                OverviewPermissions = _permissions
+            };
+        }
+
+        private Builder WithOverview(
+            DashboardOverviewContribution overview,
+            Func<DashboardOverviewPermissions, DashboardOverviewPermissions> declare,
+            DashboardPermission? permission)
+        {
+            _hasOverview = true;
+            _overview = overview;
+            if (permission is not null)
+            {
+                _permissions = declare(_permissions ?? new());
+            }
+
+            return this;
+        }
+    }
+
     private static DashboardOverviewContribution SectionData() => new()
     {
         Runtime = new() { Status = DashboardRuntimeStatusKeys.AcceptingWork },

@@ -2,6 +2,7 @@ using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Features.Services;
 using Elsa.Mediator.Contracts;
+using Elsa.Tenants.Extensions;
 using Elsa.Tenants.Options;
 using Elsa.Workflows.Management.Contracts;
 using Elsa.Workflows.Management.Entities;
@@ -24,7 +25,7 @@ namespace Elsa.Workflows.Management.UnitTests.Services;
 /// </summary>
 public class TenancyEnabledWithoutTenantsFeatureManagementDeleteTests
 {
-    [Theory(DisplayName = "Management feature registers ITenancyStatus from IsEnabled without TenantsFeature or runtime")]
+    [Theory(DisplayName = "With IsEnabled true and no TenantsFeature, a named tenant cannot BulkDelete * or another tenant's instances on a management-only host")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ManagementFeature_WhenIsEnabledWithoutTenantsFeature_NamedTenantCannotDeleteAgnosticOrForeignRows(bool useShell)
@@ -33,6 +34,7 @@ public class TenancyEnabledWithoutTenantsFeatureManagementDeleteTests
         var services = new ServiceCollection();
         services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
         services.Configure<TenantsOptions>(options => options.IsEnabled = true);
+        services.TryAddTenancyStatus();
         ApplyManagementFeatureOnly(services, useShell);
         services.AddSingleton(Substitute.For<IWorkflowInstanceFactory>());
         services.AddSingleton(Substitute.For<INotificationSender>());
@@ -67,7 +69,7 @@ public class TenancyEnabledWithoutTenantsFeatureManagementDeleteTests
         Assert.NotNull(backing.FindById("i-other"));
     }
 
-    [Theory(DisplayName = "WorkflowInstancesFeature registers ITenancyStatus from IsEnabled without Management or TenantsFeature")]
+    [Theory(DisplayName = "With IsEnabled true and no TenantsFeature, a named tenant cannot Delete * or another tenant's instances from WorkflowInstancesFeature")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task WorkflowInstancesFeature_WhenIsEnabledWithoutManagementOrTenantsFeature_NamedTenantCannotDeleteAgnosticOrForeignRows(bool useShell)
@@ -76,6 +78,7 @@ public class TenancyEnabledWithoutTenantsFeatureManagementDeleteTests
         var services = new ServiceCollection();
         services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
         services.Configure<TenantsOptions>(options => options.IsEnabled = true);
+        services.TryAddTenancyStatus();
         ApplyWorkflowInstancesFeatureOnly(services, useShell);
         await using var provider = services.BuildServiceProvider();
 

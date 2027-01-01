@@ -104,6 +104,7 @@ public class WorkflowInstanceManagerTenancyOffDeleteTests
     {
         var services = new ServiceCollection();
         services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
+        services.AddSingleton<ITenancyStatus>(_ => new DisabledTenancyStatus());
         services.AddMemoryStore<WorkflowInstance, MemoryWorkflowInstanceStore>();
         services.AddScoped<IWorkflowInstanceStore>(sp => sp.GetRequiredService<MemoryWorkflowInstanceStore>());
         services.AddScoped<IWorkflowInstanceManager, WorkflowInstanceManager>();
@@ -121,9 +122,14 @@ public class WorkflowInstanceManagerTenancyOffDeleteTests
         Assert.IsType<DefaultTenantAccessor>(accessor);
         Assert.Null(accessor.Tenant);
         Assert.Equal(Tenant.DefaultTenantId, accessor.TenantId);
-        Assert.Null(services.GetService<ITenancyStatus>());
+        Assert.False(services.GetRequiredService<ITenancyStatus>().IsEnabled);
         using var scope = services.CreateScope();
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<IWorkflowInstanceManager>());
+    }
+
+    private sealed class DisabledTenancyStatus : ITenancyStatus
+    {
+        public bool IsEnabled => false;
     }
 
     private static WorkflowInstance Instance(string id, string? tenantId) =>
