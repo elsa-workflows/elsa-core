@@ -20,8 +20,9 @@ public class MemoryWorkflowExecutionLogStoreTenantIsolationTests
     public async Task FindAndCount_HideOtherTenants_AndKeepAgnosticVisible()
     {
         // Arrange
-        var store = CreateStore("tenant-a");
-        await SeedMixedTenantsAsync(store);
+        var backing = new MemoryStore<WorkflowExecutionLogRecord>();
+        SeedMixedTenants(backing);
+        var store = CreateStore("tenant-a", backing);
 
         // Act
         var own = await store.FindAsync(new WorkflowExecutionLogRecordFilter { Id = "el-a" });
@@ -42,24 +43,83 @@ public class MemoryWorkflowExecutionLogStoreTenantIsolationTests
         Assert.DoesNotContain(page.Items, x => x.Id == "el-b");
     }
 
-    [Fact(DisplayName = "DeleteManyAsync does not remove another tenant's rows")]
-    public async Task DeleteManyAsync_DoesNotDeleteOtherTenantRows()
+    [Fact(DisplayName = "DeleteManyAsync removes only owned rows and leaves * rows")]
+    public async Task DeleteManyAsync_RemovesOnlyOwnedRows_AndLeavesAgnosticRows()
     {
         // Arrange
         var backing = new MemoryStore<WorkflowExecutionLogRecord>();
-        var tenantA = new MemoryWorkflowExecutionLogStore(backing, new TestTenantAccessor("tenant-a"));
-        var tenantB = new MemoryWorkflowExecutionLogStore(backing, new TestTenantAccessor("tenant-b"));
-        await SeedMixedTenantsAsync(tenantA);
+        SeedMixedTenants(backing);
+        var tenantA = CreateStore("tenant-a", backing);
+        var tenantB = CreateStore("tenant-b", backing);
 
         // Act
         var deleted = await tenantA.DeleteManyAsync(new WorkflowExecutionLogRecordFilter());
         var remainingForB = await tenantB.FindManyAsync(new WorkflowExecutionLogRecordFilter(), PageArgs.All);
         var remainingForA = await tenantA.FindManyAsync(new WorkflowExecutionLogRecordFilter(), PageArgs.All);
+        var remainingStar = backing.FindById("el-star");
 
         // Assert
-        Assert.Equal(2, deleted);
-        Assert.Equal(0, remainingForA.TotalCount);
-        Assert.Equal("el-b", Assert.Single(remainingForB.Items).Id);
+        Assert.Equal(1, deleted);
+        Assert.Equal("el-star", Assert.Single(remainingForA.Items).Id);
+        Assert.NotNull(remainingStar);
+        Assert.Equal(Tenant.AgnosticTenantId, remainingStar.TenantId);
+        Assert.Equal(2, remainingForB.TotalCount);
+        Assert.Contains(remainingForB.Items, x => x.Id == "el-b");
+        Assert.Contains(remainingForB.Items, x => x.Id == "el-star");
+        Assert.DoesNotContain(remainingForB.Items, x => x.Id == "el-a");
+        Assert.Null(backing.FindById("el-a"));
+    }
+
+    [Fact(DisplayName = "SaveAsync rejects a record whose TenantId belongs to another tenant")]
+    public async Task SaveAsync_WhenTenantIdBelongsToAnotherTenant_ThrowsAndWritesNothing()
+    {
+        // Arrange
+        var backing = new MemoryStore<WorkflowExecutionLogRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var record = Record("el-foreign", "tenant-b");
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(record));
+
+        // Assert
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("el-foreign"));
+    }
+
+    [Fact(DisplayName = "SaveManyAsync treats a repeated new Id as an update and keeps the first TenantId")]
+    public async Task SaveManyAsync_WhenRepeatedNewId_UpdatesPayloadAndKeepsFirstTenantId()
+    {
+        // Arrange
+        var store = CreateStore("tenant-a");
+        var first = Record("el-new", tenantId: null, eventName: "Started");
+        var second = Record("el-new", tenantId: null, eventName: "Completed");
+
+        // Act
+        await store.SaveManyAsync([first, second]);
+        var found = await store.FindAsync(new WorkflowExecutionLogRecordFilter { Id = "el-new" });
+
+        // Assert
+        Assert.NotNull(found);
+        Assert.Equal("Completed", found.EventName);
+        Assert.Equal("tenant-a", found.TenantId);
+        Assert.Equal("tenant-a", first.TenantId);
+    }
+
+    [Fact(DisplayName = "SaveManyAsync rejects a repeated new Id whose second TenantId belongs to another tenant")]
+    public async Task SaveManyAsync_WhenRepeatedNewIdHasForeignTenantId_ThrowsAndWritesNothing()
+    {
+        // Arrange
+        var backing = new MemoryStore<WorkflowExecutionLogRecord>();
+        var store = CreateStore("tenant-a", backing);
+        var first = Record("el-new", tenantId: null, eventName: "Started");
+        var second = Record("el-new", "tenant-b", eventName: "Stolen");
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveManyAsync([first, second]));
+
+        // Assert
+        Assert.Equal("The record belongs to a different tenant.", ex.Message);
+        Assert.Null(backing.FindById("el-new"));
     }
 
     [Fact(DisplayName = "SaveAsync refuses to overwrite another tenant's row by Id")]
@@ -188,9 +248,10 @@ public class MemoryWorkflowExecutionLogStoreTenantIsolationTests
     public async Task FindManyAsync_AppliesPagingAfterTenantFilter()
     {
         // Arrange
-        var store = CreateStore("tenant-a");
+        var backing = new MemoryStore<WorkflowExecutionLogRecord>();
         var timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        await store.SaveAsync(Record("el-b", "tenant-b", timestamp: timestamp, sequence: 0));
+        backing.Save(Record("el-b", "tenant-b", timestamp: timestamp, sequence: 0), x => x.Id);
+        var store = CreateStore("tenant-a", backing);
         await store.SaveAsync(Record("el-a2", "tenant-a", timestamp: timestamp, sequence: 2));
         await store.SaveAsync(Record("el-star", Tenant.AgnosticTenantId, timestamp: timestamp, sequence: 1));
         await store.SaveAsync(Record("el-a1", "tenant-a", timestamp: timestamp, sequence: 0));
@@ -250,22 +311,22 @@ public class MemoryWorkflowExecutionLogStoreTenantIsolationTests
         Assert.Null(await store.FindAsync(new WorkflowExecutionLogRecordFilter { Id = "el-named" }));
     }
 
-    private static MemoryWorkflowExecutionLogStore CreateStore(string tenantId) =>
-        new(new MemoryStore<WorkflowExecutionLogRecord>(), new TestTenantAccessor(tenantId));
+    private static MemoryWorkflowExecutionLogStore CreateStore(string tenantId, MemoryStore<WorkflowExecutionLogRecord>? backing = null) =>
+        new(backing ?? new MemoryStore<WorkflowExecutionLogRecord>(), new TestTenantAccessor(tenantId));
 
     private static MemoryWorkflowExecutionLogStore StoreWithPreassignedRows(string ambientTenantId)
     {
         var backing = new MemoryStore<WorkflowExecutionLogRecord>();
         backing.Save(Record("el-null", tenantId: null), x => x.Id);
         backing.Save(Record("el-a", "tenant-a"), x => x.Id);
-        return new MemoryWorkflowExecutionLogStore(backing, new TestTenantAccessor(ambientTenantId));
+        return CreateStore(ambientTenantId, backing);
     }
 
-    private static async Task SeedMixedTenantsAsync(MemoryWorkflowExecutionLogStore store)
+    private static void SeedMixedTenants(MemoryStore<WorkflowExecutionLogRecord> backing)
     {
-        await store.SaveAsync(Record("el-a", "tenant-a"));
-        await store.SaveAsync(Record("el-b", "tenant-b"));
-        await store.SaveAsync(Record("el-star", Tenant.AgnosticTenantId));
+        backing.Save(Record("el-a", "tenant-a"), x => x.Id);
+        backing.Save(Record("el-b", "tenant-b"), x => x.Id);
+        backing.Save(Record("el-star", Tenant.AgnosticTenantId), x => x.Id);
     }
 
     private static WorkflowExecutionLogRecord Record(
