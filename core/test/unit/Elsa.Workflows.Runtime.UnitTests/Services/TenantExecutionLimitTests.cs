@@ -148,6 +148,58 @@ public class TenantExecutionLimitMiddlewareTests
     }
 
     [Fact]
+    public async Task Invoke_NestedChild_CallerCancellation_Propagates()
+    {
+        using var cts = new CancellationTokenSource();
+        var options = new TenantExecutionLimitOptions
+        {
+            Default = new TenantExecutionLimits { MaxExecutionTime = TimeSpan.FromMinutes(5) }
+        };
+        var childContext = await CreateContextAsync("tenant-a", cts.Token);
+        var outerContext = await CreateContextAsync("tenant-a", cts.Token);
+        childContext.ParentWorkflowInstanceId = outerContext.Id;
+
+        var middleware = CreateMiddleware(options, async _ =>
+        {
+            var nested = CreateMiddleware(options, async ctx =>
+            {
+                while (!ctx.CancellationToken.IsCancellationRequested)
+                {
+                    await Task.Delay(10);
+                }
+
+                ctx.CancellationToken.ThrowIfCancellationRequested();
+            });
+            await nested.InvokeAsync(childContext);
+        });
+
+        var invoke = middleware.InvokeAsync(outerContext).AsTask();
+        await Task.Delay(50);
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => invoke.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Invoke_TopLevelCancel_CancelsWorkflow()
+    {
+        var options = new TenantExecutionLimitOptions
+        {
+            Default = new TenantExecutionLimits { MaxExecutionTime = TimeSpan.FromMinutes(5) }
+        };
+        var context = await CreateContextAsync("tenant-a");
+        var middleware = CreateMiddleware(options, ctx =>
+        {
+            ctx.Cancel();
+            return ValueTask.CompletedTask;
+        });
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(WorkflowSubStatus.Cancelled, context.SubStatus);
+    }
+
+    [Fact]
     public async Task Invoke_UnrelatedRunnerInsideOtherPipeline_KeepsOwnExecutionTimeout()
     {
         var options = new TenantExecutionLimitOptions
@@ -185,9 +237,9 @@ public class TenantExecutionLimitMiddlewareTests
         return new TenantExecutionLimitMiddleware(next, resolver);
     }
 
-    private static async Task<WorkflowExecutionContext> CreateContextAsync(string tenantId)
+    private static async Task<WorkflowExecutionContext> CreateContextAsync(string tenantId, CancellationToken cancellationToken = default)
     {
-        var context = (await new ActivityTestFixture(new WriteLine("test")).BuildAsync()).WorkflowExecutionContext;
+        var context = (await new ActivityTestFixture(new WriteLine("test")).BuildAsync(cancellationToken)).WorkflowExecutionContext;
         context.TenantId = tenantId;
         return context;
     }
