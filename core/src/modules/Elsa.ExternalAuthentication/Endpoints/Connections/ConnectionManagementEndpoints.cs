@@ -132,6 +132,11 @@ internal sealed class CreateConnection(IdentityProviderConnectionManagementServi
 
     public override async Task HandleAsync(ConnectionRequest request, CancellationToken cancellationToken)
     {
+        if (!ConnectionEndpointSupport.CanManageHostConnections(HttpContext))
+        {
+            await ConnectionEndpointSupport.SendHostAuthorityRequiredAsync(HttpContext, cancellationToken);
+            return;
+        }
         if (!request.HasOnlyHostScope())
         {
             await ConnectionEndpointSupport.SendErrorAsync(HttpContext, StatusCodes.Status400BadRequest, "host_scope_required", "Identity provider connections are managed host-wide in this version.", cancellationToken);
@@ -175,6 +180,11 @@ internal sealed class UpdateConnection(IdentityProviderConnectionManagementServi
 
     public override async Task HandleAsync(ConnectionRequest request, CancellationToken cancellationToken)
     {
+        if (!ConnectionEndpointSupport.CanManageHostConnections(HttpContext))
+        {
+            await ConnectionEndpointSupport.SendHostAuthorityRequiredAsync(HttpContext, cancellationToken);
+            return;
+        }
         if (!request.HasOnlyHostScope())
         {
             await ConnectionEndpointSupport.SendErrorAsync(HttpContext, StatusCodes.Status400BadRequest, "host_scope_required", "Identity provider connections are managed host-wide in this version.", cancellationToken);
@@ -239,6 +249,11 @@ internal abstract class ConnectionLifecycleEndpoint(IdentityProviderConnectionMa
 
     public override async Task HandleAsync(CancellationToken cancellationToken)
     {
+        if (!ConnectionEndpointSupport.CanManageHostConnections(HttpContext))
+        {
+            await ConnectionEndpointSupport.SendHostAuthorityRequiredAsync(HttpContext, cancellationToken);
+            return;
+        }
         if (!ConnectionEndpointSupport.TryGetExpectedRevision(HttpContext, out var revision))
         {
             await ConnectionEndpointSupport.SendErrorAsync(HttpContext, StatusCodes.Status428PreconditionRequired, "precondition_required", "If-Match with the current connection revision is required.", cancellationToken);
@@ -345,6 +360,11 @@ internal sealed class ReplaceManagedSecretBinding(
 
     public override async Task HandleAsync(ManagedSecretBindingRequest request, CancellationToken cancellationToken)
     {
+        if (!ConnectionEndpointSupport.CanManageHostConnections(HttpContext))
+        {
+            await ConnectionEndpointSupport.SendHostAuthorityRequiredAsync(HttpContext, cancellationToken);
+            return;
+        }
         if (!ConnectionEndpointSupport.TryGetExpectedRevision(HttpContext, out var revision))
         {
             await ConnectionEndpointSupport.SendErrorAsync(HttpContext, StatusCodes.Status428PreconditionRequired, "precondition_required", "If-Match with the current connection revision is required.", cancellationToken);
@@ -454,6 +474,11 @@ internal sealed class RemoveSecretBinding(
 
     public override async Task HandleAsync(CancellationToken cancellationToken)
     {
+        if (!ConnectionEndpointSupport.CanManageHostConnections(HttpContext))
+        {
+            await ConnectionEndpointSupport.SendHostAuthorityRequiredAsync(HttpContext, cancellationToken);
+            return;
+        }
         if (!ConnectionEndpointSupport.TryGetExpectedRevision(HttpContext, out var revision))
         {
             await ConnectionEndpointSupport.SendErrorAsync(HttpContext, StatusCodes.Status428PreconditionRequired, "precondition_required", "If-Match with the current connection revision is required.", cancellationToken);
