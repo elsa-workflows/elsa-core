@@ -37,7 +37,7 @@ public sealed class DefaultIdentityRefreshTokenService(
         if (!string.Equals(tokenUse, TokenUse.Refresh, StringComparison.Ordinal))
             return null;
 
-        var session = SessionRevoker.GetSession(identity, refreshToken);
+        var session = SignInSessionReader.GetSession(identity, refreshToken);
 
         if (await sessionRevoker.IsRevokedAsync(session.Id, cancellationToken))
             return null;

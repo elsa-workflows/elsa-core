@@ -1,16 +1,11 @@
-using System.Globalization;
 using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
 using Elsa.Common;
 using Elsa.Common.Multitenancy;
-using Elsa.Identity.Constants;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
 using Elsa.Identity.Models;
 using Elsa.Identity.Options;
 using Microsoft.Extensions.Options;
-using Microsoft.IdentityModel.JsonWebTokens;
 
 namespace Elsa.Identity.Services;
 
@@ -32,10 +27,10 @@ public class SessionRevoker(IRevokedSessionStore store, ISystemClock systemClock
     /// </summary>
     /// <param name="refreshTokenIdentity">The identity validated from <paramref name="refreshToken"/>.</param>
     /// <param name="refreshToken">The serialized refresh token.</param>
+    [Obsolete("Use SignInSessionReader.GetSession instead. Will be removed in 4.0.")]
     public static SignInSession GetSession(ClaimsIdentity refreshTokenIdentity, string refreshToken)
     {
-        return FindSession(refreshTokenIdentity)
-               ?? new(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken))), GetSessionExpiresAt(refreshTokenIdentity));
+        return SignInSessionReader.GetSession(refreshTokenIdentity, refreshToken);
     }
 
     /// <summary>
@@ -43,11 +38,10 @@ public class SessionRevoker(IRevokedSessionStore store, ISystemClock systemClock
     /// including the session derived for a refresh token issued before sessions existed. <c>null</c> when there is
     /// none, as with a custom refresh-token scheme, whose tokens are not Elsa Identity's to revoke.
     /// </summary>
+    [Obsolete("Use SignInSessionReader.FindSession instead. Will be removed in 4.0.")]
     public static SignInSession? FindSession(ClaimsIdentity refreshTokenIdentity)
     {
-        var sessionId = refreshTokenIdentity.FindFirst(CustomClaimTypes.SessionId)?.Value;
-
-        return string.IsNullOrWhiteSpace(sessionId) ? null : new(sessionId, GetSessionExpiresAt(refreshTokenIdentity));
+        return SignInSessionReader.FindSession(refreshTokenIdentity);
     }
 
     /// <summary>
@@ -83,13 +77,5 @@ public class SessionRevoker(IRevokedSessionStore store, ISystemClock systemClock
             RevokedAt = now,
             ExpiresAt = expiresAt
         }, cancellationToken);
-    }
-
-    // A refresh token issued before sessions carried their expiry knows no expiry of its session later than its own.
-    private static DateTimeOffset GetSessionExpiresAt(ClaimsIdentity refreshTokenIdentity)
-    {
-        return new[] { CustomClaimTypes.SessionExpiresAt, JwtRegisteredClaimNames.Exp }
-            .Select(x => long.TryParse(refreshTokenIdentity.FindFirst(x)?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ? DateTimeOffset.FromUnixTimeSeconds(seconds) : DateTimeOffset.MinValue)
-            .Max();
     }
 }
