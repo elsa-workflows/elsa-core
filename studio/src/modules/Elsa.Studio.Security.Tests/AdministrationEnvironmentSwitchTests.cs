@@ -5,6 +5,7 @@ using Elsa.Studio.Security.Client;
 using Elsa.Studio.Security.Components;
 using Elsa.Studio.Security.Contracts;
 using Elsa.Studio.Security.Models;
+using Elsa.Studio.Security.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
@@ -479,6 +480,135 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
     }
 
     [Fact]
+    public async Task UserList_DeleteAfterEnvironmentSwitchDuringConfirm_DoesNotDeleteOnEitherBackend()
+    {
+        // Arrange
+        var usersA = new RecordingUsersApi
+        {
+            Users = [new UserSummary { Id = "user-1", Name = "Alice-A" }]
+        };
+        var usersB = new RecordingUsersApi
+        {
+            Users = [new UserSummary { Id = "user-1", Name = "Bob-B" }]
+        };
+        var backend = new SwitchableBackendApiClientProvider();
+        backend.Map(BackendA, usersA, EmptyRoles());
+        backend.Map(BackendB, usersB, EmptyRoles());
+        var access = new ControllableUserAccessService(ReadyUsers);
+        var cache = new TestPermissionSnapshotCache();
+        RegisterUserServices(access, backend, cache);
+        var dialogs = Render<MudDialogProvider>();
+
+        var cut = Render<UserAdministrationAccessBoundary>(parameters =>
+            parameters.Add(component => component.ChildContent, UserList));
+
+        cut.WaitForAssertion(() => Assert.Contains("Alice-A", cut.Markup));
+        cut.Find("button[aria-label='Delete user Alice-A']").Click();
+        dialogs.WaitForAssertion(() => Assert.Contains("Delete Alice-A?", dialogs.Markup));
+
+        // Act: switch between the confirm dialog and the delete.
+        access.Block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Url = BackendB;
+        cache.Invalidate();
+        await access.WaitForCallAsync(2);
+
+        await dialogs.InvokeAsync(() =>
+            dialogs.FindAll("button").Single(button => button.TextContent.Trim() == "Delete").Click());
+
+        // Assert
+        Assert.Equal(0, usersA.DeleteCalls);
+        Assert.Equal(0, usersB.DeleteCalls);
+    }
+
+    [Fact]
+    public async Task DeleteRoleDialog_DeleteAfterEnvironmentSwitchBeforeConfirm_DoesNotDeleteOnEitherBackend()
+    {
+        // Arrange
+        var rolesA = new RecordingRolesApi
+        {
+            Roles = [new RoleSummary { Id = "auditors", Name = "Auditors-A" }],
+            DeletionImpact = SafeDeletionImpact("auditors")
+        };
+        var rolesB = new RecordingRolesApi
+        {
+            Roles = [new RoleSummary { Id = "auditors", Name = "Auditors-B" }],
+            DeletionImpact = SafeDeletionImpact("auditors")
+        };
+        var backend = new SwitchableBackendApiClientProvider();
+        backend.Map(BackendA, rolesA);
+        backend.Map(BackendB, rolesB);
+        Services.AddSingleton<IBackendApiClientProvider>(backend);
+        Services.AddSingleton<IRoleDeletionService>(new RoleDeletionService(backend));
+        Render<MudPopoverProvider>();
+        var dialogs = Render<MudDialogProvider>();
+
+        var dialogService = Services.GetRequiredService<IDialogService>();
+        var deletion = dialogService.ShowRoleDeletionAsync(
+            new RoleSummary { Id = "auditors", Name = "Auditors-A" },
+            ReadyRoles);
+        dialogs.WaitForAssertion(() => Assert.Contains("Delete Auditors-A", dialogs.Markup));
+
+        // Act: switch after the dialog opened and before confirm.
+        backend.Url = BackendB;
+        await dialogs.InvokeAsync(() =>
+            dialogs.FindAll("button").Single(button => button.TextContent.Contains("Delete Auditors-A", StringComparison.Ordinal)).Click());
+        await deletion;
+
+        // Assert
+        Assert.Equal(0, rolesA.DeleteCalls);
+        Assert.Equal(0, rolesB.DeleteCalls);
+        Assert.Equal(0, rolesA.RemediateCalls);
+        Assert.Equal(0, rolesB.RemediateCalls);
+    }
+
+    [Fact]
+    public async Task DeleteRoleDialog_RemediateAfterEnvironmentSwitchBeforeConfirm_DoesNotWriteOnEitherBackend()
+    {
+        // Arrange
+        var rolesA = new RecordingRolesApi
+        {
+            Roles = [new RoleSummary { Id = "auditors", Name = "Auditors-A" }],
+            DeletionImpact = RemediableDeletionImpact("auditors")
+        };
+        var rolesB = new RecordingRolesApi
+        {
+            Roles = [new RoleSummary { Id = "auditors", Name = "Auditors-B" }],
+            DeletionImpact = RemediableDeletionImpact("auditors")
+        };
+        var backend = new SwitchableBackendApiClientProvider();
+        backend.Map(BackendA, rolesA);
+        backend.Map(BackendB, rolesB);
+        Services.AddSingleton<IBackendApiClientProvider>(backend);
+        Services.AddSingleton<IRoleDeletionService>(new RoleDeletionService(backend));
+        Render<MudPopoverProvider>();
+        var dialogs = Render<MudDialogProvider>();
+
+        var dialogService = Services.GetRequiredService<IDialogService>();
+        var deletion = dialogService.ShowRoleDeletionAsync(
+            new RoleSummary { Id = "auditors", Name = "Auditors-A" },
+            ReadyRoles);
+        dialogs.WaitForAssertion(() => Assert.Contains("Apply remediation", dialogs.Markup));
+
+        var checkboxes = dialogs.FindAll("input[type=checkbox]");
+        foreach (var checkbox in checkboxes)
+        {
+            await checkbox.ChangeAsync(true);
+        }
+
+        // Act: switch after the dialog opened and before confirm.
+        backend.Url = BackendB;
+        await dialogs.InvokeAsync(() =>
+            dialogs.FindAll("button").Single(button => button.TextContent.Contains("Apply remediation", StringComparison.Ordinal)).Click());
+        await deletion;
+
+        // Assert
+        Assert.Equal(0, rolesA.DeleteCalls);
+        Assert.Equal(0, rolesB.DeleteCalls);
+        Assert.Equal(0, rolesA.RemediateCalls);
+        Assert.Equal(0, rolesB.RemediateCalls);
+    }
+
+    [Fact]
     public async Task UserEditor_UpdateAfterEnvironmentSwitch_DoesNotSendThePreviousDraftToTheNewBackend()
     {
         // Arrange
@@ -596,6 +726,30 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
 
     private static RecordingPermissionsApi EmptyPermissions() => new();
 
+    private static RoleDeletionImpactResponse SafeDeletionImpact(string roleId) => new()
+    {
+        RoleId = roleId,
+        DependencyVersion = "v1",
+        CanDelete = true
+    };
+
+    private static RoleDeletionImpactResponse RemediableDeletionImpact(string roleId) => new()
+    {
+        RoleId = roleId,
+        DependencyVersion = "v1",
+        CanDelete = false,
+        CanRemediate = true,
+        EditableReferences =
+        [
+            new RoleDeletionDependencyResponse
+            {
+                Source = "external-authentication",
+                OwnerId = "connection-a",
+                OwnerKey = "Connection A"
+            }
+        ]
+    };
+
     Task IAsyncLifetime.InitializeAsync() => Task.CompletedTask;
 
     async Task IAsyncLifetime.DisposeAsync() => await base.DisposeAsync();
@@ -673,7 +827,14 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
         public UpdateRoleResponse Updated { get; set; } = new();
         public int ListCalls { get; private set; }
         public int UpdateCalls { get; private set; }
+        public int DeleteCalls { get; private set; }
+        public int RemediateCalls { get; private set; }
         public UpdateRoleRequest? LastUpdate { get; private set; }
+        public RoleDeletionImpactResponse DeletionImpact { get; set; } = new()
+        {
+            CanDelete = true,
+            DependencyVersion = "v1"
+        };
 
         public Task<ListRolesResponse> ListAsync(CancellationToken cancellationToken = default)
         {
@@ -691,14 +852,20 @@ public sealed class AdministrationEnvironmentSwitchTests : BunitContext, IAsyncL
             return Task.FromResult(Updated);
         }
 
-        public Task DeleteAsync(string id, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+        public Task DeleteAsync(string id, CancellationToken cancellationToken = default)
+        {
+            DeleteCalls++;
+            return Task.CompletedTask;
+        }
 
         public Task<RoleDeletionImpactResponse> GetDeletionImpactAsync(string id, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            Task.FromResult(DeletionImpact);
 
-        public Task RemediateAndDeleteAsync(string id, RoleRemediationRequest request, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+        public Task RemediateAndDeleteAsync(string id, RoleRemediationRequest request, CancellationToken cancellationToken = default)
+        {
+            RemediateCalls++;
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class RecordingPermissionsApi : IPermissionsApi

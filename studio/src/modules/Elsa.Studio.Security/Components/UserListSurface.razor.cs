@@ -70,21 +70,31 @@ public partial class UserListSurface : IAsyncDisposable
     protected async Task DeleteAsync(UserSummary user)
     {
         if (_disposed || !Access.CanDelete || _deletingIds.Contains(user.Id))
+        {
             return;
+        }
 
+        var startedOn = BackendBoundWrite.CaptureUrl(ApiClientProvider);
         var confirmed = await DialogService.ShowMessageBoxAsync(
             "Delete user?",
             $"Delete {user.Name}? This cannot be undone.",
             yesText: "Delete",
             cancelText: "Cancel");
         if (confirmed != true || !_deletingIds.Add(user.Id))
+        {
             return;
+        }
 
         _actionError = null;
         StateHasChanged();
         try
         {
             var api = await ApiClientProvider.GetApiAsync<IUsersApi>(_lifetime.Token);
+            if (BackendBoundWrite.TryAbort(ApiClientProvider, startedOn, Snackbar))
+            {
+                return;
+            }
+
             await api.DeleteAsync(user.Id, _lifetime.Token);
             _users.Remove(user);
             Snackbar.Add("User deleted.", Severity.Success);

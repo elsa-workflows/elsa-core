@@ -1,5 +1,7 @@
+using Elsa.Studio.Contracts;
 using Elsa.Studio.Security.Contracts;
 using Elsa.Studio.Security.Models;
+using Elsa.Studio.Security.Services;
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 
@@ -22,6 +24,7 @@ public partial class DeleteRoleDialog : ComponentBase, IAsyncDisposable
     private bool _confirmBestEffort;
     private bool _isSubmitting;
     private bool _closed;
+    private string _startedOn = string.Empty;
     private readonly HashSet<string> _selectedReferenceKeys = new(StringComparer.Ordinal);
     private string? _replacementDefaultRoleId;
 
@@ -43,6 +46,12 @@ public partial class DeleteRoleDialog : ComponentBase, IAsyncDisposable
 
     [Inject]
     private IRoleDeletionService DeletionService { get; set; } = null!;
+
+    [Inject]
+    private IBackendApiClientProvider ApiClientProvider { get; set; } = null!;
+
+    [Inject]
+    private ISnackbar Snackbar { get; set; } = null!;
 
     private IReadOnlyCollection<RoleDeletionDependencyResponse> ConfigurationReferences =>
         _impact?.ConfigurationReferences ?? [];
@@ -83,6 +92,7 @@ public partial class DeleteRoleDialog : ComponentBase, IAsyncDisposable
     protected override async Task OnInitializedAsync()
     {
         _lifetime = new CancellationTokenSource();
+        _startedOn = BackendBoundWrite.CaptureUrl(ApiClientProvider);
 
         if (!Access.CanDelete)
         {
@@ -144,21 +154,33 @@ public partial class DeleteRoleDialog : ComponentBase, IAsyncDisposable
     private async Task ExecuteAsync()
     {
         if (_closed || _isSubmitting || _impact is null)
+        {
             return;
+        }
 
         if (_state is not (DeleteRoleDialogViewState.SafeConfirmation or DeleteRoleDialogViewState.Remediation or DeleteRoleDialogViewState.ConfirmationRequired))
+        {
             return;
+        }
 
         if (_state is DeleteRoleDialogViewState.Remediation or DeleteRoleDialogViewState.ConfirmationRequired)
         {
             if (!CanSubmitRemediation)
+            {
                 return;
+            }
         }
 
         _isSubmitting = true;
 
         try
         {
+            if (BackendBoundWrite.TryAbort(ApiClientProvider, _startedOn, Snackbar))
+            {
+                CloseWithResult(DeleteRoleDialogResult.Cancelled(RoleId));
+                return;
+            }
+
             var cancellationToken = _lifetime?.Token ?? CancellationToken.None;
             var result = _state == DeleteRoleDialogViewState.SafeConfirmation
                 ? await DeletionService.DeleteAsync(RoleId, Access, cancellationToken)
