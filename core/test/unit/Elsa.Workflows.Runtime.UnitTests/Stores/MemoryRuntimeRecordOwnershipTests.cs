@@ -1,6 +1,9 @@
 using Elsa.Common.Entities;
 using Elsa.Common.Models;
 using Elsa.Common.Multitenancy;
+using Elsa.Common.Services;
+using Elsa.Testing.Shared.Multitenancy;
+using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.OrderDefinitions;
 using Elsa.Workflows.Runtime.Stores;
@@ -33,6 +36,43 @@ public class MemoryRuntimeRecordOwnershipTests
 
         using (UseTenant("first"))
             Assert.True((await store.FindAsync(new() { Id = "first-letter" }))?.CanReplay);
+    }
+
+    [Fact]
+    public async Task SaveAsync_WhenSharedTenantWriteScope_NamedTenantKeepsExistingAgnosticOwner()
+    {
+        var backing = new MemoryStore<BookmarkQueueDeadLetterItem>();
+        var agnostic = new MemoryBookmarkQueueDeadLetterStore(backing, new TestTenantAccessor(Tenant.AgnosticTenantId));
+        var named = new MemoryBookmarkQueueDeadLetterStore(backing, new TestTenantAccessor("tenant-a"));
+        await agnostic.SaveAsync(new() { Id = "dl-star", OriginalQueueItemId = "q-star", TenantId = Tenant.AgnosticTenantId, Reason = "original" });
+
+        using (SharedTenantWriteScope.Enter<BookmarkQueueDeadLetterItem>())
+        {
+            await named.SaveAsync(new() { Id = "dl-star", OriginalQueueItemId = "q-star", Reason = "updated" });
+        }
+
+        var stored = backing.FindById("dl-star");
+        Assert.NotNull(stored);
+        Assert.Equal(Tenant.AgnosticTenantId, stored.TenantId);
+        Assert.Equal("updated", stored.Reason);
+    }
+
+    [Fact]
+    public async Task SaveAsync_WhenSharedTenantWriteScope_AgnosticPayloadKeepsExistingNamedOwner()
+    {
+        var backing = new MemoryStore<BookmarkQueueDeadLetterItem>();
+        var named = new MemoryBookmarkQueueDeadLetterStore(backing, new TestTenantAccessor("tenant-a"));
+        await named.SaveAsync(new() { Id = "dl-a", OriginalQueueItemId = "q-a", Reason = "original" });
+
+        using (SharedTenantWriteScope.Enter<BookmarkQueueDeadLetterItem>())
+        {
+            await named.SaveAsync(new() { Id = "dl-a", OriginalQueueItemId = "q-a", TenantId = Tenant.AgnosticTenantId, Reason = "updated" });
+        }
+
+        var stored = backing.FindById("dl-a");
+        Assert.NotNull(stored);
+        Assert.Equal("tenant-a", stored.TenantId);
+        Assert.Equal("updated", stored.Reason);
     }
 
     private IDisposable UseTenant(string id) => _tenant.PushContext(new Tenant { Id = id, Name = id });
