@@ -13,6 +13,8 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using NSubstitute;
 using ModuleManagementFeature = Elsa.Workflows.Management.Features.WorkflowManagementFeature;
 using ShellManagementFeature = Elsa.Workflows.Management.ShellFeatures.WorkflowManagementFeature;
+using ModuleWorkflowInstancesFeature = Elsa.Workflows.Management.Features.WorkflowInstancesFeature;
+using ShellWorkflowInstancesFeature = Elsa.Workflows.Management.ShellFeatures.WorkflowInstancesFeature;
 
 namespace Elsa.Workflows.Management.UnitTests.Services;
 
@@ -65,6 +67,45 @@ public class TenancyEnabledWithoutTenantsFeatureManagementDeleteTests
         Assert.NotNull(backing.FindById("i-other"));
     }
 
+    [Theory(DisplayName = "WorkflowInstancesFeature registers ITenancyStatus from IsEnabled without Management or TenantsFeature")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkflowInstancesFeature_WhenIsEnabledWithoutManagementOrTenantsFeature_NamedTenantCannotDeleteAgnosticOrForeignRows(bool useShell)
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        services.TryAddSingleton<ITenantAccessor, DefaultTenantAccessor>();
+        services.Configure<TenantsOptions>(options => options.IsEnabled = true);
+        ApplyWorkflowInstancesFeatureOnly(services, useShell);
+        await using var provider = services.BuildServiceProvider();
+
+        Assert.True(provider.GetRequiredService<ITenancyStatus>().IsEnabled);
+
+        var backing = provider.GetRequiredService<MemoryStore<WorkflowInstance>>();
+        backing.Save(Instance("i-own", "tenant-a"), x => x.Id);
+        backing.Save(Instance("i-star", Tenant.AgnosticTenantId), x => x.Id);
+        backing.Save(Instance("i-other", "tenant-b"), x => x.Id);
+
+        using (var scope = provider.CreateScope())
+        {
+            var accessor = scope.ServiceProvider.GetRequiredService<ITenantAccessor>();
+            using (accessor.PushContext(new Tenant { Id = "tenant-a", Name = "tenant-a" }))
+            {
+                var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+
+                // Act
+                var deleted = await store.DeleteAsync(new WorkflowInstanceFilter());
+
+                // Assert
+                Assert.Equal(1, deleted);
+            }
+        }
+
+        Assert.Null(backing.FindById("i-own"));
+        Assert.NotNull(backing.FindById("i-star"));
+        Assert.NotNull(backing.FindById("i-other"));
+    }
+
     private static void ApplyManagementFeatureOnly(IServiceCollection services, bool useShell)
     {
         if (useShell)
@@ -78,6 +119,23 @@ public class TenancyEnabledWithoutTenantsFeatureManagementDeleteTests
             new ModuleManagementFeature(module).Apply();
             services.AddScoped<IWorkflowInstanceStore>(sp => sp.GetRequiredService<MemoryWorkflowInstanceStore>());
         }
+    }
+
+    private static void ApplyWorkflowInstancesFeatureOnly(IServiceCollection services, bool useShell)
+    {
+        if (useShell)
+        {
+            new ShellWorkflowInstancesFeature().ConfigureServices(services);
+        }
+        else
+        {
+            var module = Substitute.For<IModule>();
+            module.Services.Returns(services);
+            new ModuleWorkflowInstancesFeature(module).Apply();
+            services.TryAddScoped<MemoryWorkflowInstanceStore>();
+        }
+
+        services.TryAddSingleton<MemoryStore<WorkflowInstance>>();
     }
 
     private static WorkflowInstance Instance(string id, string? tenantId)
