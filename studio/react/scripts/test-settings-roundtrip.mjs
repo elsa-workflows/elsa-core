@@ -62,7 +62,23 @@ try {
   const updatedChild = reloaded.root.activities.find(item => item.id === child.id);
   assert.equal(updatedChild.workflowDefinitionVersionId, publishedChild.workflowDefinition.id);
   assert.equal(updatedChild.version, 3);
-  console.log('PASS: actual Core API round-trips commit, logging strategy/expression, resilience expression, task mode, custom data, and the reusable activity version pair; dedicated publish, retract, revert and update-references actions accept their requests and return the expected models');
+  // The workflow-level default rule must survive a reload and decide what the runtime keeps of an activity's input.
+  const exclude = { evaluationMode: 'Strategy', strategyType: 'Elsa.Workflows.LogPersistence.Strategies.Exclude, Elsa.Workflows.Core' };
+  const excludeExpression = { evaluationMode: 'Expression', expression: { type: 'Literal', value: 'Exclude' } };
+  for (const [label, rule, keepsInput] of [['None', null, true], ['Strategy', exclude, false], ['Expression', excludeExpression, false]]) {
+    const workflowProperties = { logPersistenceConfig: { default: rule, internalState: exclude }, pluginData: { keep: true } };
+    const logged = (await client.workflowDefinitions.save({ model: { ...model, name: `${name}Log${label}`, options: {}, customProperties: workflowProperties,
+      root: { id: 'log-write', type: 'Elsa.WriteLine', version: 1, text: { typeName: 'String', expression: { type: 'Literal', value: 'logged text' } } } }, publish: true })).workflowDefinition;
+    cleanup.push(logged.definitionId);
+    const reloadedProperties = (await client.workflowDefinitions.getByDefinitionId(logged.definitionId)).customProperties;
+    for (const [key, value] of Object.entries(workflowProperties)) assert.deepEqual(reloadedProperties[key], value, `${label}: ${key} changed on reload`);
+    const { workflowState } = await client.workflowDefinitions.execute(logged.definitionId);
+    const executions = (await client.workflowInstances.activityExecutions(workflowState.id)).items;
+    const writeLine = executions.find(item => item.activityId === 'log-write');
+    assert(writeLine, `${label}: WriteLine execution record missing`);
+    assert.equal(JSON.stringify(writeLine.activityState ?? {}).includes('logged text'), keepsInput, `${label}: unexpected persisted activity input`);
+  }
+  console.log('PASS: actual Core API round-trips commit, logging strategy/expression, resilience expression, task mode, custom data, and the reusable activity version pair; the default log rule of the workflow survives a reload and is applied at run time; dedicated publish, retract, revert and update-references actions accept their requests and return the expected models');
 } catch (error) {
   primaryError = error;
   throw error;

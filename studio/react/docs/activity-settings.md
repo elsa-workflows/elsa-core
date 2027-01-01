@@ -28,6 +28,12 @@ Non-null current rules take precedence. Clearing writes null and removes only th
 corresponding legacy entry, because the runtime falls back to legacy values for a
 null rule. Unknown properties and unrelated historical rules are retained.
 
+The workflow's own default rule is edited in Workflow properties, under "Log
+persistence strategy". It uses the same contract in the workflow's
+`customProperties.logPersistenceConfig.default`, including expressions and the
+legacy `logPersistenceMode.default` fallback. Editing it keeps the other log rules
+and custom properties of the workflow.
+
 Workflow activity versions use the `AllVersions` query. A version can be selected
 only when its type and version are present in the activity catalog; the current
 activity inputs and custom properties survive the change. The list is paginated. Toolbox creation normalizes the server catalog's CLR-named
