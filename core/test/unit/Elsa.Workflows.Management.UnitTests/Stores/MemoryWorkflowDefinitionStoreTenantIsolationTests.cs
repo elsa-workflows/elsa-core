@@ -63,6 +63,17 @@ public class MemoryWorkflowDefinitionStoreTenantIsolationTests
         Assert.False(exists);
     }
 
+    [Fact(DisplayName = "AnyAsync with TenantAgnostic finds a version id owned by another tenant")]
+    public async Task AnyAsync_WhenTenantAgnostic_FindsOtherTenantId()
+    {
+        var store = CreateStore("tenant-a");
+        await SeedMixedTenantsAsync(store);
+
+        var exists = await store.AnyAsync(new WorkflowDefinitionFilter { Id = "def-b", TenantAgnostic = true });
+
+        Assert.True(exists);
+    }
+
     [Fact(DisplayName = "CountDistinctAsync counts only the current tenant's definition IDs")]
     public async Task CountDistinctAsync_CountsOnlyVisibleDefinitions()
     {
