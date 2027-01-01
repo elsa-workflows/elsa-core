@@ -24,6 +24,9 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     private readonly IWorkflowStateSerializer workflowStateSerializer;
     private readonly ITenantAccessor? tenantAccessor;
 
+    // SQL providers bind each ID as a parameter; stay under the ~2,100 parameter limit.
+    private const int BatchSize = 500;
+
     /// <summary>
     /// Initializes a manager that does not consult an ambient tenant. Ownership checks then pass for every instance.
     /// </summary>
@@ -152,15 +155,8 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
         }
 
         var ids = owned.Select(instance => instance.Id).ToList();
-        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
-        var count = await store.DeleteAsync(new WorkflowInstanceFilter { Ids = ids }, cancellationToken);
-        if (count == 0)
-        {
-            return false;
-        }
-
-        await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
-        return count > 0;
+        var total = await DeleteOwnedIdsAsync(ids, cancellationToken);
+        return total > 0;
     }
 
     /// <inheritdoc />
@@ -177,14 +173,7 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
             return 0;
         }
 
-        await notificationSender.SendAsync(new WorkflowInstancesDeleting(ids), cancellationToken);
-        var count = await store.DeleteAsync(new WorkflowInstanceFilter { Ids = ids }, cancellationToken);
-        if (count > 0)
-        {
-            await notificationSender.SendAsync(new WorkflowInstancesDeleted(ids), cancellationToken);
-        }
-
-        return count;
+        return await DeleteOwnedIdsAsync(ids, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -211,6 +200,24 @@ public class WorkflowInstanceManager : IWorkflowInstanceManager
     public WorkflowInstance CreateWorkflowInstance(Workflow workflow, WorkflowInstanceOptions? options = null)
     {
         return workflowInstanceFactory.CreateWorkflowInstance(workflow, options);
+    }
+
+    private async Task<long> DeleteOwnedIdsAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        var total = 0L;
+        foreach (var batch in ids.Chunk(BatchSize))
+        {
+            await notificationSender.SendAsync(new WorkflowInstancesDeleting([..batch]), cancellationToken);
+            var count = await store.DeleteAsync(new WorkflowInstanceFilter { Ids = [..batch] }, cancellationToken);
+            if (count > 0)
+            {
+                await notificationSender.SendAsync(new WorkflowInstancesDeleted([..batch]), cancellationToken);
+            }
+
+            total += count;
+        }
+
+        return total;
     }
 
     private bool Owns(string? tenantId) =>

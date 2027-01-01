@@ -40,6 +40,7 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         var deleted = await manager.BulkDeleteAsync(new() { TenantAgnostic = true });
 
         Assert.Equal(0, deleted);
+        await store.Received(1).SummarizeManyAsync(Arg.Is<WorkflowInstanceFilter>(f => !f.TenantAgnostic), Arg.Any<CancellationToken>());
         await store.DidNotReceive().DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
         await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
         await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
@@ -252,6 +253,51 @@ public class WorkflowInstanceManagerTenantAgnosticDeleteTests
         var deleted = await manager.DeleteAsync(new() { Id = "i-t1" });
 
         Assert.False(deleted);
+        Received.InOrder(() =>
+        {
+            notifications.SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+            store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>());
+        });
+        await notifications.DidNotReceive().SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "BulkDeleteAsync deletes owned IDs in batches of 500 and returns the combined count")]
+    public async Task BulkDeleteAsync_WhenMoreThanBatchSize_DeletesInBatchesAndReturnsCombinedCount()
+    {
+        const int ownedCount = 1201;
+        var summaries = Enumerable.Range(0, ownedCount)
+            .Select(i => new WorkflowInstanceSummary { Id = $"i-{i}" })
+            .ToList();
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IEnumerable<WorkflowInstanceSummary>>(summaries));
+        store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => new ValueTask<long>(callInfo.Arg<WorkflowInstanceFilter>().Ids!.Count));
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+
+        var deleted = await manager.BulkDeleteAsync(new() { TenantAgnostic = true });
+
+        Assert.Equal(ownedCount, deleted);
+        await store.Received(1).SummarizeManyAsync(Arg.Is<WorkflowInstanceFilter>(f => !f.TenantAgnostic), Arg.Any<CancellationToken>());
+        await store.Received(3).DeleteAsync(Arg.Is<WorkflowInstanceFilter>(f => f.Ids != null && (f.Ids.Count == 500 || f.Ids.Count == 201)), Arg.Any<CancellationToken>());
+        await notifications.Received(3).SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
+        await notifications.Received(3).SendAsync(Arg.Any<WorkflowInstancesDeleted>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "BulkDeleteAsync still sends Deleting before the store delete when the store removes nothing")]
+    public async Task BulkDeleteAsync_WhenStoreCountIsZero_SendsDeletingBeforeDeleteAndSkipsDeleted()
+    {
+        var store = Substitute.For<IWorkflowInstanceStore>();
+        store.SummarizeManyAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IEnumerable<WorkflowInstanceSummary>>([new WorkflowInstanceSummary { Id = "i-t1" }]));
+        store.DeleteAsync(Arg.Any<WorkflowInstanceFilter>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<long>(0));
+        var notifications = Substitute.For<INotificationSender>();
+        var manager = new WorkflowInstanceManager(store, null!, notifications, null!, null!, null!, TestTenantAccessor.Default);
+
+        var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter());
+
+        Assert.Equal(0, deleted);
         Received.InOrder(() =>
         {
             notifications.SendAsync(Arg.Any<WorkflowInstancesDeleting>(), Arg.Any<CancellationToken>());
