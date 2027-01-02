@@ -86,6 +86,7 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
         // Arrange
         CancelAlterationTokenIgnoringActivity.Reset();
         var canceler = _services.GetRequiredService<LiveExecutionCanceler>();
+        var previousTimeout = canceler.SettleTimeout;
         canceler.SettleTimeout = TimeSpan.FromMilliseconds(50);
         try
         {
@@ -120,6 +121,7 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
         }
         finally
         {
+            canceler.SettleTimeout = previousTimeout;
             CancelAlterationTokenIgnoringActivity.Released.TrySetResult();
         }
     }

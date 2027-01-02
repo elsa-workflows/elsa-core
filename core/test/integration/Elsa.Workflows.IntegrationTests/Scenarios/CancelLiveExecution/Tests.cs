@@ -124,6 +124,7 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
         // Arrange
         TokenIgnoringGatedActivity.Reset();
         var canceler = _services.GetRequiredService<LiveExecutionCanceler>();
+        var previousTimeout = canceler.SettleTimeout;
         canceler.SettleTimeout = TimeSpan.FromMilliseconds(50);
         try
         {
@@ -145,6 +146,60 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
             await AwaitRunAsync(run);
 
             // Assert: the timeout continuation persisted Cancelled once the cycle unwound.
+            var state = await WaitForCancelledAsync(client);
+            Assert.Equal(WorkflowStatus.Finished, state.Status);
+            Assert.Equal(WorkflowSubStatus.Cancelled, state.SubStatus);
+        }
+        finally
+        {
+            canceler.SettleTimeout = previousTimeout;
+            TokenIgnoringGatedActivity.Released.TrySetResult();
+        }
+    }
+
+    [Fact(DisplayName = "Cancelling the caller token after the live cycle is signalled still persists Cancelled when it unwinds")]
+    public async Task CancelAsync_CallerTokenCancelledAfterSignal_PersistsCancelledAfterUnwind()
+    {
+        // Arrange
+        TokenIgnoringGatedActivity.Reset();
+        var runtime = _services.GetRequiredService<IWorkflowRuntime>();
+        var registry = _services.GetRequiredService<IExecutionCycleRegistry>();
+        var client = await runtime.CreateClientAsync();
+        var run = client.CreateAndRunInstanceAsync(new()
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(TokenIgnoringGatedWorkflow), VersionOptions.Published)
+        });
+        await TokenIgnoringGatedActivity.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        try
+        {
+            using var cts = new CancellationTokenSource();
+
+            // Act: CancelAsync signals the cycle, then the caller token is cancelled while it waits to unwind.
+            var cancel = client.CancelAsync(cts.Token);
+            await WaitUntilAsync(() =>
+            {
+                foreach (var cycle in registry.ListActiveCycles())
+                {
+                    if (cycle.WorkflowInstanceId == client.WorkflowInstanceId && cycle.IsCancelled)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }, TimeSpan.FromSeconds(10));
+
+            await cts.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancel.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.False(TokenIgnoringGatedActivity.Released.Task.IsCompleted);
+            var pending = await client.ExportStateAsync();
+            Assert.Equal(WorkflowStatus.Running, pending.Status);
+
+            TokenIgnoringGatedActivity.Released.TrySetResult();
+            await AwaitRunAsync(run);
+
+            // Assert: the cancellation-independent continuation persisted Cancelled once the cycle unwound.
             var state = await WaitForCancelledAsync(client);
             Assert.Equal(WorkflowStatus.Finished, state.Status);
             Assert.Equal(WorkflowSubStatus.Cancelled, state.SubStatus);

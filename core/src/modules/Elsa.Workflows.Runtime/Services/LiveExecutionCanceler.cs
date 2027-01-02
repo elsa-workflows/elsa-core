@@ -21,18 +21,12 @@ public sealed class LiveExecutionCanceler(
 {
     internal const int MaxCycleRetries = 3;
     private static readonly TimeSpan DefaultSettleTimeout = TimeSpan.FromSeconds(5);
-    private static readonly AsyncLocal<TimeSpan?> SettleTimeoutOverride = new();
 
     /// <summary>
     /// How long a live cancel waits for a cancelled cycle to unwind before attaching snapshot-cancel
-    /// as a continuation on <see cref="ExecutionCycleHandle.Disposed"/>. Tests may shorten this for the current
-    /// asynchronous flow without affecting other tests.
+    /// as a continuation on <see cref="ExecutionCycleHandle.Disposed"/>. Tests set this on the instance directly.
     /// </summary>
-    public TimeSpan SettleTimeout
-    {
-        get => SettleTimeoutOverride.Value ?? DefaultSettleTimeout;
-        set => SettleTimeoutOverride.Value = value;
-    }
+    public TimeSpan SettleTimeout { get; set; } = DefaultSettleTimeout;
 
     public enum Outcome
     {
@@ -42,7 +36,7 @@ public sealed class LiveExecutionCanceler(
         /// <summary>Live cycles unwound. Cancelled state is stored when this call persists, or the live run already finished.</summary>
         Completed,
 
-        /// <summary>The wait timed out. Snapshot-cancel runs when the cycle unwinds; the caller should return.</summary>
+        /// <summary>The wait timed out, the caller cancelled, or persist could not finish while a live cycle still owns the instance. Snapshot-cancel runs when the cycle unwinds; the caller should return.</summary>
         Pending
     }
 
@@ -101,64 +95,84 @@ public sealed class LiveExecutionCanceler(
         bool persistWhenSettled,
         CancellationToken cancellationToken)
     {
-        if (!await WaitForDisposedAsync(active, cancellationToken))
+        try
         {
-            logger.LogInformation(
-                "Live execution of workflow instance {WorkflowInstanceId} did not unwind within {Timeout}; cancelled state will be persisted when it settles.",
-                workflowInstanceId,
-                SettleTimeout);
-            SchedulePersistWhenDisposed(active, workflowInstanceId);
-            return Outcome.Pending;
-        }
-
-        var tenantHandle = active[0];
-        for (var attempt = 0; attempt < MaxCycleRetries; attempt++)
-        {
-            active = GetActiveCycles(workflowInstanceId);
-            if (active.Count > 0)
+            if (!await WaitForDisposedAsync(active, cancellationToken))
             {
-                SignalCancel(active);
-                if (!await WaitForDisposedAsync(active, cancellationToken))
-                {
-                    logger.LogInformation(
-                        "Live execution of workflow instance {WorkflowInstanceId} did not unwind within {Timeout}; cancelled state will be persisted when it settles.",
-                        workflowInstanceId,
-                        SettleTimeout);
-                    SchedulePersistWhenDisposed(active, workflowInstanceId);
-                    return Outcome.Pending;
-                }
-
-                tenantHandle = active[0];
-                continue;
+                LogPendingUnwind(workflowInstanceId);
+                SchedulePersistWhenDisposed(active, workflowInstanceId);
+                return Outcome.Pending;
             }
 
-            if (persistWhenSettled)
+            var tenantHandle = active[0];
+            for (var attempt = 0; attempt < MaxCycleRetries; attempt++)
             {
-                if (await TryPersistSnapshotCancelAsync(tenantHandle, workflowInstanceId, cancellationToken))
+                active = GetActiveCycles(workflowInstanceId);
+                if (active.Count > 0)
+                {
+                    SignalCancel(active);
+                    if (!await WaitForDisposedAsync(active, cancellationToken))
+                    {
+                        LogPendingUnwind(workflowInstanceId);
+                        SchedulePersistWhenDisposed(active, workflowInstanceId);
+                        return Outcome.Pending;
+                    }
+
+                    tenantHandle = active[0];
+                    continue;
+                }
+
+                if (!persistWhenSettled)
                 {
                     return Outcome.Completed;
                 }
 
-                continue;
+                if (await TryPersistSnapshotCancelAsync(tenantHandle, workflowInstanceId, cancellationToken))
+                {
+                    return Outcome.Completed;
+                }
             }
 
-            return Outcome.Completed;
-        }
+            logger.LogWarning(
+                "Could not persist cancelled state for workflow instance {WorkflowInstanceId} after {Retries} retries; cancelled state will be persisted when the live cycle settles.",
+                workflowInstanceId,
+                MaxCycleRetries);
 
-        active = GetActiveCycles(workflowInstanceId);
-        if (active.Count > 0)
-        {
-            SignalCancel(active);
-            SchedulePersistWhenDisposed(active, workflowInstanceId);
+            active = GetActiveCycles(workflowInstanceId);
+            if (active.Count > 0)
+            {
+                SignalCancel(active);
+                SchedulePersistWhenDisposed(active, workflowInstanceId);
+            }
+            else
+            {
+                SchedulePersistWhenDisposed([tenantHandle], workflowInstanceId);
+            }
+
             return Outcome.Pending;
         }
-
-        if (persistWhenSettled)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await TryPersistSnapshotCancelAsync(tenantHandle, workflowInstanceId, cancellationToken);
-        }
+            var remaining = GetActiveCycles(workflowInstanceId);
+            if (remaining.Count == 0)
+            {
+                remaining = active;
+            }
 
-        return Outcome.Completed;
+            logger.LogInformation(
+                "Caller cancelled while waiting for live execution of workflow instance {WorkflowInstanceId} to unwind; cancelled state will be persisted when it settles.",
+                workflowInstanceId);
+            SchedulePersistWhenDisposed(remaining, workflowInstanceId);
+            throw;
+        }
+    }
+
+    private void LogPendingUnwind(string workflowInstanceId)
+    {
+        logger.LogInformation(
+            "Live execution of workflow instance {WorkflowInstanceId} did not unwind within {Timeout}; cancelled state will be persisted when it settles.",
+            workflowInstanceId,
+            SettleTimeout);
     }
 
     private async Task<bool> WaitForDisposedAsync(List<ExecutionCycleHandle> active, CancellationToken cancellationToken)
@@ -196,11 +210,13 @@ public sealed class LiveExecutionCanceler(
             if (leftover.Count > 0)
             {
                 SignalCancel(leftover);
-                await WaitThenSettleAsync(leftover, workflowInstanceId, persistWhenSettled: true, CancellationToken.None);
-                return;
+            }
+            else
+            {
+                leftover = handles;
             }
 
-            await TryPersistSnapshotCancelAsync(handles[0], workflowInstanceId, CancellationToken.None);
+            await WaitThenSettleAsync(leftover, workflowInstanceId, persistWhenSettled: true, CancellationToken.None);
         }
         catch (Exception ex) when (!ex.IsFatal())
         {
