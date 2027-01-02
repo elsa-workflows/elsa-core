@@ -31,7 +31,7 @@ public class Tests
         var instanceFilter = new WorkflowInstanceFilter { Id = instanceId };
 
         await queue.EnqueueAsync(new() { WorkflowInstanceId = instanceId });
-        await signaler.Received(1).TriggerAsync(Arg.Any<CancellationToken>());
+        await signaler.Received(1).TriggerAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>());
         await processor.ProcessAsync();
         Assert.Single(await queueStore.FindManyAsync(new BookmarkQueueFilter()));
         var bookmarkCountsAtWakeup = new List<int>();

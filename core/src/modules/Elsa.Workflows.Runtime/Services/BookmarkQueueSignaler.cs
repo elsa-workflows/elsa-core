@@ -28,9 +28,9 @@ public class BookmarkQueueSignaler : IBookmarkQueueSignaler
         return TriggerAsync(CurrentTenantId(), cancellationToken);
     }
 
-    public Task TriggerAsync(string tenantId, CancellationToken cancellationToken = default)
+    public Task TriggerAsync(string? tenantId, CancellationToken cancellationToken = default)
     {
-        GetChannel(tenantId).Writer.TryWrite(null);
+        GetChannel(tenantId.NormalizeTenantId()).Writer.TryWrite(null);
         return Task.CompletedTask;
     }
 

@@ -38,4 +38,10 @@ public class NewBookmarkQueueItem
     /// Any options to apply when resuming the bookmark.
     /// </summary>
     public ResumeBookmarkOptions? Options { get; set; }
+
+    /// <summary>
+    /// The tenant owning the bookmark. When set, it takes precedence over the ambient tenant,
+    /// allowing host-level producers to enqueue into the correct tenant's queue.
+    /// </summary>
+    public string? TenantId { get; set; }
 }
