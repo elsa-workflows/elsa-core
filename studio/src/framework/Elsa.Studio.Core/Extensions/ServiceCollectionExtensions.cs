@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Elsa.Api.Client.Extensions;
+using Elsa.Api.Client.Options;
 using Elsa.Studio.Contracts;
 using Elsa.Studio.Localization;
 using Elsa.Studio.Models;
@@ -108,6 +109,18 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<IRemoteBackendAccessor, DefaultRemoteBackendAccessor>();
         services.TryAddScoped<IBackendApiClientProvider, DefaultBackendApiClientProvider>();
         services.TryAddScoped<IAnonymousBackendApiClientProvider, DefaultAnonymousBackendApiClientProvider>();
+
+        // Named HTTP client reserved for anonymous API calls (e.g. /identity/login). It carries no authentication
+        // delegating handlers, unlike the per-API clients created by AddDefaultApiClients, but keeps the host's
+        // transport configuration (timeouts, primary handler). Fresh options are used because AddDefaultApiClients
+        // appends the authentication handler to its own builder callback.
+        var anonymousClientOptions = new ElsaClientBuilderOptions();
+        config?.ConfigureHttpClientBuilder?.Invoke(anonymousClientOptions);
+        var anonymousClientBuilder = services.AddHttpClient(
+            DefaultAnonymousBackendApiClientProvider.AnonymousHttpClientName,
+            (serviceProvider, client) => anonymousClientOptions.ConfigureHttpClient?.Invoke(serviceProvider, client));
+        anonymousClientOptions.ConfigureHttpClientBuilder(anonymousClientBuilder);
+
         return services;
     }
     

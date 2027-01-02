@@ -57,9 +57,9 @@ your token, so a user without `secrets:view` will not see Secrets.
 ## Sign-in fails
 
 - **No status code in the network tab** is CORS, not credentials. See above.
-- **HTTP 200 with `{"isAuthenticated": false}` from `/identity/login`** means the credentials were
-  rejected. Elsa 3.x currently reports a failed login this way; a server that returns **401** for
-  rejected credentials means the same thing. The configured provider may also not match the server.
+- **HTTP 401 from `/identity/login`** means the credentials were rejected. Servers older than Elsa 3.13
+  report the same failure as **HTTP 200** with `{"isAuthenticated": false}`. The configured provider may
+  also not match the server.
   A development Elsa server usually accepts `admin` / `password`.
 - **404 from `/identity/login`** means the server does not have the Elsa Identity module, so pick a
   different provider in [configuration](configuration.md#authentication).
