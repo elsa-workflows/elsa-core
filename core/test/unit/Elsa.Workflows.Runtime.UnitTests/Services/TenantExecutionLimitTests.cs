@@ -150,7 +150,9 @@ public class TenantExecutionLimitMiddlewareTests
     [Fact]
     public async Task Invoke_NestedChild_CallerCancellation_Propagates()
     {
+        // Arrange
         using var cts = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var options = new TenantExecutionLimitOptions
         {
             Default = new TenantExecutionLimits { MaxExecutionTime = TimeSpan.FromMinutes(5) }
@@ -163,20 +165,18 @@ public class TenantExecutionLimitMiddlewareTests
         {
             var nested = CreateMiddleware(options, async ctx =>
             {
-                while (!ctx.CancellationToken.IsCancellationRequested)
-                {
-                    await Task.Delay(10);
-                }
-
-                ctx.CancellationToken.ThrowIfCancellationRequested();
+                started.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ctx.CancellationToken);
             });
             await nested.InvokeAsync(childContext);
         });
 
+        // Act
         var invoke = middleware.InvokeAsync(outerContext).AsTask();
-        await Task.Delay(50);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await cts.CancelAsync();
 
+        // Assert
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => invoke.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
