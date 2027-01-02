@@ -14,4 +14,7 @@
     <None Include="$(MSBuildThisFileDirectory)../SOURCE-NOTICE.md" Pack="true" PackagePath="/SOURCE-NOTICE.md" />
     <None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="/README.md" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
 </Project>
