@@ -1,5 +1,3 @@
-using System.Collections.Generic;
-using System.Reflection;
 using Elsa.Testing.Shared;
 using Elsa.Workflows.Activities;
 
@@ -11,10 +9,9 @@ public class WorkflowExecutionContextCancelTests
     public async Task Cancel_WhenCalledReEntrantlyFromASourceCallback_DoesNotThrow()
     {
         // Arrange
-        var context = await CreateContextAsync();
-        using var reentrantSource = new CancellationTokenSource();
-        reentrantSource.Token.Register(context.Cancel);
-        CancellationTokenSourcesOf(context).Add(reentrantSource);
+        var activityContext = await new ActivityTestFixture(new WriteLine("test")).BuildAsync();
+        var context = activityContext.WorkflowExecutionContext;
+        activityContext.CancellationToken.Register(context.Cancel);
 
         // Act
         var exception = Record.Exception(context.Cancel);
@@ -28,16 +25,18 @@ public class WorkflowExecutionContextCancelTests
     public async Task Cancel_WhenCalledConcurrently_DoesNotThrow()
     {
         // Arrange
-        var context = await CreateContextAsync();
+        var activityContext = await new ActivityTestFixture(new WriteLine("test")).BuildAsync();
+        var context = activityContext.WorkflowExecutionContext;
         var ready = new Barrier(2);
         var otherCancelDone = new ManualResetEventSlim(false);
-        using var blockingSource = new CancellationTokenSource();
-        blockingSource.Token.Register(() =>
+        var callbackBarrierSignaled = false;
+        var otherCancelWaited = false;
+        var thread2BarrierSignaled = false;
+        activityContext.CancellationToken.Register(() =>
         {
-            Assert.True(ready.SignalAndWait(TimeSpan.FromSeconds(5)));
-            Assert.True(otherCancelDone.Wait(TimeSpan.FromSeconds(5)));
+            callbackBarrierSignaled = ready.SignalAndWait(TimeSpan.FromSeconds(5));
+            otherCancelWaited = otherCancelDone.Wait(TimeSpan.FromSeconds(5));
         });
-        CancellationTokenSourcesOf(context).Add(blockingSource);
 
         Exception? thread1Exception = null;
         Exception? thread2Exception = null;
@@ -55,7 +54,7 @@ public class WorkflowExecutionContextCancelTests
         });
         var thread2 = new Thread(() =>
         {
-            Assert.True(ready.SignalAndWait(TimeSpan.FromSeconds(5)));
+            thread2BarrierSignaled = ready.SignalAndWait(TimeSpan.FromSeconds(5));
             try
             {
                 context.Cancel();
@@ -71,27 +70,17 @@ public class WorkflowExecutionContextCancelTests
         // Act
         thread1.Start();
         thread2.Start();
-        Assert.True(thread1.Join(TimeSpan.FromSeconds(10)));
-        Assert.True(thread2.Join(TimeSpan.FromSeconds(10)));
+        var thread1Joined = thread1.Join(TimeSpan.FromSeconds(10));
+        var thread2Joined = thread2.Join(TimeSpan.FromSeconds(10));
 
         // Assert
+        Assert.True(thread1Joined);
+        Assert.True(thread2Joined);
+        Assert.True(callbackBarrierSignaled);
+        Assert.True(thread2BarrierSignaled);
+        Assert.True(otherCancelWaited);
         Assert.Null(thread1Exception);
         Assert.Null(thread2Exception);
         Assert.Equal(WorkflowSubStatus.Cancelled, context.SubStatus);
-    }
-
-    private static async Task<WorkflowExecutionContext> CreateContextAsync()
-    {
-        var activityContext = await new ActivityTestFixture(new WriteLine("test")).BuildAsync();
-        return activityContext.WorkflowExecutionContext;
-    }
-
-    private static ICollection<CancellationTokenSource> CancellationTokenSourcesOf(WorkflowExecutionContext context)
-    {
-        var field = typeof(WorkflowExecutionContext).GetField("_cancellationTokenSources", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(field);
-        var sources = field.GetValue(context) as ICollection<CancellationTokenSource>;
-        Assert.NotNull(sources);
-        return sources;
     }
 }
