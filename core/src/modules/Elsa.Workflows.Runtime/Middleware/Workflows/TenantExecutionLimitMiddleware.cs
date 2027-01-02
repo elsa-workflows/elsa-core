@@ -55,6 +55,14 @@ public class TenantExecutionLimitMiddleware(
             // OperationCanceledException must end here so the child runner can commit its cancelled state
             // instead of stranding the child in its start snapshot. Genuine caller cancellation propagates.
             var parentScope = CurrentTimeoutScope.Value;
+            if (parentScope != null)
+            {
+                // Probe the parent scope live so IsExecutionCancellation can see TimeoutFired before any
+                // token callback or continuation runs. Setting a flag after Next returns is too late:
+                // the activity pipeline has already classified the OperationCanceledException.
+                context.TenantTimeoutProbe = () => parentScope.TimeoutFired;
+            }
+
             try
             {
                 await Next(context);
@@ -63,16 +71,15 @@ public class TenantExecutionLimitMiddleware(
             {
                 // The timeout outcome is handled below; the child runner commits its cancelled state.
             }
-
-            if (parentScope?.TimeoutFired == true)
+            finally
             {
-                // The child's caller token is the parent's execution token, which the timeout cancelled.
-                // That also makes the activity pipeline treat the child's cancellation as a fault and
-                // swallow it, so this cannot rely on an OperationCanceledException reaching here.
-                // Mark the context so the runner commits the cancelled child state instead of treating
-                // this as genuine caller cancellation (which must not commit). See WorkflowRunner.
-                context.TenantTimeoutCancelled = true;
+                // Drop the capturing probe so the context does not keep the parent scope alive.
+                // Keep a constant true probe when the timeout fired, because the runner still
+                // reads TenantTimeoutCancelled after this middleware returns and must commit.
+                var timeoutFired = parentScope?.TimeoutFired == true;
+                context.TenantTimeoutProbe = timeoutFired ? static () => true : null;
             }
+
             return;
         }
 
