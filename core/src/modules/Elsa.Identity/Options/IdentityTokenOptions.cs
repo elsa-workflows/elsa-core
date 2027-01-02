@@ -1,14 +1,9 @@
 using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
 using System.Text;
-using Elsa.Common.Multitenancy;
 using Elsa.Identity.Constants;
 using Elsa.Identity.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
-using JsonWebToken = Microsoft.IdentityModel.JsonWebTokens.JsonWebToken;
 
 namespace Elsa.Identity.Options;
 
@@ -79,38 +74,12 @@ public class IdentityTokenOptions
             await previousOnTokenValidated(context);
 
             if (context.Result?.Failure != null || context.Result?.None == true)
-                return;
-
-            var tokenUse = context.Principal?.FindFirst(TokenUse.ClaimType)?.Value;
-
-            if (!string.Equals(tokenUse, requiredTokenUse, StringComparison.Ordinal))
             {
-                context.Fail($"The token is not a valid {requiredTokenUse} token.");
                 return;
             }
 
-            if (context.Principal?.Identity is ClaimsIdentity identity && !identity.HasClaim(claim => claim.Type == TenantPrincipalClaims.BoundTenant))
-            {
-                // Existing signed Elsa tokens carry the previously configured tenant claim, or imply the default tenant.
-                var tenantIds = identity.FindAll(TenantIdClaimsType).Select(claim => claim.Value).Distinct(StringComparer.Ordinal).ToArray();
-                if (tenantIds.Length > 1)
-                {
-                    context.Fail("The token has inconsistent tenant claims.");
-                    return;
-                }
-
-                identity.AddClaim(new(TenantPrincipalClaims.BoundTenant, tenantIds.SingleOrDefault().NormalizeTenantId()));
-            }
-
-            if (string.Equals(requiredTokenUse, TokenUse.Access, StringComparison.Ordinal))
-            {
-                await RejectStalePermissionStampAsync(context);
-            }
-
-            if (string.Equals(requiredTokenUse, TokenUse.Refresh, StringComparison.Ordinal))
-            {
-                await RejectRevokedSessionAsync(context);
-            }
+            var handler = new ElsaTokenValidatedHandler(this, context.HttpContext.RequestServices);
+            await handler.ValidateAsync(context, requiredTokenUse);
         };
     }
 
@@ -127,45 +96,6 @@ public class IdentityTokenOptions
         LifetimeValidator = ValidateLifetime,
         NameClaimType = JwtRegisteredClaimNames.Name
     };
-
-    private static async Task RejectStalePermissionStampAsync(TokenValidatedContext context)
-    {
-        var stampOptions = context.HttpContext.RequestServices.GetService<IOptions<PermissionStampOptions>>()?.Value;
-        if (stampOptions is not { IsEnabled: true })
-        {
-            return;
-        }
-
-        var validator = context.HttpContext.RequestServices.GetRequiredService<PermissionStampValidator>();
-
-        if (!await validator.IsCurrentAsync(context.Principal!, context.HttpContext.RequestAborted))
-        {
-            context.Fail("The token's permissions are no longer current.");
-        }
-    }
-
-    private static async Task RejectRevokedSessionAsync(TokenValidatedContext context)
-    {
-        var identity = (ClaimsIdentity)context.Principal!.Identity!;
-        var refreshToken = context.SecurityToken switch
-        {
-            JsonWebToken token => token.EncodedToken,
-            JwtSecurityToken token => token.RawData,
-            var token => throw new InvalidOperationException($"Cannot read a refresh token of type {token.GetType().Name}.")
-        };
-        var session = SessionRevoker.GetSession(identity, refreshToken);
-        var sessionRevoker = context.HttpContext.RequestServices.GetRequiredService<SessionRevoker>();
-
-        if (await sessionRevoker.IsRevokedAsync(session.Id, context.HttpContext.RequestAborted))
-        {
-            context.Fail("The refresh token has been revoked.");
-            return;
-        }
-
-        // Refreshing continues the session, including the one derived for a token issued before sessions existed.
-        if (!identity.HasClaim(x => x.Type == CustomClaimTypes.SessionId))
-            identity.AddClaim(new(CustomClaimTypes.SessionId, session.Id));
-    }
 
     private static bool ValidateLifetime(DateTime? notBefore, DateTime? expires, SecurityToken securityToken, TokenValidationParameters validationParameters)
     {
