@@ -66,3 +66,10 @@ it("lists the environments advertised by an older server without a feature catal
 
   expect(await openPicker()).toContain("https://advertised.example.invalid/elsa/api");
 });
+
+it("keeps the configured servers when the feature catalog cannot be read", async () => {
+  client.descriptors.installedFeatures.mockRejectedValue(new ApiError({ status: 500, title: "Server Error" }));
+
+  expect(await openPicker()).toContain("Second");
+  expect(client.http.get).not.toHaveBeenCalled();
+});
