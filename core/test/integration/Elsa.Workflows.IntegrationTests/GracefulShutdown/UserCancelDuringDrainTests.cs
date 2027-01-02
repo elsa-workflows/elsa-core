@@ -2,6 +2,8 @@ using Elsa.Common;
 using Elsa.Common.Models;
 using Elsa.Extensions;
 using Elsa.Testing.Shared;
+using Elsa.Workflows;
+using Elsa.Workflows.Activities;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Models;
@@ -13,17 +15,19 @@ using Xunit.Abstractions;
 namespace Elsa.Workflows.IntegrationTests.GracefulShutdown;
 
 /// <summary>
-/// A user cancellation that still has its original execution cycle live when drain snapshots
-/// must stay <see cref="WorkflowSubStatus.Cancelled"/> and must not be requeued.
+/// A user cancellation of a running instance must stay <see cref="WorkflowSubStatus.Cancelled"/>
+/// and must not be requeued after drain.
 /// </summary>
 public class UserCancelDuringDrainTests
 {
+    private readonly ITestOutputHelper _testOutputHelper;
     private readonly IServiceProvider _services;
     private readonly IWorkflowRuntime _workflowRuntime;
     private readonly IDrainOrchestrator _orchestrator;
 
     public UserCancelDuringDrainTests(ITestOutputHelper testOutputHelper)
     {
+        _testOutputHelper = testOutputHelper;
         _services = new TestApplicationBuilder(testOutputHelper)
             .AddActivitiesFrom<UserCancelDuringDrainTests>()
             .AddWorkflow<LongRunningObservableWorkflow>()
@@ -38,7 +42,7 @@ public class UserCancelDuringDrainTests
         _orchestrator = _services.GetRequiredService<IDrainOrchestrator>();
     }
 
-    [Fact(DisplayName = "Normal cancellation with a still-active execution cycle is not promoted to Interrupted or requeued after drain")]
+    [Fact(DisplayName = "User cancellation of a running instance is not promoted to Interrupted or requeued after drain")]
     public async Task NormalCancelThenDrainDoesNotRequeue()
     {
         await _services.PopulateRegistriesAsync();
@@ -62,15 +66,21 @@ public class UserCancelDuringDrainTests
         {
             var current = await instanceStore.FindAsync(new WorkflowInstanceFilter { Id = client.WorkflowInstanceId });
             return current is { Status: WorkflowStatus.Finished, SubStatus: WorkflowSubStatus.Cancelled };
-        }, TimeSpan.FromSeconds(2));
+        }, TimeSpan.FromSeconds(10));
 
-        Assert.Contains(cycles.ListActiveCycles(), handle => handle.Id == originalHandle.Id);
-        Assert.False(originalHandle.Disposed.IsCompleted, "The original execution cycle must still be active when drain starts.");
+        try
+        {
+            await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (OperationCanceledException)
+        {
+            // A token-honouring run surfaces OCE after Cancel().
+        }
+
+        await originalHandle.Disposed.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.DoesNotContain(cycles.ListActiveCycles(), handle => handle.Id == originalHandle.Id);
 
         await _orchestrator.DrainAsync(DrainTrigger.HostStopSignal);
-
-        try { await runTask.WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (Exception ex) when (!ex.IsFatal()) { /* runner may complete normally or surface OCE */ }
 
         var instance = await instanceStore.FindAsync(new WorkflowInstanceFilter { Id = client.WorkflowInstanceId });
         Assert.NotNull(instance);
@@ -83,6 +93,76 @@ public class UserCancelDuringDrainTests
 
         Assert.Equal(0, requeued);
         Assert.Empty(restarter.RestartedIds);
+    }
+
+    [Fact(DisplayName = "User cancellation while the cycle is still active is not promoted to Interrupted or requeued after drain")]
+    public async Task UserCancelWhileCycleActiveThenDrainDoesNotRequeue()
+    {
+        UserCancelDrainGate.Reset();
+        var services = new TestApplicationBuilder(_testOutputHelper)
+            .AddActivitiesFrom<UserCancelDrainWait>()
+            .AddWorkflow<UserCancelDrainWorkflow>()
+            .ConfigureElsa(elsa => elsa
+                .UseWorkflowRuntime(runtime => runtime.ConfigureGracefulShutdown(o =>
+                {
+                    o.DrainDeadline = TimeSpan.FromMilliseconds(50);
+                    o.IngressPauseTimeout = TimeSpan.FromMilliseconds(50);
+                    o.InterruptOnHostStop = true;
+                })))
+            .Build();
+        await services.PopulateRegistriesAsync();
+
+        var runtime = services.GetRequiredService<IWorkflowRuntime>();
+        var orchestrator = services.GetRequiredService<IDrainOrchestrator>();
+        var cycles = services.GetRequiredService<IExecutionCycleRegistry>();
+        var client = await runtime.CreateClientAsync();
+        var runTask = client.CreateAndRunInstanceAsync(new()
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(UserCancelDrainWorkflow), VersionOptions.Published)
+        });
+        await UserCancelDrainGate.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var originalHandle = Assert.Single(cycles.ListActiveCycles(), handle => handle.WorkflowInstanceId == client.WorkflowInstanceId);
+
+        try
+        {
+            var cancelTask = client.CancelAsync();
+            await WaitUntilAsync(() => originalHandle.IsCancelled, TimeSpan.FromSeconds(10));
+            Assert.Contains(cycles.ListActiveCycles(), handle => handle.Id == originalHandle.Id);
+
+            await orchestrator.DrainAsync(DrainTrigger.HostStopSignal);
+            Assert.False(originalHandle.Disposed.IsCompleted);
+
+            UserCancelDrainGate.Continue.TrySetResult();
+            await cancelTask.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (OperationCanceledException)
+            {
+                // A token-honouring run surfaces OCE after Cancel().
+            }
+
+            await originalHandle.Disposed.WaitAsync(TimeSpan.FromSeconds(5));
+
+            using var scope = services.CreateScope();
+            var instanceStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var instance = await instanceStore.FindAsync(new WorkflowInstanceFilter { Id = client.WorkflowInstanceId });
+            Assert.NotNull(instance);
+            Assert.Equal(WorkflowStatus.Finished, instance.Status);
+            Assert.Equal(WorkflowSubStatus.Cancelled, instance.SubStatus);
+
+            var restarter = new RecordingRestarter();
+            var scanner = ActivatorUtilities.CreateInstance<Elsa.Workflows.Runtime.Services.InterruptedRecoveryScanner>(scope.ServiceProvider, restarter);
+            var requeued = await scanner.ScanAndRequeueAsync(CancellationToken.None);
+
+            Assert.Equal(0, requeued);
+            Assert.Empty(restarter.RestartedIds);
+        }
+        finally
+        {
+            UserCancelDrainGate.Continue.TrySetResult();
+        }
     }
 
     private static async Task WaitUntilAsync(Func<Task<bool>> condition, TimeSpan timeout)
@@ -120,4 +200,33 @@ public class LongRunningObservableWorkflow : WorkflowBase
     {
         builder.Root = new ObservableActivity { DelayMs = 2000 };
     }
+}
+
+public static class UserCancelDrainGate
+{
+    public static TaskCompletionSource Started { get; private set; } = CreateGate();
+    public static TaskCompletionSource Continue { get; private set; } = CreateGate();
+
+    public static void Reset()
+    {
+        Started = CreateGate();
+        Continue = CreateGate();
+    }
+
+    private static TaskCompletionSource CreateGate() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+}
+
+public class UserCancelDrainWait : CodeActivity
+{
+    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
+    {
+        UserCancelDrainGate.Started.TrySetResult();
+        await UserCancelDrainGate.Continue.Task;
+    }
+}
+
+public class UserCancelDrainWorkflow : WorkflowBase
+{
+    protected override void Build(IWorkflowBuilder builder) => builder.Root = new UserCancelDrainWait();
 }

@@ -49,6 +49,14 @@ public interface IWorkflowClient
     /// <summary>
     /// Cancels the execution of a workflow instance.
     /// </summary>
+    /// <remarks>
+    /// When the instance has an in-flight execution cycle on this node, that cycle is cancelled first.
+    /// This method waits briefly for the cycle to unwind so the stored instance is usually already
+    /// <c>Finished/Cancelled</c> when the call returns. If the wait times out, cancelled state is persisted
+    /// when the cycle later unwinds, and this call returns while that persist is still pending.
+    /// A cycle on another node is not cancelled here.
+    /// An instance with no live cycle on this node is cancelled from its stored snapshot.
+    /// </remarks>
     Task CancelAsync(CancellationToken cancellationToken = default);
     
     /// <summary>
