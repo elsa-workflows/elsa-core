@@ -2,6 +2,7 @@ using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
 using Elsa.Identity.Models;
+using Elsa.Identity.Services;
 
 // ReSharper disable once CheckNamespace
 namespace Elsa.Extensions;
@@ -28,15 +29,12 @@ public static class UserProviderExtensions
     /// <returns>The user with the specified name.</returns>
     public static async Task<User?> FindByNameAsync(this IUserProvider userProvider, string name, CancellationToken cancellationToken = default)
     {
-        var users = (await userProvider.FindManyAsync(new UserFilter
+        var users = await userProvider.FindManyAsync(new UserFilter
         {
             Name = name
-        }, cancellationToken)).ToList();
+        }, cancellationToken);
 
-        return users
-            .OrderBy(user => user.TenantId.NormalizeTenantId() == Tenant.AgnosticTenantId)
-            .ThenBy(user => !string.Equals(user.Name, name, StringComparison.Ordinal))
-            .FirstOrDefault();
+        return UserLookupRanking.SelectPreferred(users, name);
     }
 
     /// <summary>
