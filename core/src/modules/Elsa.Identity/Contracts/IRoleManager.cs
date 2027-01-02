@@ -1,4 +1,5 @@
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
 
 namespace Elsa.Identity.Contracts;
@@ -19,7 +20,7 @@ public interface IRoleManager
     /// </param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A result containing the created role.</returns>
-    /// <exception cref="InvalidOperationException">
+    /// <exception cref="DuplicateIdentityException">
     /// The current tenant already has a role with that name, or a role with the supplied ID already exists.
     /// </exception>
     Task<CreateRoleResult> CreateRoleAsync(string name, ICollection<string>? permissions = null, string? id = null, CancellationToken cancellationToken = default);

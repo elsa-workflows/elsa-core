@@ -35,10 +35,7 @@ public class UserManager(
         // ignores trailing spaces when comparing, which would otherwise turn a near-duplicate into a 500.
         name = name.Trim();
 
-        if (await FindSameNamedUserAsync(name, cancellationToken) is { } sameNamedUser)
-        {
-            throw new InvalidOperationException($"A user named '{sameNamedUser.Name}' already exists.");
-        }
+        await IdentityNameUniqueness.EnsureUserNameAvailableAsync(userStore, tenantAccessor, name, cancellationToken);
 
         var id = identityGenerator.GenerateId();
         var isPasswordGenerated = string.IsNullOrWhiteSpace(password);
@@ -60,21 +57,5 @@ public class UserManager(
         await userStore.SaveAsync(user, cancellationToken);
 
         return new CreateUserResult(user, plainTextPassword, isPasswordGenerated);
-    }
-
-    /// <summary>
-    /// Finds a user whose name matches <paramref name="name"/> exactly and would collide with the user being created.
-    /// A named tenant sees its own rows and <c>*</c> rows. Creating a <c>*</c> user looks across every tenant.
-    /// Unique indexes do not protect <c>NULL</c>-tenant rows on PostgreSQL, SQLite and MySQL, so this check treats
-    /// a <c>NULL</c> and a <c>''</c> tenant ID as the same tenant through the store's own visibility rules.
-    /// </summary>
-    private async Task<User?> FindSameNamedUserAsync(string name, CancellationToken cancellationToken)
-    {
-        var users = await userStore.FindManyAsync(new UserFilter
-        {
-            Name = name,
-            TenantAgnostic = tenantAccessor.TenantId == Tenant.AgnosticTenantId
-        }, cancellationToken);
-        return users.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
     }
 }

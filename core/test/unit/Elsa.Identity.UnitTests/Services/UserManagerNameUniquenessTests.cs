@@ -2,6 +2,7 @@ using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
 using Elsa.Identity.Services;
 using Elsa.Testing.Shared.Multitenancy;
@@ -45,7 +46,7 @@ public class UserManagerNameUniquenessTests
     {
         await _manager.CreateUserAsync("alice", "secret-a");
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateUserAsync("alice", "secret-b"));
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() => _manager.CreateUserAsync("alice", "secret-b"));
 
         Assert.Contains("already exists", exception.Message);
         Assert.Single(await _userStore.FindManyAsync(new()));
@@ -60,7 +61,7 @@ public class UserManagerNameUniquenessTests
         var store = new MemoryUserStore(backing, tenantAccessor);
         var manager = CreateManager(store, tenantAccessor);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.CreateUserAsync("alice", "secret"));
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() => manager.CreateUserAsync("alice", "secret"));
 
         Assert.Contains("already exists", exception.Message);
         Assert.Equal("legacy-alice", Assert.Single(await store.FindManyAsync(new())).Id);
@@ -73,7 +74,7 @@ public class UserManagerNameUniquenessTests
         await _userStore.SaveAsync(new User { Id = "platform-alice", Name = "alice", TenantId = Tenant.AgnosticTenantId });
 
         // Act
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateUserAsync("alice", "secret"));
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() => _manager.CreateUserAsync("alice", "secret"));
 
         // Assert
         Assert.Contains("already exists", exception.Message);
@@ -89,7 +90,7 @@ public class UserManagerNameUniquenessTests
         using (_tenantAccessor.PushContext(new Tenant { Id = Tenant.AgnosticTenantId, Name = "Shared" }))
         {
             // Act
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateUserAsync("alice", "secret-star"));
+            var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() => _manager.CreateUserAsync("alice", "secret-star"));
 
             // Assert
             Assert.Contains("already exists", exception.Message);
@@ -104,7 +105,7 @@ public class UserManagerNameUniquenessTests
         var created = await _manager.CreateUserAsync("  alice ", "secret");
 
         Assert.Equal("alice", created.User.Name);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateUserAsync("alice  ", "secret"));
+        await Assert.ThrowsAsync<DuplicateIdentityException>(() => _manager.CreateUserAsync("alice  ", "secret"));
     }
 
     private static UserManager CreateManager(MemoryUserStore userStore, ITenantAccessor tenantAccessor)

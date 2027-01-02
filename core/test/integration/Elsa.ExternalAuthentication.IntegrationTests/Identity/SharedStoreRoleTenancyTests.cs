@@ -3,6 +3,7 @@ using Elsa.Common.Services;
 using Elsa.Extensions;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.HostedServices;
 using Elsa.Identity.Options;
 using Elsa.Identity.Providers;
@@ -102,7 +103,7 @@ public abstract class SharedStoreRoleTenancyTests : IAsyncLifetime
             var role = await RoleStore.FindByNameAsync("Operators");
             Assert.Equal(roleAId, role?.Id);
             Assert.Equal(["tenant-a:permission"], role?.Permissions);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => RoleManager.CreateRoleAsync("Operators"));
+            await Assert.ThrowsAsync<DuplicateIdentityException>(() => RoleManager.CreateRoleAsync("Operators"));
         }
 
         using (TenantAccessor.PushContext(TenantB))
@@ -151,7 +152,7 @@ public abstract class SharedStoreRoleTenancyTests : IAsyncLifetime
         Assert.Equal(2, (await RoleStore.FindManyAsync(new())).Count());
 
         // The legacy role still owns its name, so a same-named role is still rejected in its tenant.
-        await Assert.ThrowsAsync<InvalidOperationException>(() => RoleManager.CreateRoleAsync("Power User"));
+        await Assert.ThrowsAsync<DuplicateIdentityException>(() => RoleManager.CreateRoleAsync("Power User"));
     }
 
     [Fact]

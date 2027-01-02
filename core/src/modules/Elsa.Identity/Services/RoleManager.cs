@@ -2,6 +2,7 @@ using Elsa.Common.Multitenancy;
 using Elsa.Extensions;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
 using Elsa.Workflows;
 
@@ -56,14 +57,14 @@ public class RoleManager : IRoleManager
 
         if (await FindSameNamedRoleAsync(name, cancellationToken) is { } sameNamedRole)
         {
-            throw new InvalidOperationException($"A role named '{sameNamedRole.Name}' already exists.");
+            throw new DuplicateIdentityException($"A role named '{sameNamedRole.Name}' already exists.");
         }
 
         var roleId = string.IsNullOrWhiteSpace(id) ? _identityGenerator.GenerateId() : id;
 
         if (await RoleExistsAsync(roleId, cancellationToken))
         {
-            throw new InvalidOperationException($"A role with ID '{roleId}' already exists.");
+            throw new DuplicateIdentityException($"A role with ID '{roleId}' already exists.");
         }
 
         var role = new Role

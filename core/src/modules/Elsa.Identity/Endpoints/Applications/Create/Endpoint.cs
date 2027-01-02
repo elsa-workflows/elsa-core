@@ -3,7 +3,9 @@ using Elsa.Abstractions;
 using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
+using Elsa.Identity.Services;
 using Elsa.Workflows;
 using Elsa.Workflows.Exceptions;
 using JetBrains.Annotations;
@@ -43,36 +45,40 @@ internal class Create(
         }
 
         var name = request.Name.Trim();
-        if (await FindSameNamedApplicationAsync(name, cancellationToken) is not null)
-        {
-            await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
-            return;
-        }
-
-        var id = identityGenerator.GenerateId();
-        var clientId = await clientIdGenerator.GenerateAsync(cancellationToken);
-        var clientSecret = secretGenerator.Generate();
-        var hashedClientSecret = secretHasher.HashSecret(clientSecret);
-        var apiKey = apiKeyGenerator.Generate(clientId);
-        var hashedApiKey = secretHasher.HashSecret(apiKey);
-
-        var application = new Application
-        {
-            Id = id,
-            ClientId = clientId,
-            HashedClientSecret = hashedClientSecret.EncodeSecret(),
-            HashedClientSecretSalt = hashedClientSecret.EncodeSalt(),
-            Name = name,
-            HashedApiKey = hashedApiKey.EncodeSecret(),
-            HashedApiKeySalt = hashedApiKey.EncodeSalt(),
-            Roles = request.Roles ?? new List<string>()
-        };
+        string id;
+        string clientId;
+        string clientSecret;
+        HashedSecret hashedClientSecret;
+        string apiKey;
+        HashedSecret hashedApiKey;
+        Application application;
 
         try
         {
+            await IdentityNameUniqueness.EnsureApplicationNameAvailableAsync(applicationStore, tenantAccessor, name, cancellationToken);
+
+            id = identityGenerator.GenerateId();
+            clientId = await clientIdGenerator.GenerateAsync(cancellationToken);
+            clientSecret = secretGenerator.Generate();
+            hashedClientSecret = secretHasher.HashSecret(clientSecret);
+            apiKey = apiKeyGenerator.Generate(clientId);
+            hashedApiKey = secretHasher.HashSecret(apiKey);
+
+            application = new Application
+            {
+                Id = id,
+                ClientId = clientId,
+                HashedClientSecret = hashedClientSecret.EncodeSecret(),
+                HashedClientSecretSalt = hashedClientSecret.EncodeSalt(),
+                Name = name,
+                HashedApiKey = hashedApiKey.EncodeSecret(),
+                HashedApiKeySalt = hashedApiKey.EncodeSalt(),
+                Roles = request.Roles ?? new List<string>()
+            };
+
             await applicationStore.SaveAsync(application, cancellationToken);
         }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+        catch (DuplicateIdentityException)
         {
             await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
             return;
@@ -96,20 +102,5 @@ internal class Create(
             hashedClientSecret.EncodeSalt());
         
         await Send.OkAsync(response, cancellationToken);
-    }
-
-    /// <summary>
-    /// Finds an application whose name matches <paramref name="name"/> exactly and would collide with the
-    /// application being created. A named tenant sees its own rows and <c>*</c> rows. Creating a <c>*</c>
-    /// application looks across every tenant.
-    /// </summary>
-    private async Task<Application?> FindSameNamedApplicationAsync(string name, CancellationToken cancellationToken)
-    {
-        var applications = await applicationStore.FindManyAsync(new ApplicationFilter
-        {
-            Name = name,
-            TenantAgnostic = tenantAccessor.TenantId == Tenant.AgnosticTenantId
-        }, cancellationToken);
-        return applications.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
     }
 }

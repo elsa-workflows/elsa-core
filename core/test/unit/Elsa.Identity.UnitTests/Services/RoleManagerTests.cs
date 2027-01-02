@@ -2,6 +2,7 @@ using Elsa.Common.Multitenancy;
 using Elsa.Testing.Shared.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Providers;
 using Elsa.Identity.Services;
 using Elsa.Workflows;
@@ -95,7 +96,7 @@ public class RoleManagerTests
             Permissions = [PermissionNames.All]
         });
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateRoleAsync("Replacement", [], "admin"));
+        await Assert.ThrowsAsync<DuplicateIdentityException>(() => _manager.CreateRoleAsync("Replacement", [], "admin"));
 
         var role = await _roleStore.FindAsync(new() { Id = "admin" });
         Assert.NotNull(role);
@@ -108,7 +109,7 @@ public class RoleManagerTests
     {
         var manager = new RoleManager(_roleStore, new AdminRoleProvider(), _tenantAccessor, new GuidIdentityGenerator());
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.CreateRoleAsync("Replacement", [], "admin"));
+        await Assert.ThrowsAsync<DuplicateIdentityException>(() => manager.CreateRoleAsync("Replacement", [], "admin"));
     }
 
     [Fact]
@@ -150,9 +151,9 @@ public class RoleManagerTests
     {
         await _manager.CreateRoleAsync("Operators", []);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateRoleAsync(name, []));
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() => _manager.CreateRoleAsync(name, []));
 
-        // The endpoint maps "already exists" to 409 Conflict.
+        // The endpoint maps DuplicateIdentityException to 409 Conflict.
         Assert.Contains("already exists", exception.Message);
         Assert.Single(await _roleStore.FindManyAsync(new()));
     }
@@ -162,7 +163,7 @@ public class RoleManagerTests
     {
         await _roleStore.SaveAsync(new Role { Id = "operators", Name = "Operators", TenantId = "tenant-a" });
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateRoleAsync("Operators", []));
+        await Assert.ThrowsAsync<DuplicateIdentityException>(() => _manager.CreateRoleAsync("Operators", []));
     }
 
     [Fact]
@@ -182,6 +183,6 @@ public class RoleManagerTests
         var created = await _manager.CreateRoleAsync("  Operators ", []);
 
         Assert.Equal("Operators", created.Role.Name);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _manager.CreateRoleAsync("Operators  ", []));
+        await Assert.ThrowsAsync<DuplicateIdentityException>(() => _manager.CreateRoleAsync("Operators  ", []));
     }
 }

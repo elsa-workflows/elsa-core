@@ -1,5 +1,6 @@
 using Elsa.Common.Entities;
 using Elsa.Common.Services;
+using Elsa.Identity.Exceptions;
 
 namespace Elsa.Identity.Services;
 
@@ -28,7 +29,7 @@ internal static class MemoryIdentityUniqueness
 
         if (existing is not null)
         {
-            throw new InvalidOperationException(
+            throw new DuplicateIdentityException(
                 $"A {typeof(T).Name.ToLowerInvariant()} already exists with {keyName} '{key}' in tenant '{entity.TenantId}'.");
         }
     }

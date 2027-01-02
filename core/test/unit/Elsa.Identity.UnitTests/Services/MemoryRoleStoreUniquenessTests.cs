@@ -1,6 +1,7 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
 using Elsa.Identity.Services;
 using Elsa.Testing.Shared.Multitenancy;
@@ -19,7 +20,7 @@ public class MemoryRoleStoreUniquenessTests
         var store = CreateStore("tenant-a");
         await store.SaveAsync(CreateRole("role-1", "Operators", "tenant-a"));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateRole("role-2", "Operators", "tenant-a")));
 
         Assert.Contains("already exists", exception.Message);
@@ -33,7 +34,7 @@ public class MemoryRoleStoreUniquenessTests
         var store = CreateStore("tenant-a");
         await store.AddAsync(CreateRole("role-1", "Operators", "tenant-a"));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.AddAsync(CreateRole("role-2", "Operators", "tenant-a")));
 
         Assert.Contains("already exists", exception.Message);
@@ -103,7 +104,7 @@ public class MemoryRoleStoreUniquenessTests
         tenantARole.Permissions = ["tenant-a:permission"];
         await tenantA.SaveAsync(tenantARole);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             tenantB.SaveAsync(CreateRole("shared-role", "Tenant B role", "tenant-b")));
 
         Assert.Contains("already exists", exception.Message);
@@ -112,15 +113,15 @@ public class MemoryRoleStoreUniquenessTests
 
         var roleTaggedAsOwner = CreateRole("shared-role", "Tenant A replacement", "tenant-a");
         roleTaggedAsOwner.Permissions = ["tenant-b:permission"];
-        await Assert.ThrowsAsync<InvalidOperationException>(() => tenantB.SaveAsync(roleTaggedAsOwner));
+        await Assert.ThrowsAsync<DuplicateIdentityException>(() => tenantB.SaveAsync(roleTaggedAsOwner));
 
         var roleRehomedFromTenantA = CreateRole("shared-role", "Rehomed role", "tenant-b");
         roleRehomedFromTenantA.Permissions = ["tenant-b:permission"];
-        await Assert.ThrowsAsync<InvalidOperationException>(() => tenantA.SaveAsync(roleRehomedFromTenantA));
+        await Assert.ThrowsAsync<DuplicateIdentityException>(() => tenantA.SaveAsync(roleRehomedFromTenantA));
 
         var roleMadeAgnostic = CreateRole("shared-role", "Agnostic role", Tenant.AgnosticTenantId);
         roleMadeAgnostic.Permissions = ["tenant-b:permission"];
-        await Assert.ThrowsAsync<InvalidOperationException>(() => tenantA.SaveAsync(roleMadeAgnostic));
+        await Assert.ThrowsAsync<DuplicateIdentityException>(() => tenantA.SaveAsync(roleMadeAgnostic));
 
         var unchanged = await tenantA.FindAsync(new RoleFilter { Id = "shared-role" });
         Assert.Equal("Tenant A role", unchanged!.Name);
@@ -181,7 +182,7 @@ public class MemoryRoleStoreUniquenessTests
         var found = await store.FindAsync(new RoleFilter { Id = "role-2" });
         found!.Name = "Operators";
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(found));
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() => store.SaveAsync(found));
 
         Assert.Contains("already exists", exception.Message);
         var stored = await store.FindAsync(new RoleFilter { Id = "role-2" });
@@ -195,7 +196,7 @@ public class MemoryRoleStoreUniquenessTests
         await store.SaveAsync(CreateRole("role-1", "Operators", "tenant-a"));
         await store.SaveAsync(CreateRole("role-2", "Reviewers", "tenant-a"));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateRole("role-2", "Operators", "tenant-a")));
 
         Assert.Contains("already exists", exception.Message);
