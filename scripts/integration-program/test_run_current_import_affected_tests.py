@@ -58,6 +58,24 @@ class CurrentImportAffectedTestExecutionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing or outside"):
                 selected_nodes(selection, root, "expected")
 
+    def test_changed_source_tests_run_once_with_the_shared_core_tests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared, changed = ({"project": f"{name}.csproj", "framework": "net10.0"} for name in ("Shared", "Changed"))
+            for node in (shared, changed):
+                (root / node["project"]).write_text("<Project />", encoding="utf-8")
+            selection = {
+                "sourceRevision": "expected",
+                "acceptanceEligible": True,
+                "scenarios": {
+                    "testExecutionPerformed": False,
+                    "sharedCore": {"tests": [shared]},
+                    "changedSource": {"tests": [shared, changed]},
+                },
+            }
+
+            self.assertEqual([shared, changed], selected_nodes(selection, root, "expected"))
+
     def test_source_guard_rejects_wrong_revision_and_dirty_tree(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

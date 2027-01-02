@@ -914,9 +914,11 @@ jobs:
       - name: Restore and select affected tests on this runner
         env:
           EXPECTED_HEAD: ${{ github.sha }}
+          BASE: origin/${{ github.event.repository.default_branch }}
         run: |
           PYTHONDONTWRITEBYTECODE=1 python scripts/integration-program/current_import_impact.py \
             --expected-head "$EXPECTED_HEAD" \
+            --base "$BASE" \
             --output "$RUNNER_TEMP/current-import-impact.json"
       - name: Execute selected tests without package publication
         env:
