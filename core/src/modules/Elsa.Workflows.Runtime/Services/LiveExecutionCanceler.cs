@@ -1,9 +1,12 @@
+using System.Collections.Concurrent;
 using Elsa.Common;
 using Elsa.Common.Multitenancy;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Models;
+using Elsa.Workflows.Runtime.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Elsa.Workflows.Runtime.Services;
 
@@ -17,16 +20,12 @@ public sealed class LiveExecutionCanceler(
     IServiceScopeFactory scopeFactory,
     IExecutionCycleRegistry registry,
     ILogger<LiveExecutionCanceler> logger,
-    ITenantScopeFactory? tenantScopeFactory = null)
+    ITenantScopeFactory? tenantScopeFactory = null,
+    IOptions<LiveExecutionCancelOptions>? options = null)
 {
-    internal const int MaxCycleRetries = 3;
     private static readonly TimeSpan DefaultSettleTimeout = TimeSpan.FromSeconds(5);
-
-    /// <summary>
-    /// How long a live cancel waits for a cancelled cycle to unwind before attaching snapshot-cancel
-    /// as a continuation on <see cref="ExecutionCycleHandle.Disposed"/>. Tests set this on the instance directly.
-    /// </summary>
-    public TimeSpan SettleTimeout { get; set; } = DefaultSettleTimeout;
+    private readonly TimeSpan _settleTimeout = ResolveTimeout(options);
+    private readonly ConcurrentDictionary<string, PendingPersist> _pending = new();
 
     public enum Outcome
     {
@@ -55,16 +54,75 @@ public sealed class LiveExecutionCanceler(
     public Task<Outcome> SignalAndWaitAsync(string workflowInstanceId, CancellationToken cancellationToken) =>
         SettleAsync(workflowInstanceId, persistWhenSettled: false, cancellationToken);
 
+    /// <summary>
+    /// Persists Cancelled from the stored snapshot once. Used when a live cycle was already signalled and the
+    /// caller did not apply Cancel (batch failure or caller cancel). Skips a missing or Finished row.
+    /// </summary>
+    public Task PersistCancelledAsync(string workflowInstanceId) =>
+        PersistOnceAsync(GetActiveCycles(workflowInstanceId).FirstOrDefault(), workflowInstanceId);
+
+    /// <summary>
+    /// Waits for a deferred persist started by a Pending cancel, then returns. If none is pending, returns
+    /// immediately. If the persist does not finish within the settle bound, it is cancelled so a following delete
+    /// cannot be resurrected by that save.
+    /// </summary>
+    public async Task WaitForPendingPersistAsync(string workflowInstanceId, CancellationToken cancellationToken)
+    {
+        if (!_pending.TryGetValue(workflowInstanceId, out var pending))
+        {
+            return;
+        }
+
+        try
+        {
+            await pending.Task.WaitAsync(_settleTimeout, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            CancelDeferredPersist(workflowInstanceId);
+        }
+        catch (OperationCanceledException)
+        {
+            CancelDeferredPersist(workflowInstanceId);
+        }
+    }
+
     private async Task<Outcome> SettleAsync(string workflowInstanceId, bool persistWhenSettled, CancellationToken cancellationToken)
     {
-        var active = GetActiveCycles(workflowInstanceId);
-        if (active.Count == 0)
+        var retained = GetActiveCycles(workflowInstanceId);
+        if (retained.Count == 0)
         {
             return Outcome.NoLiveCycle;
         }
 
-        SignalCancel(active);
-        return await WaitThenSettleAsync(active, workflowInstanceId, persistWhenSettled, cancellationToken);
+        try
+        {
+            if (!await WaitUntilIdleAsync(workflowInstanceId, retained, cancellationToken))
+            {
+                logger.LogInformation(
+                    "Live execution of workflow instance {WorkflowInstanceId} did not unwind within {Timeout}; cancelled state will be persisted when it settles.",
+                    workflowInstanceId,
+                    _settleTimeout);
+                SchedulePersist(retained, workflowInstanceId);
+                return Outcome.Pending;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            logger.LogInformation(
+                "Caller cancelled while waiting for live execution of workflow instance {WorkflowInstanceId} to unwind; cancelled state will be persisted when it settles.",
+                workflowInstanceId);
+            SchedulePersist(retained, workflowInstanceId);
+            throw;
+        }
+
+        if (persistWhenSettled)
+        {
+            await PersistOnceAsync(retained[0], workflowInstanceId);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return Outcome.Completed;
     }
 
     private List<ExecutionCycleHandle> GetActiveCycles(string workflowInstanceId)
@@ -89,183 +147,134 @@ public sealed class LiveExecutionCanceler(
         }
     }
 
-    private async Task<Outcome> WaitThenSettleAsync(
-        List<ExecutionCycleHandle> active,
+    private async Task<bool> WaitUntilIdleAsync(
         string workflowInstanceId,
-        bool persistWhenSettled,
+        List<ExecutionCycleHandle> retained,
         CancellationToken cancellationToken)
     {
-        try
+        var deadline = DateTime.UtcNow + _settleTimeout;
+        while (true)
         {
-            if (!await WaitForDisposedAsync(active, cancellationToken))
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
             {
-                LogPendingUnwind(workflowInstanceId);
-                SchedulePersistWhenDisposed(active, workflowInstanceId);
-                return Outcome.Pending;
+                return false;
             }
 
-            var tenantHandle = active[0];
-            for (var attempt = 0; attempt < MaxCycleRetries; attempt++)
+            var current = GetActiveCycles(workflowInstanceId);
+            if (current.Count == 0)
             {
-                active = GetActiveCycles(workflowInstanceId);
-                if (active.Count > 0)
-                {
-                    SignalCancel(active);
-                    if (!await WaitForDisposedAsync(active, cancellationToken))
-                    {
-                        LogPendingUnwind(workflowInstanceId);
-                        SchedulePersistWhenDisposed(active, workflowInstanceId);
-                        return Outcome.Pending;
-                    }
+                return true;
+            }
 
-                    tenantHandle = active[0];
-                    continue;
-                }
-
-                if (!persistWhenSettled)
+            foreach (var cycle in current)
+            {
+                if (!retained.Contains(cycle))
                 {
-                    return Outcome.Completed;
-                }
-
-                if (await TryPersistSnapshotCancelAsync(tenantHandle, workflowInstanceId, cancellationToken))
-                {
-                    return Outcome.Completed;
+                    retained.Add(cycle);
                 }
             }
 
-            logger.LogWarning(
-                "Could not persist cancelled state for workflow instance {WorkflowInstanceId} after {Retries} retries; cancelled state will be persisted when the live cycle settles.",
-                workflowInstanceId,
-                MaxCycleRetries);
+            SignalCancel(current);
 
-            active = GetActiveCycles(workflowInstanceId);
-            if (active.Count > 0)
-            {
-                SignalCancel(active);
-                SchedulePersistWhenDisposed(active, workflowInstanceId);
-            }
-            else
-            {
-                SchedulePersistWhenDisposed([tenantHandle], workflowInstanceId);
-            }
-
-            return Outcome.Pending;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            var remaining = GetActiveCycles(workflowInstanceId);
-            if (remaining.Count == 0)
-            {
-                remaining = active;
-            }
-
-            logger.LogInformation(
-                "Caller cancelled while waiting for live execution of workflow instance {WorkflowInstanceId} to unwind; cancelled state will be persisted when it settles.",
-                workflowInstanceId);
-            SchedulePersistWhenDisposed(remaining, workflowInstanceId);
-            throw;
-        }
-    }
-
-    private void LogPendingUnwind(string workflowInstanceId)
-    {
-        logger.LogInformation(
-            "Live execution of workflow instance {WorkflowInstanceId} did not unwind within {Timeout}; cancelled state will be persisted when it settles.",
-            workflowInstanceId,
-            SettleTimeout);
-    }
-
-    private async Task<bool> WaitForDisposedAsync(List<ExecutionCycleHandle> active, CancellationToken cancellationToken)
-    {
-        foreach (var handle in active)
-        {
             try
             {
-                await handle.Disposed.WaitAsync(SettleTimeout, cancellationToken);
+                foreach (var handle in current)
+                {
+                    remaining = deadline - DateTime.UtcNow;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        return false;
+                    }
+
+                    await handle.Disposed.WaitAsync(remaining, cancellationToken);
+                }
             }
             catch (TimeoutException)
             {
                 return false;
             }
         }
-
-        return true;
     }
 
-    private void SchedulePersistWhenDisposed(List<ExecutionCycleHandle> handles, string workflowInstanceId)
+    private void SchedulePersist(List<ExecutionCycleHandle> handles, string workflowInstanceId)
     {
-        _ = PersistWhenDisposedAsync(handles, workflowInstanceId);
+        CancelDeferredPersist(workflowInstanceId);
+        var cts = new CancellationTokenSource();
+        var task = PersistWhenDisposedAsync(handles, workflowInstanceId, cts.Token);
+        _pending[workflowInstanceId] = new PendingPersist(cts, task);
     }
 
-    private async Task PersistWhenDisposedAsync(List<ExecutionCycleHandle> handles, string workflowInstanceId)
+    private void CancelDeferredPersist(string workflowInstanceId)
+    {
+        if (_pending.TryRemove(workflowInstanceId, out var pending))
+        {
+            pending.Cts.Cancel();
+        }
+    }
+
+    private async Task PersistWhenDisposedAsync(List<ExecutionCycleHandle> handles, string workflowInstanceId, CancellationToken cancellationToken)
     {
         try
         {
             foreach (var handle in handles)
             {
-                await handle.Disposed;
+                await handle.Disposed.WaitAsync(cancellationToken);
             }
 
-            var leftover = GetActiveCycles(workflowInstanceId);
-            if (leftover.Count > 0)
+            if (cancellationToken.IsCancellationRequested || handles.Count == 0)
             {
-                SignalCancel(leftover);
-            }
-            else
-            {
-                leftover = handles;
+                return;
             }
 
-            await WaitThenSettleAsync(leftover, workflowInstanceId, persistWhenSettled: true, CancellationToken.None);
+            await PersistOnceAsync(handles[0], workflowInstanceId);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
         }
         catch (Exception ex) when (!ex.IsFatal())
         {
             logger.LogWarning(ex, "Failed to persist cancelled state after live execution of workflow instance {WorkflowInstanceId} unwound.", workflowInstanceId);
         }
+        finally
+        {
+            _pending.TryRemove(workflowInstanceId, out _);
+        }
     }
 
     /// <summary>
-    /// Persists Cancelled from the stored snapshot. Returns <c>false</c> when a new live cycle appeared, so the caller
-    /// can signal and wait again. If the stored instance is already Finished, it is left alone.
+    /// Persists Cancelled from the stored snapshot once. Leaves the row alone if it is missing or Finished.
+    /// Uses <see cref="CancellationToken.None"/> so a caller-token cancel cannot abort the save after unwind.
     /// </summary>
-    private async Task<bool> TryPersistSnapshotCancelAsync(
-        ExecutionCycleHandle? handle,
-        string workflowInstanceId,
-        CancellationToken cancellationToken)
+    private async Task PersistOnceAsync(ExecutionCycleHandle? handle, string workflowInstanceId)
     {
-        if (GetActiveCycles(workflowInstanceId).Count > 0)
-        {
-            return false;
-        }
-
         await using var scope = CreateCycleScope(handle, out var services);
         var instanceManager = services.GetRequiredService<IWorkflowInstanceManager>();
-        var instance = await instanceManager.FindByIdAsync(workflowInstanceId, cancellationToken);
+        var instance = await instanceManager.FindByIdAsync(workflowInstanceId, CancellationToken.None);
         if (instance is null || instance.Status == WorkflowStatus.Finished)
         {
-            return true;
-        }
-
-        if (GetActiveCycles(workflowInstanceId).Count > 0)
-        {
-            return false;
+            return;
         }
 
         var definitionService = services.GetRequiredService<IWorkflowDefinitionService>();
         var definitionHandle = WorkflowDefinitionHandle.ByDefinitionVersionId(instance.DefinitionVersionId);
-        var graphResult = await definitionService.TryFindWorkflowGraphAsync(definitionHandle, cancellationToken);
+        var graphResult = await definitionService.TryFindWorkflowGraphAsync(definitionHandle, CancellationToken.None);
         if (!graphResult.WorkflowGraphExists)
         {
             logger.LogWarning("Could not persist cancelled state for workflow instance {WorkflowInstanceId}: workflow definition not found.", workflowInstanceId);
-            return true;
+            return;
         }
 
         var canceler = services.GetRequiredService<IWorkflowCanceler>();
         using var executionScope = WorkflowExecutionScope.Begin(workflowInstanceId);
-        var workflowState = await canceler.CancelWorkflowAsync(graphResult.WorkflowGraph!, instance.WorkflowState, cancellationToken);
-        await instanceManager.SaveAsync(workflowState, cancellationToken);
+        var workflowState = await canceler.CancelWorkflowAsync(graphResult.WorkflowGraph!, instance.WorkflowState, CancellationToken.None);
+        if (!await instanceManager.ExistsAsync(workflowInstanceId, CancellationToken.None))
+        {
+            return;
+        }
+
+        await instanceManager.SaveAsync(workflowState, CancellationToken.None);
         logger.LogInformation("Persisted cancelled state for workflow instance {WorkflowInstanceId}.", workflowInstanceId);
-        return true;
     }
 
     /// <summary>
@@ -284,5 +293,22 @@ public sealed class LiveExecutionCanceler(
         var scope = scopeFactory.CreateAsyncScope();
         services = scope.ServiceProvider;
         return scope;
+    }
+
+    private static TimeSpan ResolveTimeout(IOptions<LiveExecutionCancelOptions>? options)
+    {
+        var timeout = options?.Value.SettleTimeout ?? TimeSpan.Zero;
+        if (timeout <= TimeSpan.Zero)
+        {
+            return DefaultSettleTimeout;
+        }
+
+        return timeout;
+    }
+
+    private sealed class PendingPersist(CancellationTokenSource cts, Task task)
+    {
+        public CancellationTokenSource Cts { get; } = cts;
+        public Task Task { get; } = task;
     }
 }

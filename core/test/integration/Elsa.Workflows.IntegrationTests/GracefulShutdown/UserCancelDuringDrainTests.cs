@@ -68,8 +68,14 @@ public class UserCancelDuringDrainTests
             return current is { Status: WorkflowStatus.Finished, SubStatus: WorkflowSubStatus.Cancelled };
         }, TimeSpan.FromSeconds(10));
 
-        try { await runTask.WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (Exception ex) when (!ex.IsFatal()) { /* a token-honouring run surfaces OCE after Cancel() */ }
+        try
+        {
+            await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (OperationCanceledException)
+        {
+            // A token-honouring run surfaces OCE after Cancel().
+        }
 
         await originalHandle.Disposed.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.DoesNotContain(cycles.ListActiveCycles(), handle => handle.Id == originalHandle.Id);
@@ -132,7 +138,7 @@ public class UserCancelDuringDrainTests
             {
                 await runTask.WaitAsync(TimeSpan.FromSeconds(5));
             }
-            catch (Exception ex) when (!ex.IsFatal())
+            catch (OperationCanceledException)
             {
                 // A token-honouring run surfaces OCE after Cancel().
             }

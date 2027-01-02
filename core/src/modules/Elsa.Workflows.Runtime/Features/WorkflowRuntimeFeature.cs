@@ -343,6 +343,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         });
         Services.TryAddSingleton(TimeProvider.System);
         Services.AddGracefulShutdownOptions(GracefulShutdown);
+        Services.AddOptions<LiveExecutionCancelOptions>();
 
         // Graceful-shutdown core (US1 — quiescence machinery).
         Services

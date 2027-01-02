@@ -27,6 +27,7 @@ public sealed class ExecutionCycleAwareCommitStateHandler : ICommitStateHandler
     // Once a host-stop drain has persisted the instance for the next start, the cycle it cut off must not overwrite that.
     // An inline child has its own execution-cycle handle. If that handle was not interrupted but the parent cycle was
     // (the parent Cancel() linked into the child), drop the child's commit so it is not stored as Cancelled.
+    // Dispatched children share ParentWorkflowInstanceId but are not linked through ParentExecutionToken; their commits are kept.
     private static bool IsInterrupted(WorkflowExecutionContext context)
     {
         if (context.TransientProperties.TryGetValue(ExecutionCycleTrackingMiddleware.ExecutionCycleHandleKey, out var value) && value is ExecutionCycleHandle { IsInterrupted: true })
@@ -34,7 +35,7 @@ public sealed class ExecutionCycleAwareCommitStateHandler : ICommitStateHandler
             return true;
         }
 
-        if (context.ParentWorkflowInstanceId is not { } parentId)
+        if (!IsInlineLinked(context) || context.ParentWorkflowInstanceId is not { } parentId)
         {
             return false;
         }
@@ -54,5 +55,11 @@ public sealed class ExecutionCycleAwareCommitStateHandler : ICommitStateHandler
         }
 
         return false;
+    }
+
+    private static bool IsInlineLinked(WorkflowExecutionContext context)
+    {
+        return context.TransientProperties.TryGetValue(WorkflowExecutionContext.LinkedToParentExecutionKey, out var value)
+            && value is true;
     }
 }

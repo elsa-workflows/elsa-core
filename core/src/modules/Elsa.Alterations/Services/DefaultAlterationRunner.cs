@@ -28,7 +28,7 @@ public class DefaultAlterationRunner(
 {
     /// <summary>
     /// Retains the constructor that does not take a live-execution canceler.
-    /// Live-cycle cancel is skipped; only the snapshot Cancel alteration path remains.
+    /// Callers of this constructor do not stop the in-flight execution cycle (no canceler).
     /// </summary>
     [Obsolete("Use the constructor that accepts LiveExecutionCanceler.")]
     public DefaultAlterationRunner(
@@ -70,72 +70,96 @@ public class DefaultAlterationRunner(
         var result = new RunAlterationsResult(workflowInstanceId, log);
         var alterationList = alterations as ICollection<IAlteration> ?? alterations.ToList();
         var workflowClient = await workflowRuntime.CreateClientAsync(workflowInstanceId, cancellationToken: cancellationToken);
+        var liveSignalled = false;
 
-        if (ContainsCancel(alterationList) && liveExecutionCanceler is not null)
+        try
         {
-            var liveCancel = await liveExecutionCanceler.SignalAndWaitAsync(workflowInstanceId, cancellationToken);
-            if (liveCancel == LiveExecutionCanceler.Outcome.Pending)
+            if (ContainsCancel(alterationList) && liveExecutionCanceler is not null)
             {
-                var names = string.Join(", ", alterationList.Select(alteration => alteration.GetType().Name));
-                log.Add(
-                    $"Wait for in-flight execution timed out; alterations were not applied: {names}",
-                    LogLevel.Error);
+                var liveCancel = await liveExecutionCanceler.SignalAndWaitAsync(workflowInstanceId, cancellationToken);
+                if (liveCancel == LiveExecutionCanceler.Outcome.Pending)
+                {
+                    var names = string.Join(", ", alterationList.Select(alteration => alteration.GetType().Name));
+                    log.Add(
+                        $"Wait for in-flight execution timed out; alterations were not applied: {names}",
+                        LogLevel.Error);
+                    return result;
+                }
+
+                liveSignalled = liveCancel == LiveExecutionCanceler.Outcome.Completed;
+            }
+
+            var workflowState = await workflowClient.ExportStateAsync(cancellationToken);
+
+            if (workflowState == null)
+            {
+                log.Add($"Workflow instance with ID '{workflowInstanceId}' not found.", LogLevel.Error);
+                await PersistCancelledIfSignalledAsync(liveSignalled, workflowInstanceId);
                 return result;
+            }
+
+            var workflowGraph = await workflowDefinitionService.FindWorkflowGraphAsync(workflowState.DefinitionVersionId, cancellationToken);
+
+            if (workflowGraph == null)
+            {
+                log.Add($"Workflow definition with ID '{workflowState.DefinitionVersionId}' not found.", LogLevel.Error);
+                await PersistCancelledIfSignalledAsync(liveSignalled, workflowInstanceId);
+                return result;
+            }
+
+            var workflowExecutionContext = await WorkflowExecutionContext.CreateAsync(serviceProvider, workflowGraph, workflowState, cancellationToken: cancellationToken);
+            using var executionScope = WorkflowExecutionScope.Begin(workflowExecutionContext);
+            workflowExecutionContext.TransientProperties.Add(RunAlterationsMiddleware.AlterationsPropertyKey, alterationList);
+            workflowExecutionContext.TransientProperties.Add(RunAlterationsMiddleware.AlterationsLogPropertyKey, log);
+
+            var pipelineBuilder = new WorkflowExecutionPipelineBuilder(serviceProvider);
+            workflowExecutionPipeline.ConfigurePipelineBuilder(pipelineBuilder);
+            pipelineBuilder.ReplaceTerminal<RunAlterationsMiddleware>();
+            var pipeline = pipelineBuilder.Build();
+            await pipeline(workflowExecutionContext);
+
+            if (liveSignalled && !CancelWasApplied(log))
+            {
+                await liveExecutionCanceler!.PersistCancelledAsync(workflowInstanceId);
+                return result;
+            }
+
+            workflowState = workflowStateExtractor.Extract(workflowExecutionContext);
+            await commitStateHandler.CommitAsync(workflowExecutionContext, workflowState, cancellationToken);
+
+            // TODO: Importing back into the workflow runtime makes sense, but this also causes another SAVE ction of the workflow instance in the DB, which also happens in the previous step during the commit action.
+            // Can we avoid this? Perhaps we need more granular control over when we purge and when we save to DB.
+            await workflowClient.ImportStateAsync(workflowState, cancellationToken);
+
+            result.WorkflowHasScheduledWork = workflowExecutionContext.Scheduler.HasAny;
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await PersistCancelledIfSignalledAsync(liveSignalled, workflowInstanceId);
+            throw;
+        }
+    }
+
+    private async Task PersistCancelledIfSignalledAsync(bool liveSignalled, string workflowInstanceId)
+    {
+        if (liveSignalled && liveExecutionCanceler is not null)
+        {
+            await liveExecutionCanceler.PersistCancelledAsync(workflowInstanceId);
+        }
+    }
+
+    private static bool CancelWasApplied(AlterationLog log)
+    {
+        foreach (var entry in log.LogEntries)
+        {
+            if (entry.Message.Contains("Cancel succeeded", StringComparison.Ordinal))
+            {
+                return true;
             }
         }
 
-        // Load workflow instance.
-        var workflowState = await workflowClient.ExportStateAsync(cancellationToken);
-
-        if (workflowState == null)
-        {
-            log.Add($"Workflow instance with ID '{workflowInstanceId}' not found.", LogLevel.Error);
-            return result;
-        }
-
-        // Load workflow definition.
-        var workflowGraph = await workflowDefinitionService.FindWorkflowGraphAsync(workflowState.DefinitionVersionId, cancellationToken);
-
-        if (workflowGraph == null)
-        {
-            log.Add($"Workflow definition with ID '{workflowState.DefinitionVersionId}' not found.", LogLevel.Error);
-            return result;
-        }
-
-        // Create workflow execution context.
-        var workflowExecutionContext = await WorkflowExecutionContext.CreateAsync(serviceProvider, workflowGraph, workflowState, cancellationToken: cancellationToken);
-        using var executionScope = WorkflowExecutionScope.Begin(workflowExecutionContext);
-        workflowExecutionContext.TransientProperties.Add(RunAlterationsMiddleware.AlterationsPropertyKey, alterationList);
-        workflowExecutionContext.TransientProperties.Add(RunAlterationsMiddleware.AlterationsLogPropertyKey, log);
-
-        // Build a new workflow execution pipeline.
-        var pipelineBuilder = new WorkflowExecutionPipelineBuilder(serviceProvider);
-        workflowExecutionPipeline.ConfigurePipelineBuilder(pipelineBuilder);
-
-        // Replace the terminal DefaultActivitySchedulerMiddleware with the RunAlterationsMiddleware terminal.
-        pipelineBuilder.ReplaceTerminal<RunAlterationsMiddleware>();
-
-        // Build modified pipeline.
-        var pipeline = pipelineBuilder.Build();
-
-        // Execute the pipeline.
-        await pipeline(workflowExecutionContext);
-
-        // Extract workflow state.
-        workflowState = workflowStateExtractor.Extract(workflowExecutionContext);
-        
-        // Commit workflow state.
-        await commitStateHandler.CommitAsync(workflowExecutionContext, workflowState, cancellationToken);
-
-        // Apply updated workflow state.
-        // TODO: Importing back into the workflow runtime makes sense, but this also causes another SAVE ction of the workflow instance in the DB, which also happens in the previous step during the commit action.
-        // Can we avoid this? Perhaps we need more granular control over when we purge and when we save to DB.
-        await workflowClient.ImportStateAsync(workflowState, cancellationToken);
-
-        // Check if the workflow has scheduled work.
-        result.WorkflowHasScheduledWork = workflowExecutionContext.Scheduler.HasAny;
-
-        return result;
+        return false;
     }
 
     private static bool ContainsCancel(IEnumerable<IAlteration> alterations)

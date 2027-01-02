@@ -40,6 +40,12 @@ public partial class WorkflowExecutionContext
         && !CancellationToken.IsCancellationRequested;
 
     /// <summary>
+    /// Transient property set when this execution is linked to a parent execution token (an inline child).
+    /// Dispatched children share <see cref="ParentWorkflowInstanceId"/> but are not linked this way.
+    /// </summary>
+    public const string LinkedToParentExecutionKey = "Elsa.Workflows.LinkedToParentExecution";
+
+    /// <summary>
     /// Links this execution to a parent execution token. When that token is cancelled, this context is cancelled
     /// as an execution cancellation, so the child can commit cancelled state while its caller token stays the root caller.
     /// </summary>
@@ -50,6 +56,7 @@ public partial class WorkflowExecutionContext
             return;
         }
 
+        TransientProperties[LinkedToParentExecutionKey] = true;
         _cancellationRegistrations.Add(parentExecutionToken.UnsafeRegister(
             static state => ((WorkflowExecutionContext)state!).Cancel(),
             this));

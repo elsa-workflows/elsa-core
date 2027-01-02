@@ -232,6 +232,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
         });
         services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(ExecutionLogRecordingOptionsBinder.TryGetConfiguration(sp)));
         services.TryAddSingleton(TimeProvider.System);
+        services.AddOptions<LiveExecutionCancelOptions>();
         services.AddGracefulShutdownOptions(options =>
         {
             if (GracefulShutdown == null)

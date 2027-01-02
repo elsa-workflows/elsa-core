@@ -42,7 +42,10 @@ public class LocalWorkflowClient(
     {
     }
 
-    /// <summary>Retains the constructor that supplies an admission guard but not a live-execution canceler.</summary>
+    /// <summary>
+    /// Retains the constructor that supplies an admission guard but not a live-execution canceler.
+    /// Callers of this constructor do not stop the in-flight execution cycle (no canceler).
+    /// </summary>
     [Obsolete("Use the constructor that accepts LiveExecutionCanceler.")]
     public LocalWorkflowClient(string workflowInstanceId, IWorkflowInstanceManager workflowInstanceManager,
         IWorkflowDefinitionService workflowDefinitionService, IWorkflowRunner workflowRunner, IWorkflowCanceler workflowCanceler,
@@ -268,11 +271,20 @@ public class LocalWorkflowClient(
         // Load the workflow instance (single DB call)
         var workflowInstance = await TryGetWorkflowInstanceAsync(cancellationToken);
         if (workflowInstance == null)
+        {
             return false;
+        }
 
         await CancelAsync(workflowInstance, cancellationToken);
-        
-        // Delete the workflow instance
+
+        // A Pending live cancel may still persist after this delete and re-insert the row. Wait for that
+        // persist (with the settle bound), then delete. If it is still pending, the helper cancels it;
+        // the persist also skips a missing row.
+        if (liveExecutionCanceler is not null)
+        {
+            await liveExecutionCanceler.WaitForPendingPersistAsync(workflowInstanceId, CancellationToken.None);
+        }
+
         var filter = new WorkflowInstanceFilter { Id = workflowInstanceId };
         await workflowInstanceManager.DeleteAsync(filter, cancellationToken);
         return true;

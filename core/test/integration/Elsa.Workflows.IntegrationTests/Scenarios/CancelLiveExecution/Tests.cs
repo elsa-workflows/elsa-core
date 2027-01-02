@@ -9,6 +9,7 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Activities;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Options;
 using Elsa.Workflows.Runtime.Services;
 using Elsa.Workflows.State;
 using Microsoft.Extensions.DependencyInjection;
@@ -123,12 +124,11 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
     {
         // Arrange
         TokenIgnoringGatedActivity.Reset();
-        var canceler = _services.GetRequiredService<LiveExecutionCanceler>();
-        var previousTimeout = canceler.SettleTimeout;
-        canceler.SettleTimeout = TimeSpan.FromMilliseconds(50);
+        var services = CreateServices(TimeSpan.FromMilliseconds(50));
+        await services.PopulateRegistriesAsync();
         try
         {
-            var runtime = _services.GetRequiredService<IWorkflowRuntime>();
+            var runtime = services.GetRequiredService<IWorkflowRuntime>();
             var client = await runtime.CreateClientAsync();
             var run = client.CreateAndRunInstanceAsync(new()
             {
@@ -152,8 +152,8 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
         }
         finally
         {
-            canceler.SettleTimeout = previousTimeout;
             TokenIgnoringGatedActivity.Released.TrySetResult();
+            await ((IAsyncDisposable)services).DisposeAsync();
         }
     }
 
@@ -260,6 +260,63 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
         {
             TokenIgnoringGatedActivity.Released.TrySetResult();
         }
+    }
+
+    [Fact(DisplayName = "DeleteAsync while a live cancel is pending leaves the row deleted")]
+    public async Task DeleteAsync_WhileCancelPending_RowStaysDeleted()
+    {
+        // Arrange
+        TokenIgnoringGatedActivity.Reset();
+        var services = CreateServices(TimeSpan.FromMilliseconds(50));
+        await services.PopulateRegistriesAsync();
+        try
+        {
+            var runtime = services.GetRequiredService<IWorkflowRuntime>();
+            var store = services.GetRequiredService<IWorkflowInstanceStore>();
+            var client = await runtime.CreateClientAsync();
+            var run = client.CreateAndRunInstanceAsync(new()
+            {
+                WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(TokenIgnoringGatedWorkflow), VersionOptions.Published)
+            });
+            await TokenIgnoringGatedActivity.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // Act: the first cancel times out and attaches a pending persist; delete waits for it, then removes the row.
+            await client.CancelAsync();
+            var pending = await client.ExportStateAsync();
+            Assert.Equal(WorkflowStatus.Running, pending.Status);
+
+            var delete = client.DeleteAsync();
+            TokenIgnoringGatedActivity.Released.TrySetResult();
+            var deleted = await delete.WaitAsync(TimeSpan.FromSeconds(10));
+            await AwaitRunAsync(run);
+
+            // Assert
+            Assert.True(deleted);
+            var instance = await store.FindAsync(new WorkflowInstanceFilter { Id = client.WorkflowInstanceId });
+            Assert.Null(instance);
+        }
+        finally
+        {
+            TokenIgnoringGatedActivity.Released.TrySetResult();
+            await ((IAsyncDisposable)services).DisposeAsync();
+        }
+    }
+
+    private IServiceProvider CreateServices(TimeSpan settleTimeout)
+    {
+        return new TestApplicationBuilder(output)
+            .AddActivitiesFrom<GatedWaitActivity>()
+            .AddActivitiesFrom<TokenIgnoringGatedActivity>()
+            .AddWorkflow<GatedWaitWorkflow>()
+            .AddWorkflow<GatedChildWorkflow>()
+            .AddWorkflow<ExecuteGatedChildWorkflow>()
+            .AddWorkflow<SuspendedCancelWorkflow>()
+            .AddWorkflow<TokenIgnoringGatedWorkflow>()
+            .ConfigureServices(services => services.Configure<LiveExecutionCancelOptions>(options =>
+            {
+                options.SettleTimeout = settleTimeout;
+            }))
+            .Build();
     }
 
     private static async Task AwaitRunAsync(Task<RunWorkflowInstanceResponse> run)

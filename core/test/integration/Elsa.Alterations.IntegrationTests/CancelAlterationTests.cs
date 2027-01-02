@@ -12,6 +12,7 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Activities;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Options;
 using Elsa.Workflows.Runtime.Services;
 using Elsa.Workflows.State;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,10 +21,13 @@ using Xunit.Abstractions;
 
 namespace Elsa.Alterations.IntegrationTests;
 
+[Collection(nameof(CancelAlterationCollection))]
 public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLifetime
 {
     private readonly IServiceProvider _services = new TestApplicationBuilder(output)
-        .ConfigureElsa(elsa => elsa.UseAlterations(alterations => alterations.AddAlteration<RecordedStep, RecordedStepHandler>()))
+        .ConfigureElsa(elsa => elsa.UseAlterations(alterations => alterations
+            .AddAlteration<RecordedStep, RecordedStepHandler>()
+            .AddAlteration<FailingStep, FailingStepHandler>()))
         .AddActivitiesFrom<CancelAlterationGatedActivity>()
         .AddActivitiesFrom<CancelAlterationTokenIgnoringActivity>()
         .AddWorkflow<CancelAlterationWorkflow>()
@@ -59,6 +63,8 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
     {
         // Arrange
         CancelAlterationGatedActivity.Reset();
+        var started = CancelAlterationGatedActivity.Started;
+        var cancelled = CancelAlterationGatedActivity.Cancelled;
         var runtime = _services.GetRequiredService<IWorkflowRuntime>();
         var registry = _services.GetRequiredService<IExecutionCycleRegistry>();
         var client = await runtime.CreateClientAsync();
@@ -66,11 +72,11 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
         {
             WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(CancelAlterationGatedWorkflow), VersionOptions.Published)
         });
-        await CancelAlterationGatedActivity.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
         var results = await _services.GetRequiredService<IAlterationRunner>().RunAsync([client.WorkflowInstanceId], [new Cancel()]);
-        await CancelAlterationGatedActivity.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await AwaitRunAsync(run);
 
         // Assert
@@ -85,21 +91,22 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
     {
         // Arrange
         CancelAlterationTokenIgnoringActivity.Reset();
-        var canceler = _services.GetRequiredService<LiveExecutionCanceler>();
-        var previousTimeout = canceler.SettleTimeout;
-        canceler.SettleTimeout = TimeSpan.FromMilliseconds(50);
+        var started = CancelAlterationTokenIgnoringActivity.Started;
+        var released = CancelAlterationTokenIgnoringActivity.Released;
+        var services = CreateServices(TimeSpan.FromMilliseconds(50));
+        await services.PopulateRegistriesAsync();
         try
         {
-            var runtime = _services.GetRequiredService<IWorkflowRuntime>();
+            var runtime = services.GetRequiredService<IWorkflowRuntime>();
             var client = await runtime.CreateClientAsync();
             var run = client.CreateAndRunInstanceAsync(new()
             {
                 WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(CancelAlterationTokenIgnoringWorkflow), VersionOptions.Published)
             });
-            await CancelAlterationTokenIgnoringActivity.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
             // Act
-            var result = Assert.Single(await _services.GetRequiredService<IAlterationRunner>().RunAsync(
+            var result = Assert.Single(await services.GetRequiredService<IAlterationRunner>().RunAsync(
                 [client.WorkflowInstanceId],
                 [new Cancel()]));
 
@@ -109,11 +116,11 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
                 entry.LogLevel == LogLevel.Error
                 && entry.Message.Contains("were not applied", StringComparison.Ordinal)
                 && entry.Message.Contains(nameof(Cancel), StringComparison.Ordinal));
-            Assert.False(CancelAlterationTokenIgnoringActivity.Released.Task.IsCompleted);
+            Assert.False(released.Task.IsCompleted);
             var pending = await client.ExportStateAsync();
             Assert.Equal(WorkflowStatus.Running, pending.Status);
 
-            CancelAlterationTokenIgnoringActivity.Released.TrySetResult();
+            released.TrySetResult();
             await AwaitRunAsync(run);
 
             var state = await WaitForCancelledAsync(client);
@@ -121,8 +128,8 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
         }
         finally
         {
-            canceler.SettleTimeout = previousTimeout;
-            CancelAlterationTokenIgnoringActivity.Released.TrySetResult();
+            released.TrySetResult();
+            await ((IAsyncDisposable)services).DisposeAsync();
         }
     }
 
@@ -132,18 +139,22 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
         // Arrange
         CancelAlterationGatedActivity.Reset();
         RecordedStep.Reset();
+        var started = CancelAlterationGatedActivity.Started;
+        var cancelled = CancelAlterationGatedActivity.Cancelled;
         var runtime = _services.GetRequiredService<IWorkflowRuntime>();
+        var registry = _services.GetRequiredService<IExecutionCycleRegistry>();
         var client = await runtime.CreateClientAsync();
         var run = client.CreateAndRunInstanceAsync(new()
         {
             WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(CancelAlterationGatedWorkflow), VersionOptions.Published)
         });
-        await CancelAlterationGatedActivity.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains(registry.ListActiveCycles(), cycle => cycle.WorkflowInstanceId == client.WorkflowInstanceId);
 
         // Act
         IAlteration[] batch = [new RecordedStep(), new Cancel()];
         var results = await _services.GetRequiredService<IAlterationRunner>().RunAsync([client.WorkflowInstanceId], batch);
-        await CancelAlterationGatedActivity.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await AwaitRunAsync(run);
 
         // Assert
@@ -158,6 +169,53 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
         Assert.True(recordedIndex < cancelIndex);
         var state = await client.ExportStateAsync();
         Assert.Equal((WorkflowStatus.Finished, WorkflowSubStatus.Cancelled), (state.Status, state.SubStatus));
+    }
+
+    [Fact(DisplayName = "After a live cycle is signalled, a batch that does not apply Cancel still persists Cancelled")]
+    public async Task CancelAlteration_LiveSignalledThenEarlierStepFails_PersistsCancelled()
+    {
+        // Arrange
+        CancelAlterationGatedActivity.Reset();
+        var started = CancelAlterationGatedActivity.Started;
+        var cancelled = CancelAlterationGatedActivity.Cancelled;
+        var runtime = _services.GetRequiredService<IWorkflowRuntime>();
+        var client = await runtime.CreateClientAsync();
+        var run = client.CreateAndRunInstanceAsync(new()
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(CancelAlterationGatedWorkflow), VersionOptions.Published)
+        });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Act
+        IAlteration[] batch = [new FailingStep(), new Cancel()];
+        var results = await _services.GetRequiredService<IAlterationRunner>().RunAsync([client.WorkflowInstanceId], batch);
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await AwaitRunAsync(run);
+
+        // Assert
+        var result = Assert.Single(results);
+        Assert.False(result.IsSuccessful);
+        Assert.DoesNotContain(result.Log.LogEntries, entry => entry.Message.Contains("Cancel succeeded", StringComparison.Ordinal));
+        var state = await WaitForCancelledAsync(client);
+        Assert.Equal((WorkflowStatus.Finished, WorkflowSubStatus.Cancelled), (state.Status, state.SubStatus));
+    }
+
+    private IServiceProvider CreateServices(TimeSpan settleTimeout)
+    {
+        return new TestApplicationBuilder(output)
+            .ConfigureElsa(elsa => elsa.UseAlterations(alterations => alterations
+                .AddAlteration<RecordedStep, RecordedStepHandler>()
+                .AddAlteration<FailingStep, FailingStepHandler>()))
+            .AddActivitiesFrom<CancelAlterationGatedActivity>()
+            .AddActivitiesFrom<CancelAlterationTokenIgnoringActivity>()
+            .AddWorkflow<CancelAlterationWorkflow>()
+            .AddWorkflow<CancelAlterationGatedWorkflow>()
+            .AddWorkflow<CancelAlterationTokenIgnoringWorkflow>()
+            .ConfigureServices(services => services.Configure<LiveExecutionCancelOptions>(options =>
+            {
+                options.SettleTimeout = settleTimeout;
+            }))
+            .Build();
     }
 
     private static async Task AwaitRunAsync(Task<RunWorkflowInstanceResponse> run)
@@ -217,7 +275,8 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
 
         protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
         {
-            using var registration = context.CancellationToken.Register(() => Cancelled.TrySetResult());
+            var cancelled = Cancelled;
+            using var registration = context.CancellationToken.Register(() => cancelled.TrySetResult());
             Started.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, context.CancellationToken);
         }
@@ -263,4 +322,18 @@ public sealed class CancelAlterationTests(ITestOutputHelper output) : IAsyncLife
             return ValueTask.CompletedTask;
         }
     }
+
+    public sealed class FailingStep : AlterationBase;
+
+    public sealed class FailingStepHandler : AlterationHandlerBase<FailingStep>
+    {
+        protected override ValueTask HandleAsync(AlterationContext context, FailingStep alteration)
+        {
+            context.Fail("boom");
+            return ValueTask.CompletedTask;
+        }
+    }
 }
+
+[CollectionDefinition(nameof(CancelAlterationCollection), DisableParallelization = true)]
+public class CancelAlterationCollection;
