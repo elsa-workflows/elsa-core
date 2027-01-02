@@ -116,7 +116,9 @@ public class ExecuteWorkflow : Activity<ExecuteWorkflowResult>
             SchedulingCallStackDepth = context.CallStackDepth
         };
 
-        var workflowResult = await workflowInvoker.InvokeAsync(workflowGraph, options, context.CancellationToken);
+        var parentExecution = context.WorkflowExecutionContext;
+        options.ParentExecutionToken = parentExecution.ExecutionCancellationToken;
+        var workflowResult = await workflowInvoker.InvokeAsync(workflowGraph, options, parentExecution.CancellationToken);
         var info = new ExecuteWorkflowResult
         {
             WorkflowInstanceId = options.WorkflowInstanceId,

@@ -343,6 +343,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
         });
         Services.TryAddSingleton(TimeProvider.System);
         Services.AddGracefulShutdownOptions(GracefulShutdown);
+        Services.AddOptions<LiveExecutionCancelOptions>();
 
         // Graceful-shutdown core (US1 — quiescence machinery).
         Services
@@ -353,6 +354,7 @@ public class WorkflowRuntimeFeature(IModule module) : FeatureBase(module)
                 sp.GetRequiredService<IServiceScopeFactory>()))
             .AddSingleton<IIngressSourceRegistry, Elsa.Workflows.Runtime.Services.IngressSourceRegistry>()
             .AddSingleton<IExecutionCycleRegistry, Elsa.Workflows.Runtime.Services.ExecutionCycleRegistry>()
+            .AddSingleton<Elsa.Workflows.Runtime.Services.LiveExecutionCanceler>()
             // Lazy collection breaks the otherwise-circular DI chain QuiescenceSignal → IExecutionCycleRegistry →
             // IIngressSourceRegistry → IEnumerable<IIngressSource> → IQuiescenceSignal. Adapters take a direct
             // IQuiescenceSignal dependency; the registry materializes the collection on first read.

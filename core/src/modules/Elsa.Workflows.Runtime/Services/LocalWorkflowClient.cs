@@ -10,7 +10,9 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Options;
 using Elsa.Workflows.Runtime.Exceptions;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Services;
 using Elsa.Workflows.State;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Elsa.Workflows.Runtime;
@@ -27,16 +29,32 @@ public class LocalWorkflowClient(
     IWorkflowActivationGate workflowActivationGate,
     WorkflowStateMapper workflowStateMapper,
     ILogger<LocalWorkflowClient> logger,
+    IServiceProvider? services = null,
     IWorkflowExecutionGuard? workflowExecutionGuard = null) : IWorkflowClient
 {
     private static readonly Dictionary<string, PendingStartLock> PendingStartLocks = new(StringComparer.Ordinal);
+    private readonly LiveExecutionCanceler? liveExecutionCanceler = services?.GetService<LiveExecutionCanceler>();
 
     /// <summary>Retains the original constructor for hosts without an admission guard.</summary>
     public LocalWorkflowClient(string workflowInstanceId, IWorkflowInstanceManager workflowInstanceManager,
         IWorkflowDefinitionService workflowDefinitionService, IWorkflowRunner workflowRunner, IWorkflowCanceler workflowCanceler,
         IWorkflowActivationGate workflowActivationGate, WorkflowStateMapper workflowStateMapper, ILogger<LocalWorkflowClient> logger)
         : this(workflowInstanceId, workflowInstanceManager, workflowDefinitionService, workflowRunner, workflowCanceler,
-            workflowActivationGate, workflowStateMapper, logger, null)
+            workflowActivationGate, workflowStateMapper, logger, null, null)
+    {
+    }
+
+    /// <summary>
+    /// Retains the constructor that supplies an admission guard but not a live-execution canceler.
+    /// Callers of this constructor do not stop the in-flight execution cycle (no canceler).
+    /// </summary>
+    [Obsolete("Use the constructor resolved by DI.")]
+    public LocalWorkflowClient(string workflowInstanceId, IWorkflowInstanceManager workflowInstanceManager,
+        IWorkflowDefinitionService workflowDefinitionService, IWorkflowRunner workflowRunner, IWorkflowCanceler workflowCanceler,
+        IWorkflowActivationGate workflowActivationGate, WorkflowStateMapper workflowStateMapper, ILogger<LocalWorkflowClient> logger,
+        IWorkflowExecutionGuard? workflowExecutionGuard)
+        : this(workflowInstanceId, workflowInstanceManager, workflowDefinitionService, workflowRunner, workflowCanceler,
+            workflowActivationGate, workflowStateMapper, logger, null, workflowExecutionGuard)
     {
     }
 
@@ -207,7 +225,20 @@ public class LocalWorkflowClient(
 
     private async Task CancelAsync(WorkflowInstance workflowInstance, CancellationToken cancellationToken)
     {
-        if (workflowInstance.Status != WorkflowStatus.Running) return;
+        if (workflowInstance.Status != WorkflowStatus.Running)
+        {
+            return;
+        }
+
+        if (liveExecutionCanceler is not null)
+        {
+            var liveCancel = await liveExecutionCanceler.CancelAsync(workflowInstanceId, cancellationToken);
+            if (liveCancel != LiveExecutionCanceler.Outcome.NoLiveCycle)
+            {
+                return;
+            }
+        }
+
         var workflowGraph = await GetWorkflowGraphAsync(workflowInstance, cancellationToken);
         using var executionScope = WorkflowExecutionScope.Begin(workflowInstance.Id);
         var workflowState = await workflowCanceler.CancelWorkflowAsync(workflowGraph, workflowInstance.WorkflowState, cancellationToken);
@@ -242,13 +273,29 @@ public class LocalWorkflowClient(
         // Load the workflow instance (single DB call)
         var workflowInstance = await TryGetWorkflowInstanceAsync(cancellationToken);
         if (workflowInstance == null)
+        {
             return false;
+        }
 
         await CancelAsync(workflowInstance, cancellationToken);
-        
-        // Delete the workflow instance
-        var filter = new WorkflowInstanceFilter { Id = workflowInstanceId };
-        await workflowInstanceManager.DeleteAsync(filter, cancellationToken);
+
+        // A deferred persist after a timed-out cancel reloads the row under the same gate as this delete:
+        // persist-then-delete, or delete-then-skip. If this delete throws, the row remains and persist still saves.
+        async Task DeleteRowAsync()
+        {
+            var filter = new WorkflowInstanceFilter { Id = workflowInstanceId };
+            await workflowInstanceManager.DeleteAsync(filter, cancellationToken);
+        }
+
+        if (liveExecutionCanceler is not null)
+        {
+            await liveExecutionCanceler.RunExclusiveAsync(DeleteRowAsync, cancellationToken);
+        }
+        else
+        {
+            await DeleteRowAsync();
+        }
+
         return true;
     }
 

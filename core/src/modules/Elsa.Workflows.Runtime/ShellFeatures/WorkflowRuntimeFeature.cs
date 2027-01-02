@@ -232,6 +232,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
         });
         services.AddSingleton<IConfigureOptions<ExecutionLogRecordingOptions>>(sp => new ExecutionLogRecordingOptionsBinder(ExecutionLogRecordingOptionsBinder.TryGetConfiguration(sp)));
         services.TryAddSingleton(TimeProvider.System);
+        services.AddOptions<LiveExecutionCancelOptions>();
         services.AddGracefulShutdownOptions(options =>
         {
             if (GracefulShutdown == null)
@@ -259,6 +260,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
                 shellName: sp.GetService<CShells.ShellSettings>()?.Id))
             .AddSingleton<IIngressSourceRegistry, IngressSourceRegistry>()
             .AddSingleton<IExecutionCycleRegistry, ExecutionCycleRegistry>()
+            .AddSingleton<LiveExecutionCanceler>()
             .AddSingleton(sp => new Lazy<IEnumerable<IIngressSource>>(sp.GetServices<IIngressSource>))
             .AddSingleton<IDrainOrchestrator, DrainOrchestrator>()
             .AddScoped<IWorkflowRuntimeAdminService, WorkflowRuntimeAdminService>()
