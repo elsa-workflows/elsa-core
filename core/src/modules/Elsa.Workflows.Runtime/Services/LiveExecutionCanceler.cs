@@ -16,7 +16,7 @@ namespace Elsa.Workflows.Runtime.Services;
 /// unwind instead of treating the instance as not live. A token-honouring live run does not commit after
 /// <see cref="ExecutionCycleHandle.TryCancel"/> (the drain path relies on that).
 /// </summary>
-public sealed class LiveExecutionCanceler(
+internal sealed class LiveExecutionCanceler(
     IServiceScopeFactory scopeFactory,
     IExecutionCycleRegistry registry,
     ILogger<LiveExecutionCanceler> logger,
@@ -25,9 +25,9 @@ public sealed class LiveExecutionCanceler(
 {
     private static readonly TimeSpan DefaultSettleTimeout = TimeSpan.FromSeconds(5);
     private readonly TimeSpan _settleTimeout = ResolveTimeout(options);
-    private readonly ConcurrentDictionary<string, PendingPersist> _pending = new();
+    private readonly ConcurrentDictionary<string, InstanceState> _states = new();
 
-    public enum Outcome
+    internal enum Outcome
     {
         /// <summary>No active cycle exists for the instance; the caller may persist from the snapshot.</summary>
         NoLiveCycle,
@@ -59,31 +59,27 @@ public sealed class LiveExecutionCanceler(
     /// caller did not apply Cancel (batch failure or caller cancel). Skips a missing or Finished row.
     /// </summary>
     public Task PersistCancelledAsync(string workflowInstanceId) =>
-        PersistOnceAsync(GetActiveCycles(workflowInstanceId).FirstOrDefault(), workflowInstanceId);
+        PersistOnceAsync(GetActiveCycles(workflowInstanceId).FirstOrDefault(), workflowInstanceId, CancellationToken.None);
 
     /// <summary>
-    /// Waits for a deferred persist started by a Pending cancel, then returns. If none is pending, returns
-    /// immediately. If the persist does not finish within the settle bound, it is cancelled so a following delete
-    /// cannot be resurrected by that save.
+    /// Records that this instance is being deleted. A deferred persist that has not yet saved then skips the save.
+    /// Mutually exclusive with the continuation's tombstone check and SaveAsync.
     /// </summary>
-    public async Task WaitForPendingPersistAsync(string workflowInstanceId, CancellationToken cancellationToken)
+    public async Task MarkDeletedAsync(string workflowInstanceId, CancellationToken cancellationToken)
     {
-        if (!_pending.TryGetValue(workflowInstanceId, out var pending))
+        if (!_states.TryGetValue(workflowInstanceId, out var state))
         {
             return;
         }
 
+        await state.Mutex.WaitAsync(cancellationToken);
         try
         {
-            await pending.Task.WaitAsync(_settleTimeout, cancellationToken);
+            state.Deleted = true;
         }
-        catch (TimeoutException)
+        finally
         {
-            CancelDeferredPersist(workflowInstanceId);
-        }
-        catch (OperationCanceledException)
-        {
-            CancelDeferredPersist(workflowInstanceId);
+            state.Mutex.Release();
         }
     }
 
@@ -118,7 +114,7 @@ public sealed class LiveExecutionCanceler(
 
         if (persistWhenSettled)
         {
-            await PersistOnceAsync(retained[0], workflowInstanceId);
+            await PersistOnceAsync(retained[0], workflowInstanceId, CancellationToken.None);
             cancellationToken.ThrowIfCancellationRequested();
         }
 
@@ -199,37 +195,42 @@ public sealed class LiveExecutionCanceler(
 
     private void SchedulePersist(List<ExecutionCycleHandle> handles, string workflowInstanceId)
     {
-        CancelDeferredPersist(workflowInstanceId);
-        var cts = new CancellationTokenSource();
-        var task = PersistWhenDisposedAsync(handles, workflowInstanceId, cts.Token);
-        _pending[workflowInstanceId] = new PendingPersist(cts, task);
-    }
-
-    private void CancelDeferredPersist(string workflowInstanceId)
-    {
-        if (_pending.TryRemove(workflowInstanceId, out var pending))
+        var state = _states.GetOrAdd(workflowInstanceId, static _ => new InstanceState());
+        state.Mutex.Wait();
+        try
         {
-            pending.Cts.Cancel();
+            state.DeferredCount++;
         }
+        finally
+        {
+            state.Mutex.Release();
+        }
+
+        var cts = new CancellationTokenSource();
+        _ = PersistWhenDisposedAsync(handles, workflowInstanceId, state, cts);
     }
 
-    private async Task PersistWhenDisposedAsync(List<ExecutionCycleHandle> handles, string workflowInstanceId, CancellationToken cancellationToken)
+    private async Task PersistWhenDisposedAsync(
+        List<ExecutionCycleHandle> handles,
+        string workflowInstanceId,
+        InstanceState state,
+        CancellationTokenSource cts)
     {
         try
         {
             foreach (var handle in handles)
             {
-                await handle.Disposed.WaitAsync(cancellationToken);
+                await handle.Disposed.WaitAsync(cts.Token);
             }
 
-            if (cancellationToken.IsCancellationRequested || handles.Count == 0)
+            if (cts.IsCancellationRequested || handles.Count == 0)
             {
                 return;
             }
 
-            await PersistOnceAsync(handles[0], workflowInstanceId);
+            await PersistOnceAsync(handles[0], workflowInstanceId, cts.Token);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
         }
         catch (Exception ex) when (!ex.IsFatal())
@@ -238,19 +239,38 @@ public sealed class LiveExecutionCanceler(
         }
         finally
         {
-            _pending.TryRemove(workflowInstanceId, out _);
+            cts.Dispose();
+            CompleteDeferred(workflowInstanceId, state);
+        }
+    }
+
+    private void CompleteDeferred(string workflowInstanceId, InstanceState state)
+    {
+        state.Mutex.Wait();
+        try
+        {
+            state.DeferredCount--;
+            if (state.DeferredCount <= 0)
+            {
+                state.Deleted = false;
+                _states.TryRemove(KeyValuePair.Create(workflowInstanceId, state));
+            }
+        }
+        finally
+        {
+            state.Mutex.Release();
         }
     }
 
     /// <summary>
-    /// Persists Cancelled from the stored snapshot once. Leaves the row alone if it is missing or Finished.
-    /// Uses <see cref="CancellationToken.None"/> so a caller-token cancel cannot abort the save after unwind.
+    /// Persists Cancelled from the stored snapshot once. Leaves the row alone if it is missing, Finished, or
+    /// tombstoned by delete. Uses <paramref name="cancellationToken"/> for the read and save.
     /// </summary>
-    private async Task PersistOnceAsync(ExecutionCycleHandle? handle, string workflowInstanceId)
+    private async Task PersistOnceAsync(ExecutionCycleHandle? handle, string workflowInstanceId, CancellationToken cancellationToken)
     {
         await using var scope = CreateCycleScope(handle, out var services);
         var instanceManager = services.GetRequiredService<IWorkflowInstanceManager>();
-        var instance = await instanceManager.FindByIdAsync(workflowInstanceId, CancellationToken.None);
+        var instance = await instanceManager.FindByIdAsync(workflowInstanceId, cancellationToken);
         if (instance is null || instance.Status == WorkflowStatus.Finished)
         {
             return;
@@ -258,7 +278,7 @@ public sealed class LiveExecutionCanceler(
 
         var definitionService = services.GetRequiredService<IWorkflowDefinitionService>();
         var definitionHandle = WorkflowDefinitionHandle.ByDefinitionVersionId(instance.DefinitionVersionId);
-        var graphResult = await definitionService.TryFindWorkflowGraphAsync(definitionHandle, CancellationToken.None);
+        var graphResult = await definitionService.TryFindWorkflowGraphAsync(definitionHandle, cancellationToken);
         if (!graphResult.WorkflowGraphExists)
         {
             logger.LogWarning("Could not persist cancelled state for workflow instance {WorkflowInstanceId}: workflow definition not found.", workflowInstanceId);
@@ -267,13 +287,32 @@ public sealed class LiveExecutionCanceler(
 
         var canceler = services.GetRequiredService<IWorkflowCanceler>();
         using var executionScope = WorkflowExecutionScope.Begin(workflowInstanceId);
-        var workflowState = await canceler.CancelWorkflowAsync(graphResult.WorkflowGraph!, instance.WorkflowState, CancellationToken.None);
-        if (!await instanceManager.ExistsAsync(workflowInstanceId, CancellationToken.None))
+        var workflowState = await canceler.CancelWorkflowAsync(graphResult.WorkflowGraph!, instance.WorkflowState, cancellationToken);
+
+        if (_states.TryGetValue(workflowInstanceId, out var state))
         {
-            return;
+            await state.Mutex.WaitAsync(cancellationToken);
+            try
+            {
+                if (state.Deleted)
+                {
+                    return;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                await instanceManager.SaveAsync(workflowState, cancellationToken);
+            }
+            finally
+            {
+                state.Mutex.Release();
+            }
+        }
+        else
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await instanceManager.SaveAsync(workflowState, cancellationToken);
         }
 
-        await instanceManager.SaveAsync(workflowState, CancellationToken.None);
         logger.LogInformation("Persisted cancelled state for workflow instance {WorkflowInstanceId}.", workflowInstanceId);
     }
 
@@ -306,9 +345,11 @@ public sealed class LiveExecutionCanceler(
         return timeout;
     }
 
-    private sealed class PendingPersist(CancellationTokenSource cts, Task task)
+    // Per-instance lock covering set-tombstone and check-then-Save. Removed when no deferred persist remains.
+    private sealed class InstanceState
     {
-        public CancellationTokenSource Cts { get; } = cts;
-        public Task Task { get; } = task;
+        public SemaphoreSlim Mutex { get; } = new(1, 1);
+        public int DeferredCount;
+        public bool Deleted;
     }
 }

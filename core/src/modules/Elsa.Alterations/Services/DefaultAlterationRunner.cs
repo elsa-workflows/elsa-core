@@ -1,3 +1,4 @@
+using Elsa.Alterations.AlterationHandlers;
 using Elsa.Alterations.AlterationTypes;
 using Elsa.Alterations.Core.Contracts;
 using Elsa.Alterations.Core.Models;
@@ -10,6 +11,7 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Pipelines.WorkflowExecution;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Services;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Elsa.Alterations.Services;
@@ -22,27 +24,11 @@ public class DefaultAlterationRunner(
     IWorkflowStateExtractor workflowStateExtractor,
     ICommitStateHandler commitStateHandler,
     ISystemClock systemClock,
-    IServiceProvider serviceProvider,
-    LiveExecutionCanceler? liveExecutionCanceler = null)
+    IServiceProvider serviceProvider)
     : IAlterationRunner
 {
-    /// <summary>
-    /// Retains the constructor that does not take a live-execution canceler.
-    /// Callers of this constructor do not stop the in-flight execution cycle (no canceler).
-    /// </summary>
-    [Obsolete("Use the constructor that accepts LiveExecutionCanceler.")]
-    public DefaultAlterationRunner(
-        IWorkflowRuntime workflowRuntime,
-        IWorkflowExecutionPipeline workflowExecutionPipeline,
-        IWorkflowDefinitionService workflowDefinitionService,
-        IWorkflowStateExtractor workflowStateExtractor,
-        ICommitStateHandler commitStateHandler,
-        ISystemClock systemClock,
-        IServiceProvider serviceProvider)
-        : this(workflowRuntime, workflowExecutionPipeline, workflowDefinitionService, workflowStateExtractor,
-            commitStateHandler, systemClock, serviceProvider, null)
-    {
-    }
+    private readonly LiveExecutionCanceler? liveExecutionCanceler =
+        serviceProvider.GetService<LiveExecutionCanceler>();
 
     /// <inheritdoc />
     public async Task<ICollection<RunAlterationsResult>> RunAsync(IEnumerable<string> workflowInstanceIds, IEnumerable<IAlteration> alterations, CancellationToken cancellationToken = default)
@@ -118,7 +104,7 @@ public class DefaultAlterationRunner(
             var pipeline = pipelineBuilder.Build();
             await pipeline(workflowExecutionContext);
 
-            if (liveSignalled && !CancelWasApplied(log))
+            if (liveSignalled && !CancelWasApplied(workflowExecutionContext))
             {
                 await liveExecutionCanceler!.PersistCancelledAsync(workflowInstanceId);
                 return result;
@@ -149,17 +135,9 @@ public class DefaultAlterationRunner(
         }
     }
 
-    private static bool CancelWasApplied(AlterationLog log)
+    private static bool CancelWasApplied(WorkflowExecutionContext context)
     {
-        foreach (var entry in log.LogEntries)
-        {
-            if (entry.Message.Contains("Cancel succeeded", StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return context.TransientProperties.TryGetValue(CancelHandler.AppliedKey, out var value) && value is true;
     }
 
     private static bool ContainsCancel(IEnumerable<IAlteration> alterations)

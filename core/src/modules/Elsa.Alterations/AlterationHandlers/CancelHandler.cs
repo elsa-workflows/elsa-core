@@ -11,11 +11,13 @@ namespace Elsa.Alterations.AlterationHandlers;
 [UsedImplicitly]
 public class CancelHandler : AlterationHandlerBase<Cancel>
 {
+    internal static readonly object AppliedKey = new();
+
     /// <inheritdoc />
     protected override ValueTask HandleAsync(AlterationContext context, Cancel alteration)
     {
         context.WorkflowExecutionContext.Cancel();
-        
+        context.WorkflowExecutionContext.TransientProperties[AppliedKey] = true;
         context.Succeed();
         return ValueTask.CompletedTask;
     }

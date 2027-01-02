@@ -43,7 +43,7 @@ public partial class WorkflowExecutionContext
     /// Transient property set when this execution is linked to a parent execution token (an inline child).
     /// Dispatched children share <see cref="ParentWorkflowInstanceId"/> but are not linked this way.
     /// </summary>
-    public const string LinkedToParentExecutionKey = "Elsa.Workflows.LinkedToParentExecution";
+    internal const string LinkedToParentExecutionKey = "Elsa.Workflows.LinkedToParentExecution";
 
     /// <summary>
     /// Links this execution to a parent execution token. When that token is cancelled, this context is cancelled
