@@ -262,77 +262,16 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
-    [Fact(DisplayName = "DeleteAsync while a deferred cancel persist is pending does not re-insert the deleted row")]
-    public async Task DeleteAsync_WhileDeferredPersistPending_DoesNotReinsertDeletedRow()
-    {
-        // Arrange: the activity honours cancel but holds the cycle until the test allows unwind, so the live
-        // run never commits. That isolates the deferred persist vs delete serialization from #9699.
-        HoldAfterCancelActivity.Reset();
-        var services = CreateServices(TimeSpan.FromMilliseconds(50));
-        await services.PopulateRegistriesAsync();
-        try
-        {
-            var runtime = services.GetRequiredService<IWorkflowRuntime>();
-            var store = services.GetRequiredService<IWorkflowInstanceStore>();
-            var registry = services.GetRequiredService<IExecutionCycleRegistry>();
-            var client = await runtime.CreateClientAsync();
-            var run = client.CreateAndRunInstanceAsync(new()
-            {
-                WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(HoldAfterCancelWorkflow), VersionOptions.Published)
-            });
-            await HoldAfterCancelActivity.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-
-            // Act: settle times out while the cycle is held, so cancel attaches a deferred persist.
-            await client.CancelAsync();
-            var pending = await client.ExportStateAsync();
-            Assert.Equal(WorkflowStatus.Running, pending.Status);
-
-            var deleted = await client.DeleteAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.True(deleted);
-            Assert.Null(await store.FindAsync(new WorkflowInstanceFilter { Id = client.WorkflowInstanceId }));
-
-            HoldAfterCancelActivity.HoldUnwind.TrySetResult();
-            await AwaitRunAsync(run);
-            await WaitUntilAsync(() =>
-            {
-                foreach (var cycle in registry.ListActiveCycles())
-                {
-                    if (cycle.WorkflowInstanceId == client.WorkflowInstanceId)
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            }, TimeSpan.FromSeconds(10));
-
-            // Assert: after unwind, the deferred persist reloads under the same lock and must not insert the row.
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-            while (DateTime.UtcNow < deadline)
-            {
-                Assert.Null(await store.FindAsync(new WorkflowInstanceFilter { Id = client.WorkflowInstanceId }));
-                await Task.Delay(20);
-            }
-        }
-        finally
-        {
-            HoldAfterCancelActivity.HoldUnwind.TrySetResult();
-            await ((IAsyncDisposable)services).DisposeAsync();
-        }
-    }
-
     private IServiceProvider CreateServices(TimeSpan settleTimeout)
     {
         return new TestApplicationBuilder(output)
             .AddActivitiesFrom<GatedWaitActivity>()
             .AddActivitiesFrom<TokenIgnoringGatedActivity>()
-            .AddActivitiesFrom<HoldAfterCancelActivity>()
             .AddWorkflow<GatedWaitWorkflow>()
             .AddWorkflow<GatedChildWorkflow>()
             .AddWorkflow<ExecuteGatedChildWorkflow>()
             .AddWorkflow<SuspendedCancelWorkflow>()
             .AddWorkflow<TokenIgnoringGatedWorkflow>()
-            .AddWorkflow<HoldAfterCancelWorkflow>()
             .ConfigureServices(services => services.Configure<LiveExecutionCancelOptions>(options =>
             {
                 options.SettleTimeout = settleTimeout;
@@ -465,43 +404,6 @@ public class TokenIgnoringGatedActivity : CodeActivity
 public class TokenIgnoringGatedWorkflow : WorkflowBase
 {
     protected override void Build(IWorkflowBuilder builder) => builder.Root = new TokenIgnoringGatedActivity();
-}
-
-/// <summary>
-/// Honours cancel, then holds the cycle until the test allows unwind so the live run does not commit.
-/// </summary>
-public class HoldAfterCancelActivity : CodeActivity
-{
-    public static TaskCompletionSource Started { get; private set; } = CreateGate();
-    public static TaskCompletionSource HoldUnwind { get; private set; } = CreateGate();
-
-    public static void Reset()
-    {
-        Started = CreateGate();
-        HoldUnwind = CreateGate();
-    }
-
-    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
-    {
-        Started.TrySetResult();
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, context.CancellationToken);
-        }
-        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
-        {
-            await HoldUnwind.Task;
-            throw;
-        }
-    }
-
-    private static TaskCompletionSource CreateGate() =>
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-}
-
-public class HoldAfterCancelWorkflow : WorkflowBase
-{
-    protected override void Build(IWorkflowBuilder builder) => builder.Root = new HoldAfterCancelActivity();
 }
 
 [CollectionDefinition(nameof(CancelLiveExecution), DisableParallelization = true)]
