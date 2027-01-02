@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Reflection;
 using Elsa.Testing.Shared;
 using Elsa.Workflows.Activities;
 
@@ -11,7 +13,7 @@ public class WorkflowExecutionContextCancelTests
         // Arrange
         var activityContext = await new ActivityTestFixture(new WriteLine("test")).BuildAsync();
         var context = activityContext.WorkflowExecutionContext;
-        activityContext.CancellationToken.Register(context.Cancel);
+        LinkedExecutionToken(context).Register(context.Cancel);
 
         // Act
         var exception = Record.Exception(context.Cancel);
@@ -32,7 +34,7 @@ public class WorkflowExecutionContextCancelTests
         var callbackBarrierSignaled = false;
         var otherCancelWaited = false;
         var thread2BarrierSignaled = false;
-        activityContext.CancellationToken.Register(() =>
+        LinkedExecutionToken(context).Register(() =>
         {
             callbackBarrierSignaled = ready.SignalAndWait(TimeSpan.FromSeconds(5));
             otherCancelWaited = otherCancelDone.Wait(TimeSpan.FromSeconds(5));
@@ -82,5 +84,15 @@ public class WorkflowExecutionContextCancelTests
         Assert.Null(thread1Exception);
         Assert.Null(thread2Exception);
         Assert.Equal(WorkflowSubStatus.Cancelled, context.SubStatus);
+    }
+
+    // On 3.10, ActivityExecutionContext.CancellationToken is the caller token, not the linked source Cancel() cancels.
+    private static CancellationToken LinkedExecutionToken(WorkflowExecutionContext context)
+    {
+        var field = typeof(WorkflowExecutionContext).GetField("_cancellationTokenSources", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        var sources = field.GetValue(context) as ICollection<CancellationTokenSource>;
+        Assert.NotNull(sources);
+        return Assert.Single(sources).Token;
     }
 }
