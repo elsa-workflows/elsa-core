@@ -6,6 +6,7 @@ using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
 using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
+using Elsa.Identity.Providers;
 using Elsa.Identity.Services;
 using Elsa.Mediator.Contracts;
 using Elsa.Permissions;
@@ -148,6 +149,22 @@ public class CreateIdentityConflictTests
         var endpoint = CreateRolesEndpoint(roleManager);
 
         await endpoint.HandleAsync(new CreateRoleRequest { Name = "Operators", Permissions = ["workflows/*:view"] }, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task RolesCreateMapsCrossTenantRoleIdDuplicateFromStoreToConflict()
+    {
+        var roleStore = Substitute.For<IRoleStore>();
+        roleStore.FindAsync(Arg.Any<RoleFilter>(), Arg.Any<CancellationToken>()).Returns((Role?)null);
+        roleStore.FindManyAsync(Arg.Any<RoleFilter>(), Arg.Any<CancellationToken>()).Returns([]);
+        roleStore.SaveAsync(Arg.Any<Role>(), Arg.Any<CancellationToken>())
+            .Returns(_ => throw new DuplicateIdentityException("A role with ID 'shared-id' already exists in another tenant."));
+        var roleManager = new RoleManager(roleStore, new StoreBasedRoleProvider(roleStore), new TestTenantAccessor("tenant-b"), new GuidIdentityGenerator());
+        var endpoint = CreateRolesEndpoint(roleManager);
+
+        await endpoint.HandleAsync(new CreateRoleRequest { Id = "shared-id", Name = "Operators", Permissions = ["workflows/*:view"] }, CancellationToken.None);
 
         Assert.Equal(StatusCodes.Status409Conflict, endpoint.HttpContext.Response.StatusCode);
     }

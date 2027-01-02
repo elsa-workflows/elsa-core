@@ -45,54 +45,50 @@ internal class Create(
         }
 
         var name = request.Name.Trim();
-        string id;
-        string clientId;
-        string clientSecret;
-        HashedSecret hashedClientSecret;
-        string apiKey;
-        HashedSecret hashedApiKey;
-        Application application;
 
         try
         {
             await IdentityNameUniqueness.EnsureApplicationNameAvailableAsync(applicationStore, tenantAccessor, name, cancellationToken);
-
-            id = identityGenerator.GenerateId();
-            clientId = await clientIdGenerator.GenerateAsync(cancellationToken);
-            clientSecret = secretGenerator.Generate();
-            hashedClientSecret = secretHasher.HashSecret(clientSecret);
-            apiKey = apiKeyGenerator.Generate(clientId);
-            hashedApiKey = secretHasher.HashSecret(apiKey);
-
-            application = new Application
-            {
-                Id = id,
-                ClientId = clientId,
-                HashedClientSecret = hashedClientSecret.EncodeSecret(),
-                HashedClientSecretSalt = hashedClientSecret.EncodeSalt(),
-                Name = name,
-                HashedApiKey = hashedApiKey.EncodeSecret(),
-                HashedApiKeySalt = hashedApiKey.EncodeSalt(),
-                Roles = request.Roles ?? new List<string>()
-            };
-
-            await applicationStore.SaveAsync(application, cancellationToken);
+            var response = await CreateApplicationAsync(request, name, cancellationToken);
+            await Send.OkAsync(response, cancellationToken);
         }
         catch (DuplicateIdentityException)
         {
             await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
-            return;
         }
         catch (UniqueKeyConstraintViolationException)
         {
             await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
-            return;
         }
+    }
 
-        var response = new Response(
-            id, 
-            application.Name, 
-            application.Roles, 
+    private async Task<Response> CreateApplicationAsync(Request request, string name, CancellationToken cancellationToken)
+    {
+        var id = identityGenerator.GenerateId();
+        var clientId = await clientIdGenerator.GenerateAsync(cancellationToken);
+        var clientSecret = secretGenerator.Generate();
+        var hashedClientSecret = secretHasher.HashSecret(clientSecret);
+        var apiKey = apiKeyGenerator.Generate(clientId);
+        var hashedApiKey = secretHasher.HashSecret(apiKey);
+
+        var application = new Application
+        {
+            Id = id,
+            ClientId = clientId,
+            HashedClientSecret = hashedClientSecret.EncodeSecret(),
+            HashedClientSecretSalt = hashedClientSecret.EncodeSalt(),
+            Name = name,
+            HashedApiKey = hashedApiKey.EncodeSecret(),
+            HashedApiKeySalt = hashedApiKey.EncodeSalt(),
+            Roles = request.Roles ?? new List<string>()
+        };
+
+        await applicationStore.SaveAsync(application, cancellationToken);
+
+        return new Response(
+            id,
+            application.Name,
+            application.Roles,
             clientId,
             clientSecret,
             apiKey,
@@ -100,7 +96,5 @@ internal class Create(
             hashedApiKey.EncodeSalt(),
             hashedClientSecret.EncodeSecret(),
             hashedClientSecret.EncodeSalt());
-        
-        await Send.OkAsync(response, cancellationToken);
     }
 }

@@ -5,6 +5,7 @@ using Elsa.Persistence.Dapper.Modules.Identity.Records;
 using Elsa.Persistence.Dapper.Services;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
 using Open.Linq.AsyncExtensions;
 
@@ -48,7 +49,7 @@ internal class DapperRoleStore(Store<RoleRecord> store) : IRoleStore
             var message = existing.TenantId == Tenant.AgnosticTenantId
                 ? $"A role with ID '{record.Id}' already exists as a tenant-agnostic ('*') role, which a tenant cannot overwrite."
                 : $"A role with ID '{record.Id}' already exists in another tenant.";
-            throw new InvalidOperationException(message);
+            throw new DuplicateIdentityException(message);
         }
 
         await store.AddAsync(record, cancellationToken);
