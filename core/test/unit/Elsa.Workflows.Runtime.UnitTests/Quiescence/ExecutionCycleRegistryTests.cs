@@ -164,10 +164,14 @@ public class ExecutionCycleRegistryTests
         var sut = new ExecutionCycleRegistry(_sources, _clock);
         var handle = sut.BeginCycle("instance-1", null, CancellationToken.None);
 
+        Assert.False(handle.IsCancelled);
         Assert.True(handle.TryCancel());
+        Assert.True(handle.IsCancelled);
         Assert.False(handle.TryCancel());
+        Assert.True(handle.IsCancelled);
 
         handle.Dispose();
+        Assert.False(handle.IsCancelled);
         Assert.False(handle.TryCancel());
 
         var disposed = sut.BeginCycle("instance-2", null, CancellationToken.None);
