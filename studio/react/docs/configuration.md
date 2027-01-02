@@ -63,7 +63,8 @@ With two or more servers configured, an environment picker appears in the header
 
 The studio also lists environments that the active server advertises through its own environments
 endpoint. Those appear in the picker for information, but only servers present in this file can be
-selected.
+selected. A server whose `GET /features/installed` does not list `Elsa.Environments` has no such
+endpoint, so the studio does not call it.
 
 ## Authentication
 
