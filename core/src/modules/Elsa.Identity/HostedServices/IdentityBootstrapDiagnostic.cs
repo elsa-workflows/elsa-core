@@ -1,8 +1,8 @@
-using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
 using Elsa.Identity.Options;
 using Elsa.Identity.Providers;
+using Elsa.Identity.Services;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -121,12 +121,7 @@ public class IdentityBootstrapDiagnostic(
     private static bool ResolvedConfiguredUserPerNameCanSignIn(IEnumerable<User>? users) =>
         users?
             .GroupBy(static user => user.Name, StringComparer.Ordinal)
-            .Select(static group =>
-            {
-                return group
-                    .OrderBy(user => user.TenantId.NormalizeTenantId() == Tenant.AgnosticTenantId)
-                    .First();
-            })
+            .Select(static group => UserLookupRanking.SelectPreferred(group)!)
             .Any(static user => CanSignInLocally(user)) == true;
 
     /// <summary>
