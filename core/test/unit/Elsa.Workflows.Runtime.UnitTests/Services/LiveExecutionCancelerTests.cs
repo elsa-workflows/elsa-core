@@ -137,8 +137,8 @@ public class LiveExecutionCancelerTests
         await instanceManager.DidNotReceive().SaveAsync(Arg.Any<WorkflowState>(), Arg.Any<CancellationToken>());
     }
 
-    [Fact(DisplayName = "A deferred persist skips Save when delete has tombstoned the instance")]
-    public async Task MarkDeletedAsync_WhileDeferredPersistPending_DoesNotSave()
+    [Fact(DisplayName = "A deferred persist skips Save when delete has already removed the row")]
+    public async Task RunExclusiveDelete_WhileDeferredPersistPending_DoesNotSave()
     {
         // Arrange
         var instanceId = "instance-pending";
@@ -148,7 +148,11 @@ public class LiveExecutionCancelerTests
         // Act
         var outcome = await fixture.Sut.CancelAsync(instanceId, CancellationToken.None);
         Assert.Equal(LiveExecutionCanceler.Outcome.Pending, outcome);
-        await fixture.Sut.MarkDeletedAsync(instanceId, CancellationToken.None);
+        await fixture.Sut.RunExclusiveAsync(() =>
+        {
+            fixture.Rows.TryRemove(instanceId, out _);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
         handle.Dispose();
         await WaitUntilAsync(() => fixture.FindCalled.Task.IsCompleted, TimeSpan.FromSeconds(5));
 
@@ -157,13 +161,11 @@ public class LiveExecutionCancelerTests
     }
 
     [Fact(DisplayName = "Delete racing a deferred save already in progress leaves the row deleted")]
-    public async Task MarkDeletedAsync_WhileDeferredSaveInProgress_RowStaysDeleted()
+    public async Task RunExclusiveDelete_WhileDeferredSaveInProgress_RowStaysDeleted()
     {
         // Arrange
         var instanceId = "instance-saving";
         var fixture = await CreatePersistFixtureAsync(instanceId, TimeSpan.FromMilliseconds(50));
-        var rows = new ConcurrentDictionary<string, WorkflowInstance>();
-        rows[instanceId] = fixture.Instance;
         var enteredSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var continueSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var saveFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -172,7 +174,7 @@ public class LiveExecutionCancelerTests
             enteredSave.TrySetResult();
             await continueSave.Task;
             await Task.Delay(50);
-            rows[instanceId] = fixture.Instance;
+            fixture.Rows[instanceId] = fixture.Instance;
             saveFinished.TrySetResult();
             return fixture.Instance;
         });
@@ -183,14 +185,66 @@ public class LiveExecutionCancelerTests
         Assert.Equal(LiveExecutionCanceler.Outcome.Pending, outcome);
         handle.Dispose();
         await enteredSave.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var markDeleted = fixture.Sut.MarkDeletedAsync(instanceId, CancellationToken.None);
+        var delete = fixture.Sut.RunExclusiveAsync(() =>
+        {
+            fixture.Rows.TryRemove(instanceId, out _);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
         continueSave.TrySetResult();
-        await markDeleted.WaitAsync(TimeSpan.FromSeconds(5));
-        rows.TryRemove(instanceId, out _);
+        await delete.WaitAsync(TimeSpan.FromSeconds(5));
         await saveFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert
-        Assert.False(rows.ContainsKey(instanceId));
+        Assert.False(fixture.Rows.ContainsKey(instanceId));
+    }
+
+    [Fact(DisplayName = "A failed exclusive delete still lets the deferred persist save Cancelled")]
+    public async Task RunExclusiveDelete_WhenDeleteThrows_DeferredPersistSavesCancelled()
+    {
+        // Arrange
+        var instanceId = "instance-delete-fails";
+        var fixture = await CreatePersistFixtureAsync(instanceId, TimeSpan.FromMilliseconds(50));
+        var handle = fixture.Registry.BeginCycle(instanceId, ingressSourceName: null, CancellationToken.None);
+
+        // Act
+        var outcome = await fixture.Sut.CancelAsync(instanceId, CancellationToken.None);
+        Assert.Equal(LiveExecutionCanceler.Outcome.Pending, outcome);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Sut.RunExclusiveAsync(
+                () =>
+                {
+                    throw new InvalidOperationException("delete failed");
+                },
+                CancellationToken.None));
+        handle.Dispose();
+        await WaitUntilAsync(() => fixture.FindCalled.Task.IsCompleted, TimeSpan.FromSeconds(5));
+
+        // Assert
+        await fixture.InstanceManager.Received().SaveAsync(
+            Arg.Is<WorkflowState>(saved => saved.Status == WorkflowStatus.Finished && saved.SubStatus == WorkflowSubStatus.Cancelled),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "A second deferred persist overlapping the first still stores Cancelled")]
+    public async Task SchedulePersist_OverlappingCompletion_PersistsCancelled()
+    {
+        // Arrange
+        var instanceId = "instance-overlap";
+        var fixture = await CreatePersistFixtureAsync(instanceId, TimeSpan.FromMilliseconds(50));
+        var handle = fixture.Registry.BeginCycle(instanceId, ingressSourceName: null, CancellationToken.None);
+
+        // Act
+        var first = await fixture.Sut.CancelAsync(instanceId, CancellationToken.None);
+        var second = await fixture.Sut.CancelAsync(instanceId, CancellationToken.None);
+        Assert.Equal(LiveExecutionCanceler.Outcome.Pending, first);
+        Assert.Equal(LiveExecutionCanceler.Outcome.Pending, second);
+        handle.Dispose();
+        await WaitUntilAsync(() => Volatile.Read(ref fixture.FindCount[0]) >= 2, TimeSpan.FromSeconds(5));
+
+        // Assert
+        await fixture.InstanceManager.Received().SaveAsync(
+            Arg.Is<WorkflowState>(saved => saved.Status == WorkflowStatus.Finished && saved.SubStatus == WorkflowSubStatus.Cancelled),
+            Arg.Any<CancellationToken>());
     }
 
     private static async Task<PersistFixture> CreatePersistFixtureAsync(string instanceId, TimeSpan settleTimeout)
@@ -214,13 +268,18 @@ public class LiveExecutionCancelerTests
         };
 
         var findCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var findCount = new int[1];
+        var rows = new ConcurrentDictionary<string, WorkflowInstance>();
+        rows[instanceId] = instance;
         var instanceManager = Substitute.For<IWorkflowInstanceManager>();
         instanceManager.FindByIdAsync(instanceId, Arg.Any<CancellationToken>()).Returns(_ =>
         {
+            Interlocked.Increment(ref findCount[0]);
             findCalled.TrySetResult();
-            return Task.FromResult<WorkflowInstance?>(instance);
+            rows.TryGetValue(instanceId, out var stored);
+            return Task.FromResult<WorkflowInstance?>(stored);
         });
-        instanceManager.ExistsAsync(instanceId, Arg.Any<CancellationToken>()).Returns(true);
+        instanceManager.ExistsAsync(instanceId, Arg.Any<CancellationToken>()).Returns(_ => rows.ContainsKey(instanceId));
         instanceManager.SaveAsync(Arg.Any<WorkflowState>(), Arg.Any<CancellationToken>()).Returns(instance);
 
         var definitionService = Substitute.For<IWorkflowDefinitionService>();
@@ -263,7 +322,9 @@ public class LiveExecutionCancelerTests
             Registry = registry,
             InstanceManager = instanceManager,
             Instance = instance,
-            FindCalled = findCalled
+            FindCalled = findCalled,
+            Rows = rows,
+            FindCount = findCount
         };
     }
 
@@ -274,6 +335,8 @@ public class LiveExecutionCancelerTests
         public required IWorkflowInstanceManager InstanceManager { get; init; }
         public required WorkflowInstance Instance { get; init; }
         public required TaskCompletionSource FindCalled { get; init; }
+        public required ConcurrentDictionary<string, WorkflowInstance> Rows { get; init; }
+        public required int[] FindCount { get; init; }
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)

@@ -280,7 +280,7 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
             });
             await TokenIgnoringGatedActivity.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-            // Act: the first cancel times out and attaches a deferred persist; delete tombstones the instance, then removes the row.
+            // Act: the first cancel times out and attaches a deferred persist; delete and that persist share one lock.
             await client.CancelAsync();
             var pending = await client.ExportStateAsync();
             Assert.Equal(WorkflowStatus.Running, pending.Status);

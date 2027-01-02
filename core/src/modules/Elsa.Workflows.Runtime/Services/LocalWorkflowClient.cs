@@ -279,15 +279,23 @@ public class LocalWorkflowClient(
 
         await CancelAsync(workflowInstance, cancellationToken);
 
-        // A deferred persist after a timed-out cancel can re-insert the row. Tombstone first so that
-        // persist skips the save; the tombstone check and SaveAsync share a per-instance lock with this mark.
-        if (liveExecutionCanceler is not null)
+        // A deferred persist after a timed-out cancel reloads the row under the same gate as this delete:
+        // persist-then-delete, or delete-then-skip. If this delete throws, the row remains and persist still saves.
+        async Task DeleteRowAsync()
         {
-            await liveExecutionCanceler.MarkDeletedAsync(workflowInstanceId, cancellationToken);
+            var filter = new WorkflowInstanceFilter { Id = workflowInstanceId };
+            await workflowInstanceManager.DeleteAsync(filter, cancellationToken);
         }
 
-        var filter = new WorkflowInstanceFilter { Id = workflowInstanceId };
-        await workflowInstanceManager.DeleteAsync(filter, cancellationToken);
+        if (liveExecutionCanceler is not null)
+        {
+            await liveExecutionCanceler.RunExclusiveAsync(DeleteRowAsync, cancellationToken);
+        }
+        else
+        {
+            await DeleteRowAsync();
+        }
+
         return true;
     }
 
