@@ -33,7 +33,7 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
         .Build();
 
     public Task InitializeAsync() => _services.PopulateRegistriesAsync();
-    public Task DisposeAsync() => Task.CompletedTask;
+    public async Task DisposeAsync() => await ((IAsyncDisposable)_services).DisposeAsync();
 
     [Fact(DisplayName = "CancelAsync on an in-flight instance stops the run and stores Finished/Cancelled")]
     public async Task CancelAsync_InFlightInstance_StopsRunAndStoresCancelled()
@@ -155,6 +155,58 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
+    [Fact(DisplayName = "A second CancelAsync of an already-cancelling cycle waits for unwind and does not persist concurrently")]
+    public async Task CancelAsync_OverlappingSecondCancel_DoesNotPersistWhileFirstUnwinds()
+    {
+        // Arrange
+        TokenIgnoringGatedActivity.Reset();
+        var runtime = _services.GetRequiredService<IWorkflowRuntime>();
+        var registry = _services.GetRequiredService<IExecutionCycleRegistry>();
+        var client = await runtime.CreateClientAsync();
+        var run = client.CreateAndRunInstanceAsync(new()
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(TokenIgnoringGatedWorkflow), VersionOptions.Published)
+        });
+        await TokenIgnoringGatedActivity.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        try
+        {
+            // Act
+            var first = client.CancelAsync();
+            await WaitUntilAsync(() =>
+            {
+                foreach (var cycle in registry.ListActiveCycles())
+                {
+                    if (cycle.WorkflowInstanceId == client.WorkflowInstanceId && cycle.IsCancelled)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }, TimeSpan.FromSeconds(10));
+
+            var second = client.CancelAsync();
+            Assert.False(TokenIgnoringGatedActivity.Released.Task.IsCompleted);
+            var mid = await client.ExportStateAsync();
+            Assert.Equal(WorkflowStatus.Running, mid.Status);
+
+            TokenIgnoringGatedActivity.Released.TrySetResult();
+            await first.WaitAsync(TimeSpan.FromSeconds(10));
+            await second.WaitAsync(TimeSpan.FromSeconds(10));
+            await AwaitRunAsync(run);
+
+            // Assert
+            var state = await WaitForCancelledAsync(client);
+            Assert.Equal(WorkflowStatus.Finished, state.Status);
+            Assert.Equal(WorkflowSubStatus.Cancelled, state.SubStatus);
+        }
+        finally
+        {
+            TokenIgnoringGatedActivity.Released.TrySetResult();
+        }
+    }
+
     private static async Task AwaitRunAsync(Task<RunWorkflowInstanceResponse> run)
     {
         try
@@ -182,6 +234,22 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
         }
 
         return await client.ExportStateAsync();
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(20);
+        }
+
+        throw new TimeoutException($"Condition was not met within {timeout}.");
     }
 }
 

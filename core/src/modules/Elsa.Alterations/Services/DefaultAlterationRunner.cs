@@ -73,14 +73,13 @@ public class DefaultAlterationRunner(
 
         if (ContainsCancel(alterationList) && liveExecutionCanceler is not null)
         {
-            var liveCancel = await liveExecutionCanceler.CancelAsync(workflowInstanceId, cancellationToken);
-            if (liveCancel != LiveExecutionCanceler.Outcome.NoLiveCycle)
+            var liveCancel = await liveExecutionCanceler.SignalAndWaitAsync(workflowInstanceId, cancellationToken);
+            if (liveCancel == LiveExecutionCanceler.Outcome.Pending)
             {
+                var names = string.Join(", ", alterationList.Select(alteration => alteration.GetType().Name));
                 log.Add(
-                    liveCancel == LiveExecutionCanceler.Outcome.Pending
-                        ? "Cancelled the in-flight execution; stored state follows when it unwinds."
-                        : "Cancelled the in-flight execution.",
-                    LogLevel.Information);
+                    $"Wait for in-flight execution timed out; alterations were not applied: {names}",
+                    LogLevel.Error);
                 return result;
             }
         }
