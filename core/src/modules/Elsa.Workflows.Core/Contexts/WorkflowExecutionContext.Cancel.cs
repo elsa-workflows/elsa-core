@@ -27,10 +27,16 @@ public partial class WorkflowExecutionContext
     /// </summary>
     public void Cancel()
     {
-        foreach (var source in _cancellationTokenSources)
-            source.Cancel();
-        
+        // Snapshot then clear before cancelling so a token callback that re-enters Cancel
+        // (for example TenantExecutionLimitMiddleware registering Cancel on the timeout token)
+        // cannot mutate the list while this enumerator is live.
+        var sources = _cancellationTokenSources.ToArray();
         _cancellationTokenSources.Clear();
+
+        foreach (var source in sources)
+        {
+            source.Cancel();
+        }
     }
     
     /// <summary>
