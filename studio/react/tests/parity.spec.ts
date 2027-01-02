@@ -1,13 +1,15 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { WorkflowDefinition } from "../packages/api-client/src/types/workflow-definitions";
 
-async function editorFixture(page: Page, published = false, hasPublishedHistory = false) {
+const logStrategy = (name: string) => `Elsa.Workflows.LogPersistence.Strategies.${name}, Elsa.Workflows.Core`;
+
+async function editorFixture(page: Page, published = false, hasPublishedHistory = false, overrides: Partial<WorkflowDefinition> = {}) {
   let definition: WorkflowDefinition = { id: "version-three", definitionId: "parity", name: "Parity workflow", version: 3, isLatest: true, isPublished: published, createdAt: "2026-10-21T00:00:00Z",
     variables: [{ id: "customer", name: "Customer", typeName: "String", value: "original" }], inputs: [], outputs: [], outcomes: ["Approved"], options: {}, customProperties: {},
     root: { id: "root", nodeId: "root", type: "Elsa.Flowchart", version: 1, start: "alpha", activities: [
       { id: "alpha", nodeId: "root:alpha", type: "Elsa.WriteLine", version: 1, name: "Alpha1", metadata: { designer: { position: { x: 0, y: 0 } } } },
       { id: "beta", nodeId: "root:beta", type: "Elsa.WriteLine", version: 1, name: "Beta1", metadata: { designer: { position: { x: 280, y: 0 } } } },
-    ], connections: [{ source: { activity: "alpha", port: "Done" }, target: { activity: "beta", port: "In" } }] } };
+    ], connections: [{ source: { activity: "alpha", port: "Done" }, target: { activity: "beta", port: "In" } }] }, ...overrides };
   const historical = { ...structuredClone(definition), id: "version-one", name: "Historical workflow", version: 1, isLatest: false, isPublished: true };
   historical.root.activities = [{ id: "historical", type: "Elsa.WriteLine", version: 1, name: "HistoricalOnly", metadata: { designer: { position: { x: 0, y: 0 } } } }];
   historical.root.connections = [];
@@ -43,6 +45,8 @@ async function editorFixture(page: Page, published = false, hasPublishedHistory 
     }
     else if (path.endsWith("workflow-activation-strategies")) json = { items: [{ typeName: "ActivationStrategy", displayName: "Activation choice" }] };
     else if (path.endsWith("incident-strategies")) json = { items: [{ typeName: "IncidentStrategy", displayName: "Incident choice" }] };
+    else if (path.endsWith("log-persistence-strategies")) json = { items: ["Inherit", "Include", "Exclude"].map(name => ({ typeName: logStrategy(name), displayName: name })) };
+    else if (path.endsWith("descriptors/expression-descriptors")) json = { items: ["Literal", "JavaScript", "Variable", "Input"].map(type => ({ type, displayName: type, isBrowsable: true })) };
     else if (path.endsWith("commit-strategies/workflows")) json = { items: [{ name: "CommitAlways", displayName: "Always commit" }] };
     else if (path.endsWith("descriptors/variables")) json = { items: [{ typeName: "String", displayName: "String" }] };
     else if (path.endsWith("storage-drivers")) json = { items: [{ typeName: "WorkflowStorage", displayName: "Workflow" }] };
@@ -216,6 +220,74 @@ test("workflow settings, variable defaults and outcomes reach the normal save fl
   await page.reload();
   await page.getByRole("tab", { name: "I/O", exact: true }).click();
   await expect(page.getByRole("tabpanel", { name: "I/O", exact: true }).getByText("Rejected", { exact: true })).toBeVisible();
+});
+
+test("the workflow log persistence setting uses the runtime's configuration and survives a reload", async ({ page }) => {
+  const neighbours = { internalState: { evaluationMode: "Strategy", strategyType: logStrategy("Exclude") } };
+  const fixture = await editorFixture(page, false, false, {
+    customProperties: { plugin: "keep", logPersistenceConfig: neighbours, logPersistenceMode: { default: "Include", inputs: { message: "Exclude" } } },
+  });
+  const panel = page.getByRole("tabpanel", { name: "Properties", exact: true });
+  const log = panel.getByRole("combobox", { name: "Log persistence strategy", exact: true });
+  const saved = () => fixture.saved().customProperties;
+  // The legacy default is shown, and the section starts open because of it.
+  await expect(log).toContainText("Include");
+
+  await choose(page, panel, "Log persistence strategy", "Exclude");
+  await expect.poll(() => saved()?.logPersistenceConfig).toEqual({ ...neighbours, default: { evaluationMode: "Strategy", strategyType: logStrategy("Exclude") } });
+  await page.reload();
+  await expect(log).toContainText("Exclude");
+
+  await choose(page, panel, "Log persistence strategy", "Expression");
+  await panel.getByRole("combobox", { name: "Default log persistence expression value", exact: true }).click();
+  await page.getByRole("option", { name: "Include", exact: true }).click();
+  await expect.poll(() => saved()?.logPersistenceConfig).toMatchObject({ ...neighbours, default: { evaluationMode: "Expression", expression: { type: "Literal", value: "Include" } } });
+  await page.reload();
+  await expect(log).toContainText("Expression");
+  await expect(panel.getByRole("combobox", { name: "Default log persistence expression value", exact: true })).toContainText("Include");
+
+  await log.click();
+  await page.getByRole("option", { name: "(none)", exact: true }).click();
+  await expect.poll(() => saved()).toEqual({ plugin: "keep", logPersistenceConfig: { ...neighbours, default: null }, logPersistenceMode: { inputs: { message: "Exclude" } } });
+  expect(fixture.saved().options).not.toHaveProperty("logPersistenceStrategyType");
+});
+
+test("the workflow log persistence expression can be bound to a workflow variable or input", async ({ page }) => {
+  const fixture = await editorFixture(page, false, false, {
+    inputs: [{ name: "LogMode", type: "String" }],
+    customProperties: { logPersistenceConfig: { default: { evaluationMode: "Expression", expression: { type: "Literal", value: "Include" } } } },
+  });
+  const panel = page.getByRole("tabpanel", { name: "Properties", exact: true });
+  const chooseSyntax = async (from: string, to: string) => {
+    await panel.getByRole("button", { name: `Syntax: ${from}`, exact: true }).click();
+    await page.getByRole("menuitemradio", { name: to, exact: true }).click();
+    await page.keyboard.press("Escape"); // The menu stays open after a choice.
+  };
+  const bind = async (syntax: string, placeholder: string, member: string) => {
+    await chooseSyntax("Literal", syntax);
+    await panel.getByRole("combobox").filter({ hasText: placeholder }).click();
+    await page.getByRole("option", { name: member, exact: true }).click();
+  };
+  const expression = () => (fixture.saved()?.customProperties?.logPersistenceConfig as { default?: { expression?: unknown } } | undefined)?.default?.expression;
+
+  await bind("Variable", "Select a variable…", "Customer (String)");
+  await expect.poll(expression).toEqual({ type: "Variable", value: { id: "customer", name: "Customer", typeName: "String" } });
+  await chooseSyntax("Variable", "Literal");
+  await bind("Workflow input", "Select a workflow input…", "LogMode");
+  await expect.poll(expression).toEqual({ type: "Input", value: { name: "LogMode" } });
+  await page.reload();
+  await expect(panel.getByRole("combobox").filter({ hasText: "LogMode" })).toBeVisible();
+});
+
+test("the workflow log persistence setting cannot be edited in a read-only workflow", async ({ page }) => {
+  await editorFixture(page, false, false, {
+    isReadonly: true,
+    customProperties: { logPersistenceConfig: { default: { evaluationMode: "Expression", expression: { type: "Literal", value: "Exclude" } } } },
+  });
+  const panel = page.getByRole("tabpanel", { name: "Properties", exact: true });
+  await expect(panel.getByRole("combobox", { name: "Log persistence strategy", exact: true })).toBeDisabled();
+  await expect(panel.getByRole("combobox", { name: "Default log persistence expression value", exact: true })).toBeDisabled();
+  await expect(panel.getByRole("combobox", { name: "Default log persistence expression value", exact: true })).toContainText("Exclude");
 });
 
 test("saving is a separate button from the save status", async ({ page }) => {

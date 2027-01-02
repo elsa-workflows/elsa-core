@@ -28,6 +28,12 @@ Non-null current rules take precedence. Clearing writes null and removes only th
 corresponding legacy entry, because the runtime falls back to legacy values for a
 null rule. Unknown properties and unrelated historical rules are retained.
 
+The workflow's own default rule is edited in Workflow properties, under "Log
+persistence strategy". It uses the same contract in the workflow's
+`customProperties.logPersistenceConfig.default`, including expressions and the
+legacy `logPersistenceMode.default` fallback. Editing it keeps the other log rules
+and custom properties of the workflow.
+
 Workflow activity versions use the `AllVersions` query. A version can be selected
 only when its type and version are present in the activity catalog; the current
 activity inputs and custom properties survive the change. The list is paginated. Toolbox creation normalizes the server catalog's CLR-named
@@ -55,6 +61,7 @@ The paired-container CI check runs this test against the reference backend.
 To repeat the reference-backend check, set `ELSA_TEST_API_URL`,
 `ELSA_TEST_USERNAME` and `ELSA_TEST_PASSWORD` for a disposable development server,
 then run `pnpm test:settings-server`. The test needs workflow write, publish, view,
-retract and delete permissions, plus
-`workflows/definitions/versions:revert`. It creates temporary published definitions. Credentials
+retract and delete permissions, plus `workflows/definitions:execute`,
+`workflows/activity-executions:view` and
+`workflows/definitions/versions:revert`. It creates and runs temporary published definitions. Credentials
 remain in memory; temporary definitions are deleted in its cleanup handler.

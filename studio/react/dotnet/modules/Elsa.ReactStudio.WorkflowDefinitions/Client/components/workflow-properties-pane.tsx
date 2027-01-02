@@ -14,10 +14,12 @@ import { Field } from "@elsa-workflows/react-studio-ui/common/field";
 import { KeyValueTable } from "@elsa-workflows/react-studio-ui/common/key-value-table";
 import { SimpleSelect } from "@elsa-workflows/react-studio-ui/common/simple-select";
 import { Timestamp } from "@elsa-workflows/react-studio-ui/common/timestamp";
-import { useActivationStrategies, useIncidentStrategies, useLogPersistenceStrategies, useWorkflowCommitStrategies } from "@elsa-workflows/react-studio-api-client/hooks/descriptors";
+import { useActivationStrategies, useIncidentStrategies, useWorkflowCommitStrategies } from "@elsa-workflows/react-studio-api-client/hooks/descriptors";
 import { useExtensions } from "@elsa-workflows/react-studio-ui/runtime/module-registry";
 import { useWorkflowEditor } from "../editor-context";
 import { InputsOutputsTab } from "./inputs-outputs-tab";
+import { LogPersistenceField } from "./log-persistence-field";
+import { defaultLogPersistenceRule } from "./log-persistence-settings";
 import { VariablesTab } from "./variables-tab";
 import { VersionsTab } from "./versions-tab";
 
@@ -56,11 +58,10 @@ function PropertiesTab() {
   const { definition, updateDefinition, readOnly } = useWorkflowEditor();
   const activation = useActivationStrategies();
   const incidents = useIncidentStrategies();
-  const logPersistence = useLogPersistenceStrategies();
   const commit = useWorkflowCommitStrategies();
   const options = definition.options ?? {};
   // Start open when a strategy is already set, so existing configuration isn't hidden.
-  const hasRuntimeStrategy = !!(options.activationStrategyType || options.incidentStrategyType || options.logPersistenceStrategyType || options.commitStrategyName);
+  const hasRuntimeStrategy = !!(options.activationStrategyType || options.incidentStrategyType || defaultLogPersistenceRule(definition.customProperties) || options.commitStrategyName);
   const setOption = (patch: Record<string, unknown>) => updateDefinition((d) => ({ options: { ...d.options, ...patch } }));
   const strategyOptions = (items: { typeName?: string; name?: string; displayName: string }[]) =>
     items.map((i) => ({ value: (i.typeName ?? i.name)!, label: i.displayName }));
@@ -104,16 +105,7 @@ function PropertiesTab() {
             <Field htmlFor={`${id}-incident`} label={_t("Incident strategy")}>
               <SimpleSelect id={`${id}-incident`} value={options.incidentStrategyType} allowEmpty disabled={readOnly} options={strategyOptions(incidents.items)} onChange={(v) => setOption({ incidentStrategyType: v })} />
             </Field>
-            <Field htmlFor={`${id}-logs`} label={_t("Log persistence strategy")}>
-              <SimpleSelect
-                id={`${id}-logs`}
-                value={typeof options.logPersistenceStrategyType === "string" ? options.logPersistenceStrategyType : undefined}
-                allowEmpty
-                disabled={readOnly}
-                options={strategyOptions(logPersistence.items)}
-                onChange={(v) => setOption({ logPersistenceStrategyType: v })}
-              />
-            </Field>
+            <LogPersistenceField id={`${id}-logs`} />
             <Field htmlFor={`${id}-commit`} label={_t("Commit strategy")}>
               <SimpleSelect id={`${id}-commit`} value={options.commitStrategyName} allowEmpty disabled={readOnly} options={strategyOptions(commit.items)} onChange={(v) => setOption({ commitStrategyName: v })} />
             </Field>
