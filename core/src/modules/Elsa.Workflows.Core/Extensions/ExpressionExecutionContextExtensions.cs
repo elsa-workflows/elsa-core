@@ -394,7 +394,10 @@ public static class ExpressionExecutionContextExtensions
         }
     }
 
-    private static JsonSerializerOptions GetSerializerOptions(ExpressionExecutionContext context)
+    /// <summary>
+    /// Returns the host's serializer options, including converters added by <see cref="ISerializationOptionsConfigurator"/>, prepared for value conversion.
+    /// </summary>
+    internal static JsonSerializerOptions GetSerializerOptions(ExpressionExecutionContext context)
     {
         return context.GetRequiredService<IJsonSerializer>().GetOptions().CloneForValueConversion();
     }
