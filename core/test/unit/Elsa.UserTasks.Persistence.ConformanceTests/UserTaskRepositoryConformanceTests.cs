@@ -233,6 +233,50 @@ public abstract class UserTaskRepositoryConformanceTests(UserTaskStoreFixture fi
     }
 
     [ConformanceFact]
+    public async Task SafeSearchByTitleSummaryReferenceAndTaskTypeIgnoresCase()
+    {
+        await ActivateAsync();
+        var subject = Subject();
+
+        var titled = CreateTask(subject, title: "Approve invoice");
+        titled.Summary = "Waiting on the reviewer";
+        await Repository.AddProjectionAsync(titled);
+
+        var summarized = CreateTask(subject, title: "Packet review");
+        summarized.Summary = "Please approve the packet";
+        await Repository.AddProjectionAsync(summarized);
+
+        var referenced = CreateTask(subject, title: "Packet review");
+        referenced.Summary = "Waiting on the reviewer";
+        referenced.Reference = "INV-APPROVE-1";
+        await Repository.AddProjectionAsync(referenced);
+
+        var typed = CreateTask(subject, title: "Packet review");
+        typed.Summary = "Waiting on the reviewer";
+        typed.TaskType = "ApproveStep";
+        await Repository.AddProjectionAsync(typed);
+
+        var other = CreateTask(subject, title: "Reject expense");
+        other.Summary = "Waiting on the reviewer";
+        other.Reference = "INV-9";
+        other.TaskType = "RejectStep";
+        await Repository.AddProjectionAsync(other);
+
+        foreach (var term in new[] { "approve", "APPROVE" })
+        {
+            var page = await Repository.QueryAsync(Query(includeTotalCount: true) with
+            {
+                Search = term
+            });
+
+            Assert.Equal(4, page.TotalCount);
+            Assert.Equal(
+                new[] { titled.Id, summarized.Id, referenced.Id, typed.Id }.Order(StringComparer.Ordinal),
+                page.Items.Select(x => x.Id).Order(StringComparer.Ordinal));
+        }
+    }
+
+    [ConformanceFact]
     public async Task ScopeAndExclusionApplyBeforeTotalsCursorsAndPageLimits()
     {
         await ActivateAsync();
