@@ -91,7 +91,8 @@ Once signed in:
 
 1. **Dashboard** shows throughput and status for the connected server.
 2. **Workflows → Definitions** lists what exists. Use **New workflow** in the sidebar to create one,
-   choosing a flowchart, sequence or state machine.
+   choosing a flowchart, sequence or state machine. The dialog warns you when the name is already in
+   use, but does not stop you from creating the workflow.
 3. Build the workflow in the [designer](designer.md), then **Publish** it.
 4. **Run** it from the editor header, and follow the run under **Workflows → Instances**.
 
