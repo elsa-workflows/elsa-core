@@ -11,6 +11,10 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <!-- GHSA-jhxf-6qff-p2jg: CShells brings System.Text.Json 10.0.1 transitively; reference it directly so the 10.0.16 pin applies. -->
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
+  <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)../SOURCE-NOTICE.md" Pack="true" PackagePath="/SOURCE-NOTICE.md" />
     <None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="/README.md" />
   </ItemGroup>
