@@ -5,6 +5,7 @@ namespace Elsa.Workflows;
 /// </summary>
 public partial class WorkflowExecutionContext
 {
+    private readonly object _cancellationLock = new();
     private ICollection<CancellationTokenSource> _cancellationTokenSources = new List<CancellationTokenSource>();
     private ICollection<CancellationTokenRegistration> _cancellationRegistrations = new List<CancellationTokenRegistration>();
 
@@ -20,10 +21,17 @@ public partial class WorkflowExecutionContext
     /// </summary>
     public void Cancel()
     {
-        foreach (var source in _cancellationTokenSources)
+        CancellationTokenSource[] sources;
+        lock (_cancellationLock)
+        {
+            sources = _cancellationTokenSources.ToArray();
+            _cancellationTokenSources.Clear();
+        }
+
+        foreach (var source in sources)
+        {
             source.Cancel();
-        
-        _cancellationTokenSources.Clear();
+        }
     }
     
     /// <summary>
@@ -51,6 +59,8 @@ public partial class WorkflowExecutionContext
         TransitionTo(WorkflowSubStatus.Cancelled);
         
         foreach (var registration in _cancellationRegistrations)
+        {
             registration.Dispose();
+        }
     }
 }
