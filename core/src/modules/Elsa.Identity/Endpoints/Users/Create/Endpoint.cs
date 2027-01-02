@@ -1,6 +1,7 @@
 using Elsa.Authorization;
 using Elsa.Abstractions;
 using Elsa.Identity.Contracts;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
 using Elsa.Identity.Permissions;
 using Elsa.Workflows.Exceptions;
@@ -40,7 +41,7 @@ internal class Create(IUserManager userManager, IRoleAuthorizationService roleAu
                 request.Roles,
                 cancellationToken);
         }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+        catch (DuplicateIdentityException)
         {
             await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
             return;

@@ -2,12 +2,16 @@ using Dapper;
 using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.HostedServices;
 using Elsa.Identity.Models;
 using Elsa.Identity.Options;
+using Elsa.Identity.Providers;
+using Elsa.Identity.Services;
 using Elsa.Persistence.Dapper.Modules.Identity.Records;
 using Elsa.Persistence.Dapper.Modules.Identity.Stores;
 using Elsa.Persistence.Dapper.Services;
+using Elsa.Workflows;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -204,9 +208,27 @@ public sealed class DapperRoleStoreTests : IDisposable
         using (_tenantAccessor.PushContext(TenantB()))
             exception = await Record.ExceptionAsync(() => _store.SaveAsync(Role("admin", "admin", "perm-b")));
 
-        var invalidOperation = Assert.IsType<InvalidOperationException>(exception);
-        Assert.Contains("another tenant", invalidOperation.Message, StringComparison.Ordinal);
+        var duplicate = Assert.IsType<DuplicateIdentityException>(exception);
+        Assert.Contains("another tenant", duplicate.Message, StringComparison.Ordinal);
         Assert.Equal([("admin", "admin", "perm-a-updated", "tenant-a")], LoadRoles());
+    }
+
+    [Fact]
+    public async Task CreateRoleWithIdOwnedByAnotherTenantThrowsDuplicateIdentityException()
+    {
+        using (_tenantAccessor.PushContext(TenantA()))
+            await _store.SaveAsync(Role("shared-role-id", "Operators A", "perm-a"));
+
+        DuplicateIdentityException exception;
+        using (_tenantAccessor.PushContext(TenantB()))
+        {
+            var manager = new RoleManager(_store, new StoreBasedRoleProvider(_store), _tenantAccessor, new GuidIdentityGenerator());
+            exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
+                manager.CreateRoleAsync("Operators B", ["perm-b"], "shared-role-id"));
+        }
+
+        Assert.Contains("another tenant", exception.Message, StringComparison.Ordinal);
+        Assert.Equal([("shared-role-id", "Operators A", "perm-a", "tenant-a")], LoadRoles());
     }
 
     [Fact]
@@ -223,9 +245,9 @@ public sealed class DapperRoleStoreTests : IDisposable
         using (_tenantAccessor.PushContext(TenantB()))
             exception = await Record.ExceptionAsync(() => _store.SaveAsync(Role("admin", "admin", "perm-b")));
 
-        var invalidOperation = Assert.IsType<InvalidOperationException>(exception);
-        Assert.Contains("tenant-agnostic ('*')", invalidOperation.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("another tenant", invalidOperation.Message, StringComparison.Ordinal);
+        var duplicate = Assert.IsType<DuplicateIdentityException>(exception);
+        Assert.Contains("tenant-agnostic ('*')", duplicate.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("another tenant", duplicate.Message, StringComparison.Ordinal);
         Assert.Equal([("admin", "admin", "perm-star", Tenant.AgnosticTenantId)], LoadRoles());
     }
 

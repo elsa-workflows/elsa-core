@@ -1,6 +1,7 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
 using Elsa.Identity.Services;
 using Elsa.Testing.Shared.Multitenancy;
@@ -20,7 +21,7 @@ public class MemoryApplicationStoreUniquenessTests
         var store = CreateStore("tenant-a");
         await store.SaveAsync(CreateApplication("app-1", "Studio", "client-1", "tenant-a"));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateApplication("app-2", "Studio", "client-2", "tenant-a")));
 
         Assert.Contains("already exists", exception.Message);
@@ -36,7 +37,7 @@ public class MemoryApplicationStoreUniquenessTests
         var store = CreateStore("tenant-a");
         await store.SaveAsync(CreateApplication("app-1", "Studio", "client-1", "tenant-a"));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateApplication("app-2", "Designer", "client-1", "tenant-a")));
 
         Assert.Contains("already exists", exception.Message);
@@ -80,7 +81,7 @@ public class MemoryApplicationStoreUniquenessTests
         await store.SaveAsync(CreateApplication("app-1", "Studio", "client-1", "tenant-a"));
         await store.SaveAsync(CreateApplication("app-2", "Designer", "client-2", "tenant-a"));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateApplication("app-2", "Studio", "client-2", "tenant-a")));
 
         Assert.Contains("already exists", exception.Message);
@@ -93,7 +94,7 @@ public class MemoryApplicationStoreUniquenessTests
         var store = CreateStore("tenant-a");
         await store.SaveAsync(CreateApplication("app-1", "Studio", "client-1", tenantId: null));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateApplication("app-2", "Studio", "client-2", tenantId: null)));
 
         Assert.Contains("already exists", exception.Message);
@@ -107,7 +108,7 @@ public class MemoryApplicationStoreUniquenessTests
         backing.Save(CreateApplication("app-1", "Studio", "client-1", tenantId: null), x => x.Id);
         var store = new MemoryApplicationStore(backing, new TestTenantAccessor(Tenant.DefaultTenantId));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateApplication("app-2", "Studio", "client-2", Tenant.DefaultTenantId)));
 
         Assert.Contains("already exists", exception.Message);

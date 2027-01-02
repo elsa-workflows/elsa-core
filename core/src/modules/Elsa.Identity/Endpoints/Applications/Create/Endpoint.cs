@@ -3,7 +3,9 @@ using Elsa.Abstractions;
 using Elsa.Common.Multitenancy;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
+using Elsa.Identity.Services;
 using Elsa.Workflows;
 using Elsa.Workflows.Exceptions;
 using JetBrains.Annotations;
@@ -43,12 +45,25 @@ internal class Create(
         }
 
         var name = request.Name.Trim();
-        if (await FindSameNamedApplicationAsync(name, cancellationToken) is not null)
+
+        try
+        {
+            await IdentityNameUniqueness.EnsureApplicationNameAvailableAsync(applicationStore, tenantAccessor, name, cancellationToken);
+            var response = await CreateApplicationAsync(request, name, cancellationToken);
+            await Send.OkAsync(response, cancellationToken);
+        }
+        catch (DuplicateIdentityException)
         {
             await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
-            return;
         }
+        catch (UniqueKeyConstraintViolationException)
+        {
+            await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
+        }
+    }
 
+    private async Task<Response> CreateApplicationAsync(Request request, string name, CancellationToken cancellationToken)
+    {
         var id = identityGenerator.GenerateId();
         var clientId = await clientIdGenerator.GenerateAsync(cancellationToken);
         var clientSecret = secretGenerator.Generate();
@@ -68,25 +83,12 @@ internal class Create(
             Roles = request.Roles ?? new List<string>()
         };
 
-        try
-        {
-            await applicationStore.SaveAsync(application, cancellationToken);
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase))
-        {
-            await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
-            return;
-        }
-        catch (UniqueKeyConstraintViolationException)
-        {
-            await Send.ErrorsAsync(StatusCodes.Status409Conflict, cancellationToken);
-            return;
-        }
+        await applicationStore.SaveAsync(application, cancellationToken);
 
-        var response = new Response(
-            id, 
-            application.Name, 
-            application.Roles, 
+        return new Response(
+            id,
+            application.Name,
+            application.Roles,
             clientId,
             clientSecret,
             apiKey,
@@ -94,22 +96,5 @@ internal class Create(
             hashedApiKey.EncodeSalt(),
             hashedClientSecret.EncodeSecret(),
             hashedClientSecret.EncodeSalt());
-        
-        await Send.OkAsync(response, cancellationToken);
-    }
-
-    /// <summary>
-    /// Finds an application whose name matches <paramref name="name"/> exactly and would collide with the
-    /// application being created. A named tenant sees its own rows and <c>*</c> rows. Creating a <c>*</c>
-    /// application looks across every tenant.
-    /// </summary>
-    private async Task<Application?> FindSameNamedApplicationAsync(string name, CancellationToken cancellationToken)
-    {
-        var applications = await applicationStore.FindManyAsync(new ApplicationFilter
-        {
-            Name = name,
-            TenantAgnostic = tenantAccessor.TenantId == Tenant.AgnosticTenantId
-        }, cancellationToken);
-        return applications.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
     }
 }

@@ -2,6 +2,7 @@ using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Contracts;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
 
 namespace Elsa.Identity.Services;
@@ -86,7 +87,7 @@ public class MemoryRoleStore : IRoleStore, IRoleStoreWithAtomicDelete
         var existing = _store.Find(x => x.Id == role.Id);
         if (existing is not null && !CanReplace(existing, role))
         {
-            throw new InvalidOperationException(
+            throw new DuplicateIdentityException(
                 $"A role already exists with ID '{role.Id}' in tenant '{existing.TenantId}'.");
         }
     }

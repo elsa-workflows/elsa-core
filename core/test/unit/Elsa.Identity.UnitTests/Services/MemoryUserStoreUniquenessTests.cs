@@ -1,6 +1,7 @@
 using Elsa.Common.Multitenancy;
 using Elsa.Common.Services;
 using Elsa.Identity.Entities;
+using Elsa.Identity.Exceptions;
 using Elsa.Identity.Models;
 using Elsa.Identity.Services;
 using Elsa.Testing.Shared.Multitenancy;
@@ -19,7 +20,7 @@ public class MemoryUserStoreUniquenessTests
         var store = CreateStore("tenant-a");
         await store.SaveAsync(CreateUser("user-1", "alice", "tenant-a"));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateUser("user-2", "alice", "tenant-a")));
 
         Assert.Contains("already exists", exception.Message);
@@ -60,7 +61,7 @@ public class MemoryUserStoreUniquenessTests
         await store.SaveAsync(CreateUser("user-1", "alice", "tenant-a"));
         await store.SaveAsync(CreateUser("user-2", "bob", "tenant-a"));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateUser("user-2", "alice", "tenant-a")));
 
         Assert.Contains("already exists", exception.Message);
@@ -73,7 +74,7 @@ public class MemoryUserStoreUniquenessTests
         var store = CreateStore("tenant-a");
         await store.SaveAsync(CreateUser("user-1", "alice", tenantId: null));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateUser("user-2", "alice", tenantId: null)));
 
         Assert.Contains("already exists", exception.Message);
@@ -87,7 +88,7 @@ public class MemoryUserStoreUniquenessTests
         backing.Save(CreateUser("user-1", "alice", tenantId: null), x => x.Id);
         var store = new MemoryUserStore(backing, new TestTenantAccessor(Tenant.DefaultTenantId));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<DuplicateIdentityException>(() =>
             store.SaveAsync(CreateUser("user-2", "alice", Tenant.DefaultTenantId)));
 
         Assert.Contains("already exists", exception.Message);
