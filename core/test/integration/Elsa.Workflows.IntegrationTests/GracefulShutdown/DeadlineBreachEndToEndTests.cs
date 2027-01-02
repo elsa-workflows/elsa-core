@@ -13,8 +13,8 @@ namespace Elsa.Workflows.IntegrationTests.GracefulShutdown;
 
 /// <summary>
 /// End-to-end test for the drain orchestrator's deadline-breach path against a real workflow execution. A workflow
-/// containing a slow activity is started on a background task; the orchestrator is invoked mid-flight with a
-/// sub-activity-duration deadline; the test asserts the drain-cancelled workflow stays
+/// containing a gated activity is started on a background task; the orchestrator is invoked while that activity
+/// is still held; the test asserts the drain-cancelled workflow stays
 /// <see cref="WorkflowStatus.Finished"/> / <see cref="WorkflowSubStatus.Cancelled"/> and a
 /// <c>WorkflowInterrupted</c> forensic log entry is written.
 ///
@@ -36,7 +36,7 @@ public class DeadlineBreachEndToEndTests
             .ConfigureElsa(elsa => elsa
                 .UseWorkflowRuntime(runtime => runtime.ConfigureGracefulShutdown(o =>
                 {
-                    // Sub-activity-duration deadline forces the orchestrator down the deadline-breach path.
+                    // Short deadline; the activity is held until cancelled, so the wait phase always expires.
                     o.DrainDeadline = TimeSpan.FromMilliseconds(50);
                     o.IngressPauseTimeout = TimeSpan.FromMilliseconds(50);
                 })))
@@ -48,29 +48,55 @@ public class DeadlineBreachEndToEndTests
     [Fact(DisplayName = "Drain deadline breach leaves a Finished/Cancelled instance as-is with a WorkflowInterrupted log entry and does not requeue it")]
     public async Task DeadlineBreachLeavesFinishedCancelledAndDoesNotRequeue()
     {
+        // Arrange
         await _services.PopulateRegistriesAsync();
 
         var activityState = new ObservableActivityState();
         var workflow = new TestWorkflow(builder => builder.Root = new ObservableActivity
         {
             State = activityState,
-            DelayMs = 500,
         });
 
-        // Start the workflow on a background task — its activity runs for ~500 ms.
         var workflowTask = Task.Run(() => _workflowRunner.RunAsync(workflow));
+        DrainOutcome outcome;
+        try
+        {
+            // Act
+            // Started sits inside try/finally so a timeout still releases Hold.
+            await activityState.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-        // Wait until the activity has actually started executing.
-        await activityState.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            var handle = Assert.Single(_services.GetRequiredService<IExecutionCycleRegistry>().ListActiveCycles());
+            var drainTask = _orchestrator.DrainAsync(DrainTrigger.HostStopSignal);
 
-        // Trigger drain mid-flight: 50 ms deadline, 500 ms activity → guaranteed deadline breach.
-        var outcome = await _orchestrator.DrainAsync(DrainTrigger.HostStopSignal);
+            // Keep Hold gated until TryCancel has recorded, then release so the runner can
+            // commit Cancelled during drain Phase B. Completing Hold from the execution token
+            // can dispose the cycle during TryCancel's callback and drop the force-cancel count.
+            using (var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            {
+                while (!handle.IsCancelled)
+                {
+                    timeoutCts.Token.ThrowIfCancellationRequested();
+                    await Task.Delay(1, timeoutCts.Token);
+                }
+            }
 
-        // Wait for the workflow runner to fully unwind.
-        try { await workflowTask.WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (Exception ex) when (!ex.IsFatal()) { /* runner may complete normally or surface OCE; either is acceptable */ }
+            activityState.Hold.TrySetCanceled();
+            outcome = await drainTask;
+        }
+        finally
+        {
+            activityState.Hold.TrySetCanceled();
+            try
+            {
+                await workflowTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                // Runner may complete normally or surface OCE; either is acceptable.
+            }
+        }
 
-        // Drain reports a deadline breach with exactly one force-cancelled execution cycle.
+        // Assert
         Assert.Equal(DrainResult.DeadlineExceeded, outcome.OverallResult);
         Assert.Equal(1, outcome.ExecutionCyclesForceCancelledCount);
         Assert.Single(outcome.ForceCancelledInstanceIds);
@@ -142,16 +168,25 @@ public sealed class ObservableActivityState
     public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource CompletedNaturally { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// When <see cref="ObservableActivity.State"/> is set, the activity waits on this instead of
+    /// <see cref="ObservableActivity.DelayMs"/>. The test completes it after TryCancel has recorded
+    /// the force-cancel (or if startup fails) so the cycle cannot dispose during TryCancel.
+    /// </summary>
+    public TaskCompletionSource Hold { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
 /// <summary>
-/// A test activity that delays for a configurable duration while observing its <see cref="ActivityExecutionContext.CancellationToken"/>.
-/// Emits <see cref="ObservableActivityState.Started"/> on entry and either <see cref="ObservableActivityState.Cancelled"/>
-/// or <see cref="ObservableActivityState.CompletedNaturally"/> at exit.
+/// A test activity that waits while observing its <see cref="ActivityExecutionContext.CancellationToken"/>.
+/// With <see cref="State"/> set it waits on <see cref="ObservableActivityState.Hold"/>; otherwise it delays
+/// for <see cref="DelayMs"/> milliseconds. Emits <see cref="ObservableActivityState.Started"/> on entry
+/// and either <see cref="ObservableActivityState.Cancelled"/> or
+/// <see cref="ObservableActivityState.CompletedNaturally"/> at exit.
 /// </summary>
 public class ObservableActivity : CodeActivity
 {
-    /// <summary>Delay in milliseconds — using <c>int</c> so the activity remains serializable.</summary>
+    /// <summary>Delay in milliseconds — using <c>int</c> so the activity remains serializable. Used when <see cref="State"/> is null.</summary>
     public int DelayMs { get; set; }
 
     /// <summary>Out-of-band signalling channel for the test (set by the test before scheduling).</summary>
@@ -162,7 +197,18 @@ public class ObservableActivity : CodeActivity
         State?.Started.TrySetResult();
         try
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(DelayMs), context.CancellationToken);
+            if (State is not null)
+            {
+                // Do not observe the execution token. Completing here from that token would
+                // unwind the cycle during TryCancel's callback, before the force-cancel is
+                // recorded. The test releases Hold only after TryCancel has recorded.
+                await State.Hold.Task;
+            }
+            else
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(DelayMs), context.CancellationToken);
+            }
+
             State?.CompletedNaturally.TrySetResult();
         }
         catch (OperationCanceledException)
