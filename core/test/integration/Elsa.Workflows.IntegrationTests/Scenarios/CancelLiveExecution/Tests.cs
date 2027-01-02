@@ -9,6 +9,8 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Activities;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Services;
+using Elsa.Workflows.State;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 
@@ -17,14 +19,17 @@ namespace Elsa.Workflows.IntegrationTests.Scenarios.CancelLiveExecution;
 /// <summary>
 /// Cancelling a running instance through the client stops the in-flight execution (issue #9691).
 /// </summary>
+[Collection(nameof(CancelLiveExecution))]
 public class Tests(ITestOutputHelper output) : IAsyncLifetime
 {
     private readonly IServiceProvider _services = new TestApplicationBuilder(output)
         .AddActivitiesFrom<GatedWaitActivity>()
+        .AddActivitiesFrom<TokenIgnoringGatedActivity>()
         .AddWorkflow<GatedWaitWorkflow>()
         .AddWorkflow<GatedChildWorkflow>()
         .AddWorkflow<ExecuteGatedChildWorkflow>()
         .AddWorkflow<SuspendedCancelWorkflow>()
+        .AddWorkflow<TokenIgnoringGatedWorkflow>()
         .Build();
 
     public Task InitializeAsync() => _services.PopulateRegistriesAsync();
@@ -113,6 +118,43 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(WorkflowSubStatus.Cancelled, state.SubStatus);
     }
 
+    [Fact(DisplayName = "CancelAsync of a token-ignoring in-flight instance persists Cancelled after the cycle unwinds past the settle bound")]
+    public async Task CancelAsync_TokenIgnoringInFlight_PersistsCancelledAfterUnwind()
+    {
+        // Arrange
+        TokenIgnoringGatedActivity.Reset();
+        var canceler = _services.GetRequiredService<LiveExecutionCanceler>();
+        canceler.SettleTimeout = TimeSpan.FromMilliseconds(50);
+        try
+        {
+            var runtime = _services.GetRequiredService<IWorkflowRuntime>();
+            var client = await runtime.CreateClientAsync();
+            var run = client.CreateAndRunInstanceAsync(new()
+            {
+                WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(nameof(TokenIgnoringGatedWorkflow), VersionOptions.Published)
+            });
+            await TokenIgnoringGatedActivity.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // Act: CancelAsync returns while the activity is still ignoring its token.
+            await client.CancelAsync();
+            Assert.False(TokenIgnoringGatedActivity.Released.Task.IsCompleted);
+            var pending = await client.ExportStateAsync();
+            Assert.Equal(WorkflowStatus.Running, pending.Status);
+
+            TokenIgnoringGatedActivity.Released.TrySetResult();
+            await AwaitRunAsync(run);
+
+            // Assert: the timeout continuation persisted Cancelled once the cycle unwound.
+            var state = await WaitForCancelledAsync(client);
+            Assert.Equal(WorkflowStatus.Finished, state.Status);
+            Assert.Equal(WorkflowSubStatus.Cancelled, state.SubStatus);
+        }
+        finally
+        {
+            TokenIgnoringGatedActivity.Released.TrySetResult();
+        }
+    }
+
     private static async Task AwaitRunAsync(Task<RunWorkflowInstanceResponse> run)
     {
         try
@@ -123,6 +165,23 @@ public class Tests(ITestOutputHelper output) : IAsyncLifetime
         {
             // A token-honouring live run surfaces cancellation after Cancel().
         }
+    }
+
+    private static async Task<WorkflowState> WaitForCancelledAsync(IWorkflowClient client)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            var state = await client.ExportStateAsync();
+            if (state is { Status: WorkflowStatus.Finished, SubStatus: WorkflowSubStatus.Cancelled })
+            {
+                return state;
+            }
+
+            await Task.Delay(20);
+        }
+
+        return await client.ExportStateAsync();
     }
 }
 
@@ -177,3 +236,35 @@ public class SuspendedCancelWorkflow : WorkflowBase
 {
     protected override void Build(IWorkflowBuilder builder) => builder.Root = new Event("cancel-live-go");
 }
+
+/// <summary>
+/// Signals start, then ignores its activity token until the test releases it.
+/// </summary>
+public class TokenIgnoringGatedActivity : CodeActivity
+{
+    public static TaskCompletionSource Started { get; private set; } = CreateGate();
+    public static TaskCompletionSource Released { get; private set; } = CreateGate();
+
+    public static void Reset()
+    {
+        Started = CreateGate();
+        Released = CreateGate();
+    }
+
+    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
+    {
+        Started.TrySetResult();
+        await Released.Task;
+    }
+
+    private static TaskCompletionSource CreateGate() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+}
+
+public class TokenIgnoringGatedWorkflow : WorkflowBase
+{
+    protected override void Build(IWorkflowBuilder builder) => builder.Root = new TokenIgnoringGatedActivity();
+}
+
+[CollectionDefinition(nameof(CancelLiveExecution), DisableParallelization = true)]
+public class CancelLiveExecutionCollection;

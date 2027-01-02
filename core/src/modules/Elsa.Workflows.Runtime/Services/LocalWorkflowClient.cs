@@ -10,6 +10,7 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Options;
 using Elsa.Workflows.Runtime.Exceptions;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Services;
 using Elsa.Workflows.State;
 using Microsoft.Extensions.Logging;
 
@@ -28,7 +29,7 @@ public class LocalWorkflowClient(
     WorkflowStateMapper workflowStateMapper,
     ILogger<LocalWorkflowClient> logger,
     IWorkflowExecutionGuard? workflowExecutionGuard = null,
-    IExecutionCycleRegistry? executionCycleRegistry = null) : IWorkflowClient
+    LiveExecutionCanceler? liveExecutionCanceler = null) : IWorkflowClient
 {
     private static readonly Dictionary<string, PendingStartLock> PendingStartLocks = new(StringComparer.Ordinal);
 
@@ -41,8 +42,8 @@ public class LocalWorkflowClient(
     {
     }
 
-    /// <summary>Retains the constructor that supplies an admission guard but not an execution-cycle registry.</summary>
-    [Obsolete("Use the constructor that accepts IExecutionCycleRegistry.")]
+    /// <summary>Retains the constructor that supplies an admission guard but not a live-execution canceler.</summary>
+    [Obsolete("Use the constructor that accepts LiveExecutionCanceler.")]
     public LocalWorkflowClient(string workflowInstanceId, IWorkflowInstanceManager workflowInstanceManager,
         IWorkflowDefinitionService workflowDefinitionService, IWorkflowRunner workflowRunner, IWorkflowCanceler workflowCanceler,
         IWorkflowActivationGate workflowActivationGate, WorkflowStateMapper workflowStateMapper, ILogger<LocalWorkflowClient> logger,
@@ -224,16 +225,10 @@ public class LocalWorkflowClient(
             return;
         }
 
-        var liveCancel = await TryCancelLiveExecutionAsync(cancellationToken);
-        if (liveCancel == LiveCancelResult.Unsettled)
+        if (liveExecutionCanceler is not null)
         {
-            return;
-        }
-
-        if (liveCancel == LiveCancelResult.Settled)
-        {
-            workflowInstance = await GetWorkflowInstanceAsync(cancellationToken);
-            if (workflowInstance.Status != WorkflowStatus.Running)
+            var liveCancel = await liveExecutionCanceler.CancelAsync(workflowInstanceId, cancellationToken);
+            if (liveCancel != LiveExecutionCanceler.Outcome.NoLiveCycle)
             {
                 return;
             }
@@ -243,58 +238,6 @@ public class LocalWorkflowClient(
         using var executionScope = WorkflowExecutionScope.Begin(workflowInstance.Id);
         var workflowState = await workflowCanceler.CancelWorkflowAsync(workflowGraph, workflowInstance.WorkflowState, cancellationToken);
         await workflowInstanceManager.SaveAsync(workflowState, cancellationToken);
-    }
-
-    /// <summary>
-    /// Cancels in-flight execution cycles for this instance on this node.
-    /// A token-honouring live run does not commit after <see cref="ExecutionCycleHandle.TryCancel"/> (the drain
-    /// path relies on that), so after the cycle unwinds the caller still persists cancelled state from the stored
-    /// snapshot. If the wait times out, the live run still owns the outcome and this method must not persist.
-    /// </summary>
-    private async Task<LiveCancelResult> TryCancelLiveExecutionAsync(CancellationToken cancellationToken)
-    {
-        if (executionCycleRegistry is null)
-        {
-            return LiveCancelResult.None;
-        }
-
-        var cancelled = new List<ExecutionCycleHandle>();
-        foreach (var cycle in executionCycleRegistry.ListActiveCycles())
-        {
-            if (cycle.WorkflowInstanceId == workflowInstanceId && cycle.TryCancel())
-            {
-                cancelled.Add(cycle);
-            }
-        }
-
-        if (cancelled.Count == 0)
-        {
-            return LiveCancelResult.None;
-        }
-
-        foreach (var handle in cancelled)
-        {
-            try
-            {
-                await handle.Disposed.WaitAsync(LiveCancelSettleTimeout, cancellationToken);
-            }
-            catch (TimeoutException)
-            {
-                logger.LogDebug("Live execution of workflow instance {WorkflowInstanceId} did not unwind within {Timeout}; stored state follows the live run.", workflowInstanceId, LiveCancelSettleTimeout);
-                return LiveCancelResult.Unsettled;
-            }
-        }
-
-        return LiveCancelResult.Settled;
-    }
-
-    private static readonly TimeSpan LiveCancelSettleTimeout = TimeSpan.FromSeconds(5);
-
-    private enum LiveCancelResult
-    {
-        None,
-        Settled,
-        Unsettled
     }
 
     /// <inheritdoc />

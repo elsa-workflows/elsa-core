@@ -259,6 +259,7 @@ public class WorkflowRuntimeFeature : IShellFeature, IPostConfigureShellServices
                 shellName: sp.GetService<CShells.ShellSettings>()?.Id))
             .AddSingleton<IIngressSourceRegistry, IngressSourceRegistry>()
             .AddSingleton<IExecutionCycleRegistry, ExecutionCycleRegistry>()
+            .AddSingleton<LiveExecutionCanceler>()
             .AddSingleton(sp => new Lazy<IEnumerable<IIngressSource>>(sp.GetServices<IIngressSource>))
             .AddSingleton<IDrainOrchestrator, DrainOrchestrator>()
             .AddScoped<IWorkflowRuntimeAdminService, WorkflowRuntimeAdminService>()

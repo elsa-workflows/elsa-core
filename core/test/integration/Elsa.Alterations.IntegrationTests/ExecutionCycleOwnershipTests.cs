@@ -9,6 +9,7 @@ using Elsa.Workflows.Activities;
 using Elsa.Workflows.CommitStates;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Services;
 using Elsa.Workflows.State;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -52,7 +53,8 @@ public class ExecutionCycleOwnershipTests(ITestOutputHelper output)
         });
         var commit = new CapturingCommit(services.GetRequiredService<ICommitStateHandler>(), registry);
         var runner = new DefaultAlterationRunner(runtime, services.GetRequiredService<IWorkflowExecutionPipeline>(),
-            definitions, extractor, commit, services.GetRequiredService<ISystemClock>(), services, registry);
+            definitions, extractor, commit, services.GetRequiredService<ISystemClock>(), services,
+            services.GetRequiredService<LiveExecutionCanceler>());
 
         var run = runner.RunAsync(state.Id, Array.Empty<IAlteration>());
         ExecutionCycleHandle? handle = null;

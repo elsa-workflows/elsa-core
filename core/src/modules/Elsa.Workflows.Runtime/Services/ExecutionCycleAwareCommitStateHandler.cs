@@ -1,6 +1,7 @@
 using Elsa.Workflows.CommitStates;
 using Elsa.Workflows.Runtime.Middleware.Workflows;
 using Elsa.Workflows.State;
+using IExecutionCycleRegistry = Elsa.Workflows.Runtime.IExecutionCycleRegistry;
 
 namespace Elsa.Workflows.Runtime.Services;
 
@@ -24,6 +25,34 @@ public sealed class ExecutionCycleAwareCommitStateHandler : ICommitStateHandler
         IsInterrupted(workflowExecutionContext) ? Task.CompletedTask : _inner.CommitAsync(workflowExecutionContext, workflowState, cancellationToken);
 
     // Once a host-stop drain has persisted the instance for the next start, the cycle it cut off must not overwrite that.
-    private static bool IsInterrupted(WorkflowExecutionContext context) =>
-        context.TransientProperties.TryGetValue(ExecutionCycleTrackingMiddleware.ExecutionCycleHandleKey, out var value) && value is ExecutionCycleHandle { IsInterrupted: true };
+    // An inline child has its own execution-cycle handle. If that handle was not interrupted but the parent cycle was
+    // (the parent Cancel() linked into the child), drop the child's commit so it is not stored as Cancelled.
+    private static bool IsInterrupted(WorkflowExecutionContext context)
+    {
+        if (context.TransientProperties.TryGetValue(ExecutionCycleTrackingMiddleware.ExecutionCycleHandleKey, out var value) && value is ExecutionCycleHandle { IsInterrupted: true })
+        {
+            return true;
+        }
+
+        if (context.ParentWorkflowInstanceId is not { } parentId)
+        {
+            return false;
+        }
+
+        var registry = context.GetService<IExecutionCycleRegistry>();
+        if (registry is null)
+        {
+            return false;
+        }
+
+        foreach (var cycle in registry.ListActiveCycles())
+        {
+            if (cycle.WorkflowInstanceId == parentId && cycle.IsInterrupted)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

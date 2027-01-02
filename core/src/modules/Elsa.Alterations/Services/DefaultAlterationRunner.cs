@@ -9,6 +9,7 @@ using Elsa.Workflows.CommitStates;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Pipelines.WorkflowExecution;
 using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Services;
 using Microsoft.Extensions.Logging;
 
 namespace Elsa.Alterations.Services;
@@ -22,11 +23,14 @@ public class DefaultAlterationRunner(
     ICommitStateHandler commitStateHandler,
     ISystemClock systemClock,
     IServiceProvider serviceProvider,
-    IExecutionCycleRegistry? executionCycleRegistry = null)
+    LiveExecutionCanceler? liveExecutionCanceler = null)
     : IAlterationRunner
 {
-    /// <summary>Retains the constructor that does not take an execution-cycle registry.</summary>
-    [Obsolete("Use the constructor that accepts IExecutionCycleRegistry.")]
+    /// <summary>
+    /// Retains the constructor that does not take a live-execution canceler.
+    /// Live-cycle cancel is skipped; only the snapshot Cancel alteration path remains.
+    /// </summary>
+    [Obsolete("Use the constructor that accepts LiveExecutionCanceler.")]
     public DefaultAlterationRunner(
         IWorkflowRuntime workflowRuntime,
         IWorkflowExecutionPipeline workflowExecutionPipeline,
@@ -67,21 +71,16 @@ public class DefaultAlterationRunner(
         var alterationList = alterations as ICollection<IAlteration> ?? alterations.ToList();
         var workflowClient = await workflowRuntime.CreateClientAsync(workflowInstanceId, cancellationToken: cancellationToken);
 
-        var liveCancel = ContainsCancel(alterationList)
-            ? await TryCancelLiveExecutionAsync(workflowInstanceId, cancellationToken)
-            : LiveCancelResult.None;
-        if (liveCancel == LiveCancelResult.Unsettled)
+        if (ContainsCancel(alterationList) && liveExecutionCanceler is not null)
         {
-            log.Add("Cancelled the in-flight execution.", LogLevel.Information);
-            return result;
-        }
-
-        if (liveCancel == LiveCancelResult.Settled)
-        {
-            var liveState = await workflowClient.ExportStateAsync(cancellationToken);
-            if (liveState is { Status: WorkflowStatus.Finished })
+            var liveCancel = await liveExecutionCanceler.CancelAsync(workflowInstanceId, cancellationToken);
+            if (liveCancel != LiveExecutionCanceler.Outcome.NoLiveCycle)
             {
-                log.Add("Cancelled the in-flight execution.", LogLevel.Information);
+                log.Add(
+                    liveCancel == LiveExecutionCanceler.Outcome.Pending
+                        ? "Cancelled the in-flight execution; stored state follows when it unwinds."
+                        : "Cancelled the in-flight execution.",
+                    LogLevel.Information);
                 return result;
             }
         }
@@ -151,51 +150,5 @@ public class DefaultAlterationRunner(
         }
 
         return false;
-    }
-
-    private async Task<LiveCancelResult> TryCancelLiveExecutionAsync(string workflowInstanceId, CancellationToken cancellationToken)
-    {
-        var registry = executionCycleRegistry ?? serviceProvider.GetService(typeof(IExecutionCycleRegistry)) as IExecutionCycleRegistry;
-        if (registry is null)
-        {
-            return LiveCancelResult.None;
-        }
-
-        var cancelled = new List<ExecutionCycleHandle>();
-        foreach (var cycle in registry.ListActiveCycles())
-        {
-            if (cycle.WorkflowInstanceId == workflowInstanceId && cycle.TryCancel())
-            {
-                cancelled.Add(cycle);
-            }
-        }
-
-        if (cancelled.Count == 0)
-        {
-            return LiveCancelResult.None;
-        }
-
-        foreach (var handle in cancelled)
-        {
-            try
-            {
-                await handle.Disposed.WaitAsync(LiveCancelSettleTimeout, cancellationToken);
-            }
-            catch (TimeoutException)
-            {
-                return LiveCancelResult.Unsettled;
-            }
-        }
-
-        return LiveCancelResult.Settled;
-    }
-
-    private static readonly TimeSpan LiveCancelSettleTimeout = TimeSpan.FromSeconds(5);
-
-    private enum LiveCancelResult
-    {
-        None,
-        Settled,
-        Unsettled
     }
 }
