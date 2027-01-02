@@ -1,3 +1,4 @@
+using Elsa.Mediator.Contracts;
 using Elsa.ServiceBus.MassTransit.Contracts;
 using Elsa.ServiceBus.MassTransit.Messages;
 using Elsa.Workflows;
@@ -7,6 +8,7 @@ using Elsa.Workflows.Management.Options;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
+using Elsa.Workflows.Runtime.Notifications;
 using Elsa.Workflows.Runtime.Requests;
 using Elsa.Workflows.Runtime.Responses;
 using MassTransit;
@@ -25,6 +27,7 @@ public class MassTransitWorkflowDispatcher(
     IStimulusHasher stimulusHasher,
     ITriggerStore triggerStore,
     IBookmarkStore bookmarkStore,
+    INotificationSender notificationSender,
     ILogger<MassTransitWorkflowDispatcher> logger)
     : IWorkflowDispatcher
 {
@@ -35,6 +38,9 @@ public class MassTransitWorkflowDispatcher(
 
         if (workflowGraph == null)
             throw new($"Workflow definition version with ID '{request.DefinitionVersionId}' not found");
+
+        // Emit dispatching notification
+        await notificationSender.SendAsync(new WorkflowDefinitionDispatching(request), cancellationToken);
 
         // Each durable outbox row owns exactly one pending start. A transient send failure
         // can retry that start, but an unrelated instance at the same key cannot be used.
@@ -53,7 +59,7 @@ public class MassTransitWorkflowDispatcher(
                     await SendDispatchExistingInstanceAsync(existing.Id, trigger as string, deliveryId, options, cancellationToken);
                 }
 
-                return DispatchWorkflowResponse.Success();
+                return await NotifyDefinitionDispatchedAsync(request, cancellationToken);
             }
         }
 
@@ -67,12 +73,15 @@ public class MassTransitWorkflowDispatcher(
         };
 
         await DispatchWorkflowAsync(workflowGraph.Workflow, workflowInstanceOptions, request.TriggerActivityId, options, cancellationToken, deliveryId);
-        return DispatchWorkflowResponse.Success();
+        return await NotifyDefinitionDispatchedAsync(request, cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task<DispatchWorkflowResponse> DispatchAsync(DispatchWorkflowInstanceRequest request, DispatchWorkflowOptions? options = null, CancellationToken cancellationToken = default)
     {
+        // Emit dispatching notification
+        await notificationSender.SendAsync(new WorkflowInstanceDispatching(request), cancellationToken);
+
         var sendEndpoint = await GetSendEndpointAsync(options);
 
         await sendEndpoint.Send(new DispatchWorkflowInstance(request.InstanceId)
@@ -83,7 +92,12 @@ public class MassTransitWorkflowDispatcher(
             Input = request.Input,
             Properties = request.Properties
         }, cancellationToken);
-        return DispatchWorkflowResponse.Success();
+
+        var response = DispatchWorkflowResponse.Success();
+
+        // Emit dispatched notification
+        await notificationSender.SendAsync(new WorkflowInstanceDispatched(request, response), cancellationToken);
+        return response;
     }
 
     /// <inheritdoc />
@@ -111,6 +125,15 @@ public class MassTransitWorkflowDispatcher(
         var bookmarks = await bookmarkStore.FindManyAsync(filter, cancellationToken);
         await DispatchBookmarksAsync(bookmarks, request.Input, null, options, cancellationToken);
         return DispatchWorkflowResponse.Success();
+    }
+
+    private async Task<DispatchWorkflowResponse> NotifyDefinitionDispatchedAsync(DispatchWorkflowDefinitionRequest request, CancellationToken cancellationToken)
+    {
+        var response = DispatchWorkflowResponse.Success();
+
+        // Emit dispatched notification
+        await notificationSender.SendAsync(new WorkflowDefinitionDispatched(request, response), cancellationToken);
+        return response;
     }
 
     private async Task DispatchTriggersAsync(DispatchTriggerWorkflowsRequest request, DispatchWorkflowOptions? options = null, CancellationToken cancellationToken = default)
