@@ -1,3 +1,4 @@
+using Elsa.Alterations.AlterationTypes;
 using Elsa.Alterations.Core.Contracts;
 using Elsa.Alterations.Core.Models;
 using Elsa.Alterations.Core.Results;
@@ -20,9 +21,25 @@ public class DefaultAlterationRunner(
     IWorkflowStateExtractor workflowStateExtractor,
     ICommitStateHandler commitStateHandler,
     ISystemClock systemClock,
-    IServiceProvider serviceProvider)
+    IServiceProvider serviceProvider,
+    IExecutionCycleRegistry? executionCycleRegistry = null)
     : IAlterationRunner
 {
+    /// <summary>Retains the constructor that does not take an execution-cycle registry.</summary>
+    [Obsolete("Use the constructor that accepts IExecutionCycleRegistry.")]
+    public DefaultAlterationRunner(
+        IWorkflowRuntime workflowRuntime,
+        IWorkflowExecutionPipeline workflowExecutionPipeline,
+        IWorkflowDefinitionService workflowDefinitionService,
+        IWorkflowStateExtractor workflowStateExtractor,
+        ICommitStateHandler commitStateHandler,
+        ISystemClock systemClock,
+        IServiceProvider serviceProvider)
+        : this(workflowRuntime, workflowExecutionPipeline, workflowDefinitionService, workflowStateExtractor,
+            commitStateHandler, systemClock, serviceProvider, null)
+    {
+    }
+
     /// <inheritdoc />
     public async Task<ICollection<RunAlterationsResult>> RunAsync(IEnumerable<string> workflowInstanceIds, IEnumerable<IAlteration> alterations, CancellationToken cancellationToken = default)
     {
@@ -47,7 +64,27 @@ public class DefaultAlterationRunner(
         }
         var log = new AlterationLog(systemClock);
         var result = new RunAlterationsResult(workflowInstanceId, log);
+        var alterationList = alterations as ICollection<IAlteration> ?? alterations.ToList();
         var workflowClient = await workflowRuntime.CreateClientAsync(workflowInstanceId, cancellationToken: cancellationToken);
+
+        var liveCancel = ContainsCancel(alterationList)
+            ? await TryCancelLiveExecutionAsync(workflowInstanceId, cancellationToken)
+            : LiveCancelResult.None;
+        if (liveCancel == LiveCancelResult.Unsettled)
+        {
+            log.Add("Cancelled the in-flight execution.", LogLevel.Information);
+            return result;
+        }
+
+        if (liveCancel == LiveCancelResult.Settled)
+        {
+            var liveState = await workflowClient.ExportStateAsync(cancellationToken);
+            if (liveState is { Status: WorkflowStatus.Finished })
+            {
+                log.Add("Cancelled the in-flight execution.", LogLevel.Information);
+                return result;
+            }
+        }
 
         // Load workflow instance.
         var workflowState = await workflowClient.ExportStateAsync(cancellationToken);
@@ -70,7 +107,7 @@ public class DefaultAlterationRunner(
         // Create workflow execution context.
         var workflowExecutionContext = await WorkflowExecutionContext.CreateAsync(serviceProvider, workflowGraph, workflowState, cancellationToken: cancellationToken);
         using var executionScope = WorkflowExecutionScope.Begin(workflowExecutionContext);
-        workflowExecutionContext.TransientProperties.Add(RunAlterationsMiddleware.AlterationsPropertyKey, alterations);
+        workflowExecutionContext.TransientProperties.Add(RunAlterationsMiddleware.AlterationsPropertyKey, alterationList);
         workflowExecutionContext.TransientProperties.Add(RunAlterationsMiddleware.AlterationsLogPropertyKey, log);
 
         // Build a new workflow execution pipeline.
@@ -101,5 +138,64 @@ public class DefaultAlterationRunner(
         result.WorkflowHasScheduledWork = workflowExecutionContext.Scheduler.HasAny;
 
         return result;
+    }
+
+    private static bool ContainsCancel(IEnumerable<IAlteration> alterations)
+    {
+        foreach (var alteration in alterations)
+        {
+            if (alteration is Cancel)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<LiveCancelResult> TryCancelLiveExecutionAsync(string workflowInstanceId, CancellationToken cancellationToken)
+    {
+        var registry = executionCycleRegistry ?? serviceProvider.GetService(typeof(IExecutionCycleRegistry)) as IExecutionCycleRegistry;
+        if (registry is null)
+        {
+            return LiveCancelResult.None;
+        }
+
+        var cancelled = new List<ExecutionCycleHandle>();
+        foreach (var cycle in registry.ListActiveCycles())
+        {
+            if (cycle.WorkflowInstanceId == workflowInstanceId && cycle.TryCancel())
+            {
+                cancelled.Add(cycle);
+            }
+        }
+
+        if (cancelled.Count == 0)
+        {
+            return LiveCancelResult.None;
+        }
+
+        foreach (var handle in cancelled)
+        {
+            try
+            {
+                await handle.Disposed.WaitAsync(LiveCancelSettleTimeout, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                return LiveCancelResult.Unsettled;
+            }
+        }
+
+        return LiveCancelResult.Settled;
+    }
+
+    private static readonly TimeSpan LiveCancelSettleTimeout = TimeSpan.FromSeconds(5);
+
+    private enum LiveCancelResult
+    {
+        None,
+        Settled,
+        Unsettled
     }
 }

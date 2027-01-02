@@ -127,6 +127,7 @@ public class WorkflowRunner(
             null,
             triggerActivityId,
             cancellationToken);
+        LinkParentExecution(workflowExecutionContext, options);
         // This overload always starts a new instance, which belongs to the tenant that creates it.
         workflowExecutionContext.TenantId = tenantAccessor?.TenantId;
 
@@ -177,6 +178,7 @@ public class WorkflowRunner(
             null,
             triggerActivityId,
             cancellationToken);
+        LinkParentExecution(workflowExecutionContext, options);
         // A new instance belongs to the tenant that creates it; a resumed instance keeps the
         // tenant carried by its state, restored by the state extractor above.
         if (options?.RequireNewInstance == true)
@@ -343,27 +345,31 @@ public class WorkflowRunner(
             WorkflowInstrumentation.StopWorkflow(telemetryScope, workflowExecutionContext, workflowExecutionException);
         }
 
-        // An inline child cancelled by its parent execution's tenant timeout has a cancelled caller
-        // token (the parent's execution token), but its cancelled state must still be committed or the
-        // child row stays non-terminal in its start snapshot. Genuine caller cancellation has no such flag
-        // and keeps the no-commit rule.
-        var timeoutCancelled = workflowExecutionContext.TenantTimeoutCancelled;
-        var commitToken = timeoutCancelled ? CancellationToken.None : cancellationToken;
         var workflowState = workflowStateExtractor.Extract(workflowExecutionContext);
 
         if (workflowState.Status == WorkflowStatus.Finished)
         {
-            await notificationSender.SendAsync(new WorkflowFinished(workflow, workflowState, workflowExecutionContext), commitToken);
+            await notificationSender.SendAsync(new WorkflowFinished(workflow, workflowState, workflowExecutionContext), cancellationToken);
         }
 
         var result = workflow.ResultVariable?.Get(workflowExecutionContext.MemoryRegister);
         var workflowExecutionLogEntries = workflowExecutionContext.ExecutionLog.ToList();
         var activityExecutionContexts = workflowExecutionContext.ActivityExecutionContexts.ToList();
         var journal = new Journal(workflowExecutionLogEntries, activityExecutionContexts);
-        await notificationSender.SendAsync(new WorkflowExecuted(workflow, workflowState, workflowExecutionContext), commitToken);
-        await commitStateHandler.CommitAsync(workflowExecutionContext, workflowState, commitToken);
+        await notificationSender.SendAsync(new WorkflowExecuted(workflow, workflowState, workflowExecutionContext), cancellationToken);
+        await commitStateHandler.CommitAsync(workflowExecutionContext, workflowState, cancellationToken);
         return new(workflowExecutionContext, workflowState, workflowExecutionContext.Workflow, result, journal);
     }
+
+    private static void LinkParentExecution(WorkflowExecutionContext workflowExecutionContext, RunWorkflowOptions? options)
+    {
+        var parentExecutionToken = options?.ParentExecutionToken ?? default;
+        if (parentExecutionToken.CanBeCanceled)
+        {
+            workflowExecutionContext.LinkExecutionTo(parentExecutionToken);
+        }
+    }
+
     private async ValueTask PreflightAsync(string? instanceId, CancellationToken cancellationToken)
     {
         if (instanceId != null && serviceProvider.GetService(typeof(IWorkflowExecutionGuard)) is IWorkflowExecutionGuard guard)

@@ -55,29 +55,15 @@ public class TenantExecutionLimitMiddleware(
             // OperationCanceledException must end here so the child runner can commit its cancelled state
             // instead of stranding the child in its start snapshot. Genuine caller cancellation propagates.
             var parentScope = CurrentTimeoutScope.Value;
-            if (parentScope != null)
-            {
-                // Probe the parent scope live so IsExecutionCancellation can see TimeoutFired before any
-                // token callback or continuation runs. Setting a flag after Next returns is too late:
-                // the activity pipeline has already classified the OperationCanceledException.
-                context.TenantTimeoutProbe = () => parentScope.TimeoutFired;
-            }
-
             try
             {
                 await Next(context);
             }
-            catch (OperationCanceledException) when (parentScope?.TimeoutFired == true)
+            catch (OperationCanceledException e) when (parentScope?.TimeoutFired == true || context.IsExecutionCancellation(e))
             {
-                // The timeout outcome is handled below; the child runner commits its cancelled state.
-            }
-            finally
-            {
-                // Drop the capturing probe so the context does not keep the parent scope alive.
-                // Keep a constant true probe when the timeout fired, because the runner still
-                // reads TenantTimeoutCancelled after this middleware returns and must commit.
-                var timeoutFired = parentScope?.TimeoutFired == true;
-                context.TenantTimeoutProbe = timeoutFired ? static () => true : null;
+                // The parent cancelled this inline child (timeout or Cancel()). Swallow so the child
+                // runner can commit cancelled state instead of stranding the child in its start snapshot.
+                // Genuine caller cancellation still propagates.
             }
 
             return;

@@ -42,4 +42,10 @@ public class RunWorkflowOptions
     /// Should be set to the depth of the scheduling activity (not depth + 1, as the increment is applied automatically).
     /// </summary>
     public int? SchedulingCallStackDepth { get; set; }
+
+    /// <summary>
+    /// When an inline child is invoked, this is the parent execution's token. Cancelling it cancels the child
+    /// execution (so the child ends as cancelled and can commit) without cancelling the child's caller token.
+    /// </summary>
+    internal CancellationToken ParentExecutionToken { get; set; }
 }

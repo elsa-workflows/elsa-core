@@ -52,7 +52,7 @@ public class ExecutionCycleOwnershipTests(ITestOutputHelper output)
         });
         var commit = new CapturingCommit(services.GetRequiredService<ICommitStateHandler>(), registry);
         var runner = new DefaultAlterationRunner(runtime, services.GetRequiredService<IWorkflowExecutionPipeline>(),
-            definitions, extractor, commit, services.GetRequiredService<ISystemClock>(), services);
+            definitions, extractor, commit, services.GetRequiredService<ISystemClock>(), services, registry);
 
         var run = runner.RunAsync(state.Id, Array.Empty<IAlteration>());
         ExecutionCycleHandle? handle = null;

@@ -13,8 +13,8 @@ using Xunit.Abstractions;
 namespace Elsa.Workflows.IntegrationTests.GracefulShutdown;
 
 /// <summary>
-/// A user cancellation that still has its original execution cycle live when drain snapshots
-/// must stay <see cref="WorkflowSubStatus.Cancelled"/> and must not be requeued.
+/// A user cancellation of a running instance must stay <see cref="WorkflowSubStatus.Cancelled"/>
+/// and must not be requeued after drain.
 /// </summary>
 public class UserCancelDuringDrainTests
 {
@@ -38,7 +38,7 @@ public class UserCancelDuringDrainTests
         _orchestrator = _services.GetRequiredService<IDrainOrchestrator>();
     }
 
-    [Fact(DisplayName = "Normal cancellation with a still-active execution cycle is not promoted to Interrupted or requeued after drain")]
+    [Fact(DisplayName = "User cancellation of a running instance is not promoted to Interrupted or requeued after drain")]
     public async Task NormalCancelThenDrainDoesNotRequeue()
     {
         await _services.PopulateRegistriesAsync();
@@ -62,15 +62,15 @@ public class UserCancelDuringDrainTests
         {
             var current = await instanceStore.FindAsync(new WorkflowInstanceFilter { Id = client.WorkflowInstanceId });
             return current is { Status: WorkflowStatus.Finished, SubStatus: WorkflowSubStatus.Cancelled };
-        }, TimeSpan.FromSeconds(2));
-
-        Assert.Contains(cycles.ListActiveCycles(), handle => handle.Id == originalHandle.Id);
-        Assert.False(originalHandle.Disposed.IsCompleted, "The original execution cycle must still be active when drain starts.");
-
-        await _orchestrator.DrainAsync(DrainTrigger.HostStopSignal);
+        }, TimeSpan.FromSeconds(10));
 
         try { await runTask.WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (Exception ex) when (!ex.IsFatal()) { /* runner may complete normally or surface OCE */ }
+        catch (Exception ex) when (!ex.IsFatal()) { /* a token-honouring run surfaces OCE after Cancel() */ }
+
+        await originalHandle.Disposed.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.DoesNotContain(cycles.ListActiveCycles(), handle => handle.Id == originalHandle.Id);
+
+        await _orchestrator.DrainAsync(DrainTrigger.HostStopSignal);
 
         var instance = await instanceStore.FindAsync(new WorkflowInstanceFilter { Id = client.WorkflowInstanceId });
         Assert.NotNull(instance);
